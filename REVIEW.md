@@ -147,3 +147,10 @@
   driver breaks another's run silently: removing `noFrom` for archil, which
   now records a copy's source, would have left boxd, which does not, expecting
   a FROM (vm#223).
+- **Only `.github/workflows/macos.yml` runs on a `pull_request` `labeled`
+  event, and a label it doesn't act on must not post a check of a real job's
+  name.** A label event starts every workflow that listens for any label:
+  while ci.yml did, each `status/*` or `priority/*` label the manager set
+  cancelled the CI in progress and ran all of it again (#190). GitHub shows a commit's newest check of each name
+  and counts a skipped one as passed, so a skipped job under the same name
+  would also show a failed darwin job as passed.
