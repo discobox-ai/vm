@@ -1,9 +1,10 @@
 #!/bin/sh
 # Turn an exported guest root filesystem into disco-vm's Linux guest artifact
-# set: an uncompressed kernel (vmlinux), an initrd (initrd.img), and a raw ext4
-# root filesystem (root.ext4). Taken from discobox's vm-image pipeline (ADR
-# 0062 §6, §8): it runs inside the image build, and mkfs.ext4 -d fills an
-# image file with no loop device and no privileges.
+# set: an uncompressed kernel (vmlinux), an initrd (initrd.img), a raw ext4
+# root filesystem (root.ext4), and the packages the root was built from
+# (packages.txt). Taken from discobox's vm-image pipeline (ADR 0062 §6, §8):
+# it runs inside the image build, and mkfs.ext4 -d fills an image file with no
+# loop device and no privileges.
 set -eu
 
 rootfs=${1:?usage: assemble ROOTFS OUTPUT_DIR}
@@ -32,19 +33,79 @@ is_elf() {
     [ -s "$1" ] && [ "$(dd if="$1" bs=1 skip=1 count=3 2>/dev/null)" = "ELF" ]
 }
 
+# le N FILE OFFSET prints the N-byte (2 or 4) little-endian unsigned integer
+# at OFFSET in FILE.
+le() {
+    od -An -t "u$1" --endian=little -j "$3" -N "$1" "$2" | tr -d ' \n'
+}
+
+# text FILE OFFSET COUNT prints COUNT bytes at OFFSET in FILE, NULs dropped.
+text() {
+    dd if="$1" bs=1 skip="$2" count="$3" 2>/dev/null | tr -d '\000'
+}
+
+# slice FILE OFFSET SIZE OUT copies SIZE bytes at OFFSET in FILE to OUT.
+slice() {
+    tail -c +"$(($2 + 1))" "$1" | head -c "$3" >"$4"
+}
+
+# unwrap_stub IN OUT copies the kernel out of an EFI stub that carries it as a
+# PE section named .linux, as Ubuntu's arm64 kernel is shipped (beside device
+# trees for the boards it boots on bare metal), and fails when IN is not such
+# a stub. From discobox's assemble-guest-image.
+unwrap_stub() {
+    [ "$(text "$1" 0 2)" = MZ ] || return 1
+    pe=$(le 4 "$1" 60)
+    [ "$(text "$1" "$pe" 4)" = PE ] || return 1
+    sections=$(le 2 "$1" $((pe + 6)))
+    table=$((pe + 24 + $(le 2 "$1" $((pe + 20)))))
+    i=0
+    while [ "$i" -lt "$sections" ]; do
+        entry=$((table + i * 40))
+        if [ "$(text "$1" "$entry" 8)" = .linux ]; then
+            slice "$1" "$(le 4 "$1" $((entry + 20)))" "$(le 4 "$1" $((entry + 16)))" "$2"
+            return 0
+        fi
+        i=$((i + 1))
+    done
+    return 1
+}
+
+# unwrap_zboot IN OUT copies the compressed payload out of an EFI zboot image
+# ("zimg" at offset 4, the payload's offset and size at 8 and 12, its
+# compression's name at 24), and fails when IN is not one.
+unwrap_zboot() {
+    [ "$(text "$1" 4 4)" = zimg ] || return 1
+    echo "assemble: $kernel is an EFI zboot image, $(text "$1" 24 32)-compressed"
+    slice "$1" "$(le 4 "$1" 8)" "$(le 4 "$1" 12)" "$2"
+}
+
 case "$arch" in
 arm64)
-    # VZLinuxBootLoader needs an uncompressed Image. Whether Debian ships one
-    # is not a constant, so detect rather than assume.
-    if is_arm64_image "$kernel"; then
-        cp "$kernel" "$out/vmlinux"
+    # VZLinuxBootLoader needs an uncompressed Image. Ubuntu's arm64 vmlinuz
+    # is an EFI stub whose .linux section is an EFI zboot image whose payload
+    # is a zstd-compressed Image; Debian's was a raw Image. Which form a
+    # distribution ships is not a constant, so unwrap and detect rather than
+    # assume.
+    work=$(mktemp -d)
+    image=$kernel
+    if unwrap_stub "$image" "$work/linux"; then
+        echo "assemble: took the kernel out of $kernel's .linux section"
+        image=$work/linux
+    fi
+    if unwrap_zboot "$image" "$work/payload"; then
+        image=$work/payload
+    fi
+    if is_arm64_image "$image"; then
+        cp "$image" "$out/vmlinux"
     else
         for format in gzip zstd xz lz4; do
-            "$format" -dc "$kernel" >"$out/vmlinux" 2>/dev/null || true
+            "$format" -dc "$image" >"$out/vmlinux" 2>/dev/null || true
             is_arm64_image "$out/vmlinux" && break
             rm -f "$out/vmlinux"
         done
     fi
+    rm -rf "$work"
     if ! is_arm64_image "$out/vmlinux"; then
         echo "assemble: $kernel is not an arm64 kernel Image and no known compression produced one" >&2
         exit 1
@@ -80,10 +141,19 @@ amd64)
 esac
 cp "$initrd" "$out/initrd.img"
 
+# A rebuild installs the newest packages in the release's pockets rather than
+# replaying a snapshot (the root DESIGN.md, Ubuntu), so what a published
+# guest holds is recorded with it: every package, its version and
+# architecture.
+dpkg-query --admindir="$rootfs/var/lib/dpkg" -W -f '${Package}\t${Version}\t${Architecture}\n' | sort >"$out/packages.txt"
+if [ ! -s "$out/packages.txt" ]; then
+    echo "assemble: $rootfs has no dpkg database to list its packages from" >&2
+    exit 1
+fi
+
 # The hypervisor loads the kernel and the initrd from the host; the guest
-# never reads /boot, so leaving them in the tree ships each twice. Debian's
-# 7.x packages keep the kernel beside its modules too, where /boot's copy
-# came from.
+# never reads /boot, so leaving them in the tree ships each twice. A 7.x
+# kernel package may keep the kernel beside its modules too (Debian's did).
 rm -rf "${rootfs:?}"/boot/*
 rm -f "$rootfs"/usr/lib/modules/*/vmlinuz
 
