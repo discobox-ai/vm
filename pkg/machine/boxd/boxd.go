@@ -282,21 +282,23 @@ func (d *Driver) Create(ctx context.Context, spec machine.InstanceSpec) (machine
 	config := &boxdapi.VmConfig{Vcpu: uint32(spec.CPUs), MemoryBytes: spec.Memory}
 	var created *boxdapi.CreateVmResponse
 	if restore {
-		snap, err := from, fromErr
-		if err != nil {
-			return machine.Instance{}, err
+		// Not a := of err: the restore's own error below has to reach the
+		// check after this branch. A shadowed err there made a refused
+		// restore go on as made, with no machine (vm#247).
+		if fromErr != nil {
+			return machine.Instance{}, fromErr
 		}
-		if snap == nil {
+		if from == nil {
 			return machine.Instance{}, fmt.Errorf("boxd: no committed VM %s, a snapshot of that name and ID; commit it first: %w", spec.From.Name, machine.ErrNotFound)
 		}
 		// By name, as boxd's own restores are: a committed VM's name is
-		// its snapshot's, and no second VM of the pool takes it.
-		req := &boxdapi.CreateVmFromSnapshotRequest{Snapshot: d.machineName(spec.From.Name), Name: name, Isolated: spec.Bare}
-		if spec.CPUs != 0 || spec.Memory != 0 {
-			// With none asked for, the snapshot's own size.
-			req.Config = config
-		}
-		created, err = api.CreateVmFromSnapshot(ctx, req)
+		// its snapshot's, and no second VM of the pool takes it. At the
+		// snapshot's size: boxd refuses a restore asked for another
+		// (InvalidArgument, fra, 2026-12-01), so a size asked is set once
+		// the machine is stopped, below.
+		created, err = api.CreateVmFromSnapshot(ctx, &boxdapi.CreateVmFromSnapshotRequest{
+			Snapshot: d.machineName(spec.From.Name), Name: name, Isolated: spec.Bare,
+		})
 		if isNotFound(err) {
 			return machine.Instance{}, fmt.Errorf("boxd: committed VM %s: %w", spec.From.Name, machine.ErrNotFound)
 		}
@@ -328,12 +330,8 @@ func (d *Driver) Create(ctx context.Context, spec machine.InstanceSpec) (machine
 		}
 		return machine.Instance{}, fmt.Errorf("boxd: create %s: %w", name, err)
 	}
+	vm := created.GetVmId()
 	fresh := newlyMade{deadline: time.Now().Add(appearLimit)}
-	vm, err := createdID(ctx, api, created, name, &fresh)
-	if err != nil {
-		// No ID names the machine to destroy.
-		return machine.Instance{}, fmt.Errorf("%w; the machine %s may be left", err, name)
-	}
 	if spec.Egress != nil {
 		// Neither create takes an allowlist, and the machine runs until it
 		// is set, so it is set before anything else.
@@ -372,6 +370,16 @@ func (d *Driver) Create(ctx context.Context, spec machine.InstanceSpec) (machine
 		// asked to start booted cold from its image, and is left running.
 		err = fresh.step(ctx, func() error { return powerOff(ctx, api, vm) })
 	}
+	if err == nil && restore && (spec.CPUs != 0 || spec.Memory != 0) {
+		// boxd restored it at the snapshot's size, and resizes only a
+		// stopped machine, which a restore now is.
+		err = fresh.step(ctx, func() error {
+			if _, err := api.ResizeVm(ctx, &boxdapi.ResizeVmRequest{VmId: vm, Vcpu: config.GetVcpu(), MemoryBytes: config.GetMemoryBytes()}); err != nil {
+				return fmt.Errorf("boxd: size %s: %w", name, err)
+			}
+			return nil
+		})
+	}
 	if err != nil {
 		if undo := d.destroyVM(vm, fresh.seen); undo != nil {
 			err = errors.Join(err, fmt.Errorf("boxd: undo the create of %s: %w", name, undo))
@@ -398,34 +406,6 @@ func (d *Driver) Create(ctx context.Context, spec machine.InstanceSpec) (machine
 		}
 	}
 	return inst, nil
-}
-
-// createdID is the ID of the machine a create answered for: its vm_id, else
-// its machine's, else the ID GetVm reads by the name the create asked for. A
-// restore answered with neither (region fra, 2026-12-01, vm#247), and a
-// create that went on with "" named no machine in any step, nor could its
-// undo. Only GetVm is known to take a machine's name (nyc, 2026-11-16), so
-// every other step, the undo's DestroyVm included, is given the ID.
-func createdID(ctx context.Context, api boxdapi.BoxdApiClient, created *boxdapi.CreateVmResponse, name string, fresh *newlyMade) (string, error) {
-	if id := created.GetVmId(); id != "" {
-		return id, nil
-	}
-	if id := created.GetMachine().GetVmId(); id != "" {
-		return id, nil
-	}
-	var id string
-	err := fresh.step(ctx, func() error {
-		info, err := api.GetVm(ctx, &boxdapi.GetVmRequest{VmId: name})
-		switch {
-		case err != nil:
-			return fmt.Errorf("boxd: read back %s, whose create answered no ID: %w", name, err)
-		case info.GetName() != name || info.GetVmId() == "":
-			return fmt.Errorf("boxd: %s, whose create answered no ID, reads back as %q, ID %q", name, info.GetName(), info.GetVmId())
-		}
-		id = info.GetVmId()
-		return nil
-	})
-	return id, err
 }
 
 // newlyMade is a machine boxd has just made, which boxd may answer NotFound

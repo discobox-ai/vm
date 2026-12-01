@@ -56,14 +56,8 @@ type fakeAPI struct {
 	snapshotOnDestroy atomic.Bool
 	// proxyErr, when set, is SetProxyPort's answer.
 	proxyErr error
-	// restoreAnswers, when set, is how CreateVmFromSnapshot answers for the
-	// machine it made: boxd's answered with no vm_id (region fra,
-	// 2026-12-01).
-	restoreAnswers func(made *boxdapi.CreateVmResponse) *boxdapi.CreateVmResponse
-	// namesOnlyInGetVM makes every per-machine call but GetVm find a
-	// machine by its ID alone: GetVm is the one boxd is known to find by
-	// name (nyc, 2026-11-16).
-	namesOnlyInGetVM atomic.Bool
+	// restoreErr, when set, is CreateVmFromSnapshot's answer.
+	restoreErr error
 	// botProtectionErr, when set, is SetBotProtection's answer.
 	botProtectionErr error
 	// deleteProxyErr, when set, is DeleteProxy's answer for a named proxy.
@@ -330,17 +324,12 @@ func (f *fakeAPI) snapshot(ref string) (*fakeSnapshot, error) {
 func (f *fakeAPI) root(v *fakeVM) string { return filepath.Join(v.dir, "root") }
 
 func (f *fakeAPI) vm(id string) (*fakeVM, error) {
-	return f.find(id, !f.namesOnlyInGetVM.Load())
-}
-
-// find is the machine of the ID, or of the name when byName.
-func (f *fakeAPI) find(id string, byName bool) (*fakeVM, error) {
 	if f.unseen.Add(-1) >= 0 {
 		return nil, status.Errorf(codes.NotFound, "vm not found: %s", id)
 	}
 	f.unseen.Store(0)
 	for _, v := range f.vms {
-		if v.id == id || byName && v.name == id {
+		if v.id == id || v.name == id {
 			return v, nil
 		}
 	}
@@ -453,29 +442,23 @@ func (f *fakeAPI) CreateVmFromSnapshot(_ context.Context, req *boxdapi.CreateVmF
 		// As boxd answers (see rpc CreateVmFromSnapshot in the proto).
 		return nil, status.Errorf(codes.AlreadyExists, "name '%s' is already taken", req.GetName())
 	}
+	if f.restoreErr != nil {
+		return nil, f.restoreErr
+	}
+	if req.GetConfig().GetVcpu() != 0 || req.GetConfig().GetMemoryBytes() != 0 {
+		// As boxd answers (see rpc CreateVmFromSnapshot in the proto).
+		return nil, status.Error(codes.InvalidArgument, "a machine created from a snapshot keeps the size the snapshot was captured at and can't be resized at restore time; per-request sizing applies to fresh creates only")
+	}
 	if err := f.admit(); err != nil {
 		return nil, err
 	}
-	// The config is "optional overrides" of the snapshot's size, each field
-	// on its own: zero keeps the snapshot's.
-	vcpu, memory := snap.vcpu, snap.memory
-	if c := req.GetConfig().GetVcpu(); c != 0 {
-		vcpu = c
-	}
-	if c := req.GetConfig().GetMemoryBytes(); c != 0 {
-		memory = c
-	}
-	v := f.newVM(req.GetName(), vcpu, memory)
+	v := f.newVM(req.GetName(), snap.vcpu, snap.memory)
 	v.isolated = snap.isolated || req.GetIsolated()
 	if err := fsutil.CopyTree(snap.dir, f.root(v)); err != nil {
 		return nil, err
 	}
 	f.boot(v)
-	made := &boxdapi.CreateVmResponse{VmId: v.id, Name: v.name, Status: v.status, Machine: f.info(v)}
-	if f.restoreAnswers != nil {
-		return f.restoreAnswers(made), nil
-	}
-	return made, nil
+	return &boxdapi.CreateVmResponse{VmId: v.id, Name: v.name, Status: v.status}, nil
 }
 
 func (f *fakeAPI) SetVmNetworks(_ context.Context, req *boxdapi.SetVmNetworksRequest) (*boxdapi.SetVmNetworksResponse, error) {
@@ -515,7 +498,7 @@ func (f *fakeAPI) GetVm(_ context.Context, req *boxdapi.GetVmRequest) (*boxdapi.
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.called("GetVm")
-	v, err := f.find(req.GetVmId(), true)
+	v, err := f.vm(req.GetVmId())
 	if err != nil && f.snapshotIDRefused.Load() {
 		for _, snap := range f.snapshots {
 			if snap.id == req.GetVmId() {
