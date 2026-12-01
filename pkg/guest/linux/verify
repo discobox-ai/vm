@@ -32,7 +32,7 @@ has /etc/systemd/system/network-online.target.wants/systemd-networkd-wait-online
 has /etc/systemd/network/10-disco-vm.network
 has /usr/local/sbin/disco-vm-sync-clock
 # nftables: the tool, the unit that loads /etc/nftables.conf before the network
-# comes up, enabled, and Debian's kernel's modules for nf_tables and connection
+# comes up, enabled, and Ubuntu's kernel's modules for nf_tables and connection
 # tracking (libkrun's kernel builds them in, which its build checks).
 has /usr/sbin/nft
 has /etc/nftables.conf
@@ -43,18 +43,26 @@ modules=$(debugfs -R "ls -p /usr/lib/modules" "$out/root.ext4" 2>/dev/null | awk
 # weight.
 ! debugfs -R "stat /usr/lib/modules/$modules/vmlinuz" "$out/root.ext4" 2>/dev/null | grep -q "^Inode:" || fail "root.ext4 carries the kernel at /usr/lib/modules/$modules/vmlinuz"
 # A rule set admitting only replies needs connection tracking (ct state).
+# Modules are compressed as the distribution chose (Ubuntu's zstd, .ko.zst),
+# so any compression counts.
+netfilter=$(debugfs -R "ls -p /usr/lib/modules/$modules/kernel/net/netfilter" "$out/root.ext4" 2>/dev/null | awk -F/ '{ print $6 }')
 for module in nf_tables nft_ct nf_conntrack; do
-    has "/usr/lib/modules/$modules/kernel/net/netfilter/$module.ko.xz"
+    echo "$netfilter" | grep -Eq "^$module\.ko(\.(zst|xz|gz))?$" || fail "root.ext4 has no $module module"
 done
 debugfs -R "cat /etc/fstab" "$out/root.ext4" 2>/dev/null | grep -q "^/dev/vda / ext4 rw,x-systemd.growfs" || fail "fstab does not grow the root"
+# The guest's own apt reads the mirror list its build read (the root
+# DESIGN.md, Ubuntu), and Ubuntu's image's login account is gone.
+has /etc/apt/mirrors/ubuntu.list
+! debugfs -R "cat /etc/passwd" "$out/root.ext4" 2>/dev/null | grep -q "^ubuntu:" || fail "root.ext4 keeps Ubuntu's ubuntu account"
+[ -s "$out/packages.txt" ] || fail "no packages.txt lists the root's packages"
 size=$(debugfs -R "stat /etc/machine-id" "$out/root.ext4" 2>/dev/null | sed -n 's/.*Size: \([0-9]*\).*/\1/p' | head -n1)
 [ "$size" = "0" ] || fail "/etc/machine-id is not empty"
 
 # The initrd's main archive, its last, is zstd, as initramfs.conf asks
 # (COMPRESS=zstd): update-initramfs falls back to gzip, with only a warning,
-# when the root has no zstd. 3cpio, which sid's mkinitramfs builds with, lists
-# each archive's compression after any uncompressed early ones (modules
-# already compressed, .ko.xz; microcode), which it pads to 4 bytes, not 512.
+# when the root has no zstd. 3cpio, which Ubuntu's mkinitramfs builds with,
+# lists each archive's compression after any uncompressed early ones (modules
+# already compressed, .ko.zst; microcode), which it pads to 4 bytes, not 512.
 archives=$(3cpio --examine --raw "$out/initrd.img") || fail "the initrd does not read"
 compression=$(printf '%s\n' "$archives" | tail -n 1 | cut -f 4)
 [ "$compression" = "zstd" ] || fail "the initrd's main archive is ${compression:-unreadable}, not zstd, as initramfs.conf asks"

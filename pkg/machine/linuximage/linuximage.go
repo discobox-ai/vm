@@ -33,7 +33,7 @@ import (
 // What a Linux guest image is made of. A hypervisor names the ones it boots
 // (Parse); a pull extracts every one the image has.
 const (
-	// Kernel is Debian's uncompressed kernel, which vz loads directly.
+	// Kernel is the image's uncompressed kernel, which vz loads directly.
 	Kernel = "vmlinux"
 	// KrunKernel is the kernel libkrun boots, an x86-64 ELF built from
 	// libkrunfw's source and patches (ADR 26-11-03-530 §5). Only the amd64
@@ -321,8 +321,12 @@ func extract(r io.ReadCloser, dir string, files []string, mode os.FileMode) erro
 // guest whose CPU stops taking interrupts resets too rather than staying
 // wedged and reported as running; the 1 turns the detector back on in an x86
 // KVM guest (libkrun), which Linux turns off for fear of an overcommitted
-// host. Soft lockups and RCU stalls stay warnings. systemd.machine_id gives
-// the instance its own identity, whatever the image's /etc/machine-id holds.
+// host. Ubuntu's kernel, which pkg/guest/linux builds the guest on, has only
+// the perf hard-lockup detector, which runs only where the hypervisor gives
+// the guest a PMU; Virtualization.framework is not known to, so a vz guest
+// of that image is not expected to reset on a hard lockup. Soft lockups and
+// RCU stalls stay warnings. systemd.machine_id gives the instance its own
+// identity, whatever the image's /etc/machine-id holds.
 // disco-vm.nic=0 tells the base it has no network device, so it does not
 // wait for one.
 func Cmdline(machineID string, nic bool) string {

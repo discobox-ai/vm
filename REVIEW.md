@@ -131,6 +131,21 @@
   it is given; a behaviour that needs a parameter `Cmdline` does not pass
   (`nmi_watchdog=panic`) is not one disco-vm's guests have. The first sid
   kernel row claimed a lockup reset that only an added parameter gave.
+- **A doc change about the Linux guest image says whether
+  `linuximage.DefaultBase` carries it yet.** The image ships on its own line
+  (`linux/v*`), pinned by hand, so a change to `pkg/guest/linux` reaches a
+  VM made with no configured base only once a release is pinned; a doc that
+  says "vz boots" what only the tree builds sends a reader after behaviour
+  no published guest has.
+- **A Linux stage builds on the Ubuntu pin, and its apt reads the mirror
+  list.** A new stage starts `FROM ${UBUNTU_IMAGE}`, an earlier stage, or
+  `scratch`, and one on the image copies the mirror list setup block
+  unchanged before its first `apt-get`; a change to the block, a mirror
+  included, is made to every copy at once. `check:ubuntu` refuses the rest,
+  but not a stage that installs a package it does not need, or a guest
+  change that drops what discobox's guest found Ubuntu needs (initramfs-tools
+  over dracut, the masked logind varlink socket). (The root DESIGN.md,
+  Ubuntu.)
 - **"The newest release" is the highest version, not the last published.**
   GitHub makes whichever full release is published last its `latest` unless
   told otherwise, and both installers and the Homebrew tap serve whatever is
