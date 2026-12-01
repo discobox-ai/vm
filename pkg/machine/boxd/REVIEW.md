@@ -50,3 +50,11 @@
   and bound the tolerance by time, not a count of refusals: how long boxd's
   reads lag a move it has begun is not known (the proto's `GetVm`), so a
   count of polls is a guess at it in units of `waitEvery`. (vm#214.)
+- **A create's answer is not proof of the machine's ID.** boxd answered a
+  `CreateVmFromSnapshot` with no `vm_id` (region fra, 2026-12-01), and a
+  create that took it as is named `""` in every step after, its undo too,
+  so the machine it made could be left behind unnamed. Name the machine by
+  `createdID`, which reads the ID back by name when the answer has none,
+  and never pass a name where an ID goes: only `GetVm` is known to take a
+  machine's name, and the fake takes one everywhere unless told not to
+  (`namesOnlyInGetVM`). (vm#247.)

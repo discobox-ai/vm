@@ -191,14 +191,18 @@ func (x *CreateVmRequest) GetIsolated() bool {
 }
 
 type CreateVmResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	VmId          string                 `protobuf:"bytes,1,opt,name=vm_id,json=vmId,proto3" json:"vm_id,omitempty"`
-	Name          string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
-	PublicIp      string                 `protobuf:"bytes,3,opt,name=public_ip,json=publicIp,proto3" json:"public_ip,omitempty"`
-	Url           string                 `protobuf:"bytes,4,opt,name=url,proto3" json:"url,omitempty"`
-	Image         string                 `protobuf:"bytes,5,opt,name=image,proto3" json:"image,omitempty"`
-	Status        string                 `protobuf:"bytes,6,opt,name=status,proto3" json:"status,omitempty"`
-	BootTimeMs    uint64                 `protobuf:"varint,7,opt,name=boot_time_ms,json=bootTimeMs,proto3" json:"boot_time_ms,omitempty"`
+	state      protoimpl.MessageState `protogen:"open.v1"`
+	VmId       string                 `protobuf:"bytes,1,opt,name=vm_id,json=vmId,proto3" json:"vm_id,omitempty"`
+	Name       string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
+	PublicIp   string                 `protobuf:"bytes,3,opt,name=public_ip,json=publicIp,proto3" json:"public_ip,omitempty"`
+	Url        string                 `protobuf:"bytes,4,opt,name=url,proto3" json:"url,omitempty"`
+	Image      string                 `protobuf:"bytes,5,opt,name=image,proto3" json:"image,omitempty"`
+	Status     string                 `protobuf:"bytes,6,opt,name=status,proto3" json:"status,omitempty"`
+	BootTimeMs uint64                 `protobuf:"varint,7,opt,name=boot_time_ms,json=bootTimeMs,proto3" json:"boot_time_ms,omitempty"`
+	// The new machine, as GetVm returns it. Unset when boxd could not read it
+	// back in time, the caller may not read it, or the server is older than
+	// the field.
+	Machine       *GetVmResponse `protobuf:"bytes,9,opt,name=machine,proto3" json:"machine,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -280,6 +284,13 @@ func (x *CreateVmResponse) GetBootTimeMs() uint64 {
 		return x.BootTimeMs
 	}
 	return 0
+}
+
+func (x *CreateVmResponse) GetMachine() *GetVmResponse {
+	if x != nil {
+		return x.Machine
+	}
+	return nil
 }
 
 type DestroyVmRequest struct {
@@ -3803,7 +3814,7 @@ const file_discobox_vm_boxd_proto_rawDesc = "" +
 	"\x06config\x18\b \x01(\v2\x15.boxd.api.v1.VmConfigR\x06config\x12\x10\n" +
 	"\x03org\x18\t \x01(\tR\x03org\x12\x1a\n" +
 	"\bnetworks\x18\v \x03(\tR\bnetworks\x12\x1a\n" +
-	"\bisolated\x18\f \x01(\bR\bisolated\"\xba\x01\n" +
+	"\bisolated\x18\f \x01(\bR\bisolated\"\xf0\x01\n" +
 	"\x10CreateVmResponse\x12\x13\n" +
 	"\x05vm_id\x18\x01 \x01(\tR\x04vmId\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x1b\n" +
@@ -3812,7 +3823,8 @@ const file_discobox_vm_boxd_proto_rawDesc = "" +
 	"\x05image\x18\x05 \x01(\tR\x05image\x12\x16\n" +
 	"\x06status\x18\x06 \x01(\tR\x06status\x12 \n" +
 	"\fboot_time_ms\x18\a \x01(\x04R\n" +
-	"bootTimeMs\"'\n" +
+	"bootTimeMs\x124\n" +
+	"\amachine\x18\t \x01(\v2\x1a.boxd.api.v1.GetVmResponseR\amachine\"'\n" +
 	"\x10DestroyVmRequest\x12\x13\n" +
 	"\x05vm_id\x18\x01 \x01(\tR\x04vmId\"\x13\n" +
 	"\x11DestroyVmResponse\"%\n" +
@@ -4151,85 +4163,86 @@ var file_discobox_vm_boxd_proto_goTypes = []any{
 }
 var file_discobox_vm_boxd_proto_depIdxs = []int32{
 	0,  // 0: boxd.api.v1.CreateVmRequest.config:type_name -> boxd.api.v1.VmConfig
-	22, // 1: boxd.api.v1.ListVmsResponse.vms:type_name -> boxd.api.v1.GetVmResponse
-	29, // 2: boxd.api.v1.ListRegionsResponse.regions:type_name -> boxd.api.v1.Region
-	35, // 3: boxd.api.v1.ListSnapshotsResponse.snapshots:type_name -> boxd.api.v1.SnapshotInfo
-	35, // 4: boxd.api.v1.GetSnapshotResponse.snapshot:type_name -> boxd.api.v1.SnapshotInfo
-	0,  // 5: boxd.api.v1.CreateVmFromSnapshotRequest.config:type_name -> boxd.api.v1.VmConfig
-	47, // 6: boxd.api.v1.ListProxiesResponse.proxies:type_name -> boxd.api.v1.ProxyInfo
-	62, // 7: boxd.api.v1.ListApiKeysResponse.keys:type_name -> boxd.api.v1.ApiKeyInfo
-	66, // 8: boxd.api.v1.VarListReply.vars:type_name -> boxd.api.v1.VarItem
-	1,  // 9: boxd.api.v1.BoxdApi.CreateVm:input_type -> boxd.api.v1.CreateVmRequest
-	3,  // 10: boxd.api.v1.BoxdApi.DestroyVm:input_type -> boxd.api.v1.DestroyVmRequest
-	5,  // 11: boxd.api.v1.BoxdApi.StartVm:input_type -> boxd.api.v1.StartVmRequest
-	7,  // 12: boxd.api.v1.BoxdApi.StopVm:input_type -> boxd.api.v1.StopVmRequest
-	9,  // 13: boxd.api.v1.BoxdApi.RebootVm:input_type -> boxd.api.v1.RebootVmRequest
-	21, // 14: boxd.api.v1.BoxdApi.GetVm:input_type -> boxd.api.v1.GetVmRequest
-	23, // 15: boxd.api.v1.BoxdApi.ListVms:input_type -> boxd.api.v1.ListVmsRequest
-	25, // 16: boxd.api.v1.BoxdApi.Exec:input_type -> boxd.api.v1.ExecChunk
-	31, // 17: boxd.api.v1.BoxdApi.Whoami:input_type -> boxd.api.v1.WhoamiRequest
-	26, // 18: boxd.api.v1.BoxdApi.GetConfig:input_type -> boxd.api.v1.GetConfigRequest
-	11, // 19: boxd.api.v1.BoxdApi.SuspendVm:input_type -> boxd.api.v1.SuspendVmRequest
-	13, // 20: boxd.api.v1.BoxdApi.ResumeVm:input_type -> boxd.api.v1.ResumeVmRequest
-	15, // 21: boxd.api.v1.BoxdApi.WakeVm:input_type -> boxd.api.v1.WakeVmRequest
-	17, // 22: boxd.api.v1.BoxdApi.SetAutoSuspendTimeout:input_type -> boxd.api.v1.SetAutoSuspendTimeoutRequest
-	19, // 23: boxd.api.v1.BoxdApi.SetAutoHibernateTimeout:input_type -> boxd.api.v1.SetAutoHibernateTimeoutRequest
-	33, // 24: boxd.api.v1.BoxdApi.CreateSnapshot:input_type -> boxd.api.v1.CreateSnapshotRequest
-	38, // 25: boxd.api.v1.BoxdApi.GetSnapshot:input_type -> boxd.api.v1.GetSnapshotRequest
-	40, // 26: boxd.api.v1.BoxdApi.DeleteSnapshot:input_type -> boxd.api.v1.DeleteSnapshotRequest
-	36, // 27: boxd.api.v1.BoxdApi.ListSnapshots:input_type -> boxd.api.v1.ListSnapshotsRequest
-	42, // 28: boxd.api.v1.BoxdApi.CreateVmFromSnapshot:input_type -> boxd.api.v1.CreateVmFromSnapshotRequest
-	43, // 29: boxd.api.v1.BoxdApi.ResizeVm:input_type -> boxd.api.v1.ResizeVmRequest
-	45, // 30: boxd.api.v1.BoxdApi.ListProxies:input_type -> boxd.api.v1.ListProxiesRequest
-	48, // 31: boxd.api.v1.BoxdApi.SetProxyPort:input_type -> boxd.api.v1.SetProxyPortRequest
-	50, // 32: boxd.api.v1.BoxdApi.DeleteProxy:input_type -> boxd.api.v1.DeleteProxyRequest
-	52, // 33: boxd.api.v1.BoxdApi.SetBotProtection:input_type -> boxd.api.v1.SetBotProtectionRequest
-	54, // 34: boxd.api.v1.BoxdApi.SetVmNetworks:input_type -> boxd.api.v1.SetVmNetworksRequest
-	56, // 35: boxd.api.v1.BoxdApi.SetVmEgressAllow:input_type -> boxd.api.v1.SetVmEgressAllowRequest
-	58, // 36: boxd.api.v1.BoxdApi.CreateApiKey:input_type -> boxd.api.v1.CreateApiKeyRequest
-	60, // 37: boxd.api.v1.BoxdApi.ListApiKeys:input_type -> boxd.api.v1.ListApiKeysRequest
-	63, // 38: boxd.api.v1.BoxdApi.DeleteApiKey:input_type -> boxd.api.v1.DeleteApiKeyRequest
-	28, // 39: boxd.api.v1.BoxdApi.ListRegions:input_type -> boxd.api.v1.ListRegionsRequest
-	65, // 40: boxd.api.v1.BoxdApi.ListVars:input_type -> boxd.api.v1.ListVarsRequest
-	68, // 41: boxd.api.v1.BoxdApi.GetOrgMachineLimit:input_type -> boxd.api.v1.GetOrgMachineLimitRequest
-	2,  // 42: boxd.api.v1.BoxdApi.CreateVm:output_type -> boxd.api.v1.CreateVmResponse
-	4,  // 43: boxd.api.v1.BoxdApi.DestroyVm:output_type -> boxd.api.v1.DestroyVmResponse
-	6,  // 44: boxd.api.v1.BoxdApi.StartVm:output_type -> boxd.api.v1.StartVmResponse
-	8,  // 45: boxd.api.v1.BoxdApi.StopVm:output_type -> boxd.api.v1.StopVmResponse
-	10, // 46: boxd.api.v1.BoxdApi.RebootVm:output_type -> boxd.api.v1.RebootVmResponse
-	22, // 47: boxd.api.v1.BoxdApi.GetVm:output_type -> boxd.api.v1.GetVmResponse
-	24, // 48: boxd.api.v1.BoxdApi.ListVms:output_type -> boxd.api.v1.ListVmsResponse
-	25, // 49: boxd.api.v1.BoxdApi.Exec:output_type -> boxd.api.v1.ExecChunk
-	32, // 50: boxd.api.v1.BoxdApi.Whoami:output_type -> boxd.api.v1.WhoamiResponse
-	27, // 51: boxd.api.v1.BoxdApi.GetConfig:output_type -> boxd.api.v1.GetConfigResponse
-	12, // 52: boxd.api.v1.BoxdApi.SuspendVm:output_type -> boxd.api.v1.SuspendVmResponse
-	14, // 53: boxd.api.v1.BoxdApi.ResumeVm:output_type -> boxd.api.v1.ResumeVmResponse
-	16, // 54: boxd.api.v1.BoxdApi.WakeVm:output_type -> boxd.api.v1.WakeVmResponse
-	18, // 55: boxd.api.v1.BoxdApi.SetAutoSuspendTimeout:output_type -> boxd.api.v1.SetAutoSuspendTimeoutResponse
-	20, // 56: boxd.api.v1.BoxdApi.SetAutoHibernateTimeout:output_type -> boxd.api.v1.SetAutoHibernateTimeoutResponse
-	34, // 57: boxd.api.v1.BoxdApi.CreateSnapshot:output_type -> boxd.api.v1.CreateSnapshotResponse
-	39, // 58: boxd.api.v1.BoxdApi.GetSnapshot:output_type -> boxd.api.v1.GetSnapshotResponse
-	41, // 59: boxd.api.v1.BoxdApi.DeleteSnapshot:output_type -> boxd.api.v1.DeleteSnapshotResponse
-	37, // 60: boxd.api.v1.BoxdApi.ListSnapshots:output_type -> boxd.api.v1.ListSnapshotsResponse
-	2,  // 61: boxd.api.v1.BoxdApi.CreateVmFromSnapshot:output_type -> boxd.api.v1.CreateVmResponse
-	44, // 62: boxd.api.v1.BoxdApi.ResizeVm:output_type -> boxd.api.v1.ResizeVmResponse
-	46, // 63: boxd.api.v1.BoxdApi.ListProxies:output_type -> boxd.api.v1.ListProxiesResponse
-	49, // 64: boxd.api.v1.BoxdApi.SetProxyPort:output_type -> boxd.api.v1.SetProxyPortResponse
-	51, // 65: boxd.api.v1.BoxdApi.DeleteProxy:output_type -> boxd.api.v1.DeleteProxyResponse
-	53, // 66: boxd.api.v1.BoxdApi.SetBotProtection:output_type -> boxd.api.v1.SetBotProtectionResponse
-	55, // 67: boxd.api.v1.BoxdApi.SetVmNetworks:output_type -> boxd.api.v1.SetVmNetworksResponse
-	57, // 68: boxd.api.v1.BoxdApi.SetVmEgressAllow:output_type -> boxd.api.v1.SetVmEgressAllowResponse
-	59, // 69: boxd.api.v1.BoxdApi.CreateApiKey:output_type -> boxd.api.v1.CreateApiKeyResponse
-	61, // 70: boxd.api.v1.BoxdApi.ListApiKeys:output_type -> boxd.api.v1.ListApiKeysResponse
-	64, // 71: boxd.api.v1.BoxdApi.DeleteApiKey:output_type -> boxd.api.v1.DeleteApiKeyResponse
-	30, // 72: boxd.api.v1.BoxdApi.ListRegions:output_type -> boxd.api.v1.ListRegionsResponse
-	67, // 73: boxd.api.v1.BoxdApi.ListVars:output_type -> boxd.api.v1.VarListReply
-	69, // 74: boxd.api.v1.BoxdApi.GetOrgMachineLimit:output_type -> boxd.api.v1.GetOrgMachineLimitResponse
-	42, // [42:75] is the sub-list for method output_type
-	9,  // [9:42] is the sub-list for method input_type
-	9,  // [9:9] is the sub-list for extension type_name
-	9,  // [9:9] is the sub-list for extension extendee
-	0,  // [0:9] is the sub-list for field type_name
+	22, // 1: boxd.api.v1.CreateVmResponse.machine:type_name -> boxd.api.v1.GetVmResponse
+	22, // 2: boxd.api.v1.ListVmsResponse.vms:type_name -> boxd.api.v1.GetVmResponse
+	29, // 3: boxd.api.v1.ListRegionsResponse.regions:type_name -> boxd.api.v1.Region
+	35, // 4: boxd.api.v1.ListSnapshotsResponse.snapshots:type_name -> boxd.api.v1.SnapshotInfo
+	35, // 5: boxd.api.v1.GetSnapshotResponse.snapshot:type_name -> boxd.api.v1.SnapshotInfo
+	0,  // 6: boxd.api.v1.CreateVmFromSnapshotRequest.config:type_name -> boxd.api.v1.VmConfig
+	47, // 7: boxd.api.v1.ListProxiesResponse.proxies:type_name -> boxd.api.v1.ProxyInfo
+	62, // 8: boxd.api.v1.ListApiKeysResponse.keys:type_name -> boxd.api.v1.ApiKeyInfo
+	66, // 9: boxd.api.v1.VarListReply.vars:type_name -> boxd.api.v1.VarItem
+	1,  // 10: boxd.api.v1.BoxdApi.CreateVm:input_type -> boxd.api.v1.CreateVmRequest
+	3,  // 11: boxd.api.v1.BoxdApi.DestroyVm:input_type -> boxd.api.v1.DestroyVmRequest
+	5,  // 12: boxd.api.v1.BoxdApi.StartVm:input_type -> boxd.api.v1.StartVmRequest
+	7,  // 13: boxd.api.v1.BoxdApi.StopVm:input_type -> boxd.api.v1.StopVmRequest
+	9,  // 14: boxd.api.v1.BoxdApi.RebootVm:input_type -> boxd.api.v1.RebootVmRequest
+	21, // 15: boxd.api.v1.BoxdApi.GetVm:input_type -> boxd.api.v1.GetVmRequest
+	23, // 16: boxd.api.v1.BoxdApi.ListVms:input_type -> boxd.api.v1.ListVmsRequest
+	25, // 17: boxd.api.v1.BoxdApi.Exec:input_type -> boxd.api.v1.ExecChunk
+	31, // 18: boxd.api.v1.BoxdApi.Whoami:input_type -> boxd.api.v1.WhoamiRequest
+	26, // 19: boxd.api.v1.BoxdApi.GetConfig:input_type -> boxd.api.v1.GetConfigRequest
+	11, // 20: boxd.api.v1.BoxdApi.SuspendVm:input_type -> boxd.api.v1.SuspendVmRequest
+	13, // 21: boxd.api.v1.BoxdApi.ResumeVm:input_type -> boxd.api.v1.ResumeVmRequest
+	15, // 22: boxd.api.v1.BoxdApi.WakeVm:input_type -> boxd.api.v1.WakeVmRequest
+	17, // 23: boxd.api.v1.BoxdApi.SetAutoSuspendTimeout:input_type -> boxd.api.v1.SetAutoSuspendTimeoutRequest
+	19, // 24: boxd.api.v1.BoxdApi.SetAutoHibernateTimeout:input_type -> boxd.api.v1.SetAutoHibernateTimeoutRequest
+	33, // 25: boxd.api.v1.BoxdApi.CreateSnapshot:input_type -> boxd.api.v1.CreateSnapshotRequest
+	38, // 26: boxd.api.v1.BoxdApi.GetSnapshot:input_type -> boxd.api.v1.GetSnapshotRequest
+	40, // 27: boxd.api.v1.BoxdApi.DeleteSnapshot:input_type -> boxd.api.v1.DeleteSnapshotRequest
+	36, // 28: boxd.api.v1.BoxdApi.ListSnapshots:input_type -> boxd.api.v1.ListSnapshotsRequest
+	42, // 29: boxd.api.v1.BoxdApi.CreateVmFromSnapshot:input_type -> boxd.api.v1.CreateVmFromSnapshotRequest
+	43, // 30: boxd.api.v1.BoxdApi.ResizeVm:input_type -> boxd.api.v1.ResizeVmRequest
+	45, // 31: boxd.api.v1.BoxdApi.ListProxies:input_type -> boxd.api.v1.ListProxiesRequest
+	48, // 32: boxd.api.v1.BoxdApi.SetProxyPort:input_type -> boxd.api.v1.SetProxyPortRequest
+	50, // 33: boxd.api.v1.BoxdApi.DeleteProxy:input_type -> boxd.api.v1.DeleteProxyRequest
+	52, // 34: boxd.api.v1.BoxdApi.SetBotProtection:input_type -> boxd.api.v1.SetBotProtectionRequest
+	54, // 35: boxd.api.v1.BoxdApi.SetVmNetworks:input_type -> boxd.api.v1.SetVmNetworksRequest
+	56, // 36: boxd.api.v1.BoxdApi.SetVmEgressAllow:input_type -> boxd.api.v1.SetVmEgressAllowRequest
+	58, // 37: boxd.api.v1.BoxdApi.CreateApiKey:input_type -> boxd.api.v1.CreateApiKeyRequest
+	60, // 38: boxd.api.v1.BoxdApi.ListApiKeys:input_type -> boxd.api.v1.ListApiKeysRequest
+	63, // 39: boxd.api.v1.BoxdApi.DeleteApiKey:input_type -> boxd.api.v1.DeleteApiKeyRequest
+	28, // 40: boxd.api.v1.BoxdApi.ListRegions:input_type -> boxd.api.v1.ListRegionsRequest
+	65, // 41: boxd.api.v1.BoxdApi.ListVars:input_type -> boxd.api.v1.ListVarsRequest
+	68, // 42: boxd.api.v1.BoxdApi.GetOrgMachineLimit:input_type -> boxd.api.v1.GetOrgMachineLimitRequest
+	2,  // 43: boxd.api.v1.BoxdApi.CreateVm:output_type -> boxd.api.v1.CreateVmResponse
+	4,  // 44: boxd.api.v1.BoxdApi.DestroyVm:output_type -> boxd.api.v1.DestroyVmResponse
+	6,  // 45: boxd.api.v1.BoxdApi.StartVm:output_type -> boxd.api.v1.StartVmResponse
+	8,  // 46: boxd.api.v1.BoxdApi.StopVm:output_type -> boxd.api.v1.StopVmResponse
+	10, // 47: boxd.api.v1.BoxdApi.RebootVm:output_type -> boxd.api.v1.RebootVmResponse
+	22, // 48: boxd.api.v1.BoxdApi.GetVm:output_type -> boxd.api.v1.GetVmResponse
+	24, // 49: boxd.api.v1.BoxdApi.ListVms:output_type -> boxd.api.v1.ListVmsResponse
+	25, // 50: boxd.api.v1.BoxdApi.Exec:output_type -> boxd.api.v1.ExecChunk
+	32, // 51: boxd.api.v1.BoxdApi.Whoami:output_type -> boxd.api.v1.WhoamiResponse
+	27, // 52: boxd.api.v1.BoxdApi.GetConfig:output_type -> boxd.api.v1.GetConfigResponse
+	12, // 53: boxd.api.v1.BoxdApi.SuspendVm:output_type -> boxd.api.v1.SuspendVmResponse
+	14, // 54: boxd.api.v1.BoxdApi.ResumeVm:output_type -> boxd.api.v1.ResumeVmResponse
+	16, // 55: boxd.api.v1.BoxdApi.WakeVm:output_type -> boxd.api.v1.WakeVmResponse
+	18, // 56: boxd.api.v1.BoxdApi.SetAutoSuspendTimeout:output_type -> boxd.api.v1.SetAutoSuspendTimeoutResponse
+	20, // 57: boxd.api.v1.BoxdApi.SetAutoHibernateTimeout:output_type -> boxd.api.v1.SetAutoHibernateTimeoutResponse
+	34, // 58: boxd.api.v1.BoxdApi.CreateSnapshot:output_type -> boxd.api.v1.CreateSnapshotResponse
+	39, // 59: boxd.api.v1.BoxdApi.GetSnapshot:output_type -> boxd.api.v1.GetSnapshotResponse
+	41, // 60: boxd.api.v1.BoxdApi.DeleteSnapshot:output_type -> boxd.api.v1.DeleteSnapshotResponse
+	37, // 61: boxd.api.v1.BoxdApi.ListSnapshots:output_type -> boxd.api.v1.ListSnapshotsResponse
+	2,  // 62: boxd.api.v1.BoxdApi.CreateVmFromSnapshot:output_type -> boxd.api.v1.CreateVmResponse
+	44, // 63: boxd.api.v1.BoxdApi.ResizeVm:output_type -> boxd.api.v1.ResizeVmResponse
+	46, // 64: boxd.api.v1.BoxdApi.ListProxies:output_type -> boxd.api.v1.ListProxiesResponse
+	49, // 65: boxd.api.v1.BoxdApi.SetProxyPort:output_type -> boxd.api.v1.SetProxyPortResponse
+	51, // 66: boxd.api.v1.BoxdApi.DeleteProxy:output_type -> boxd.api.v1.DeleteProxyResponse
+	53, // 67: boxd.api.v1.BoxdApi.SetBotProtection:output_type -> boxd.api.v1.SetBotProtectionResponse
+	55, // 68: boxd.api.v1.BoxdApi.SetVmNetworks:output_type -> boxd.api.v1.SetVmNetworksResponse
+	57, // 69: boxd.api.v1.BoxdApi.SetVmEgressAllow:output_type -> boxd.api.v1.SetVmEgressAllowResponse
+	59, // 70: boxd.api.v1.BoxdApi.CreateApiKey:output_type -> boxd.api.v1.CreateApiKeyResponse
+	61, // 71: boxd.api.v1.BoxdApi.ListApiKeys:output_type -> boxd.api.v1.ListApiKeysResponse
+	64, // 72: boxd.api.v1.BoxdApi.DeleteApiKey:output_type -> boxd.api.v1.DeleteApiKeyResponse
+	30, // 73: boxd.api.v1.BoxdApi.ListRegions:output_type -> boxd.api.v1.ListRegionsResponse
+	67, // 74: boxd.api.v1.BoxdApi.ListVars:output_type -> boxd.api.v1.VarListReply
+	69, // 75: boxd.api.v1.BoxdApi.GetOrgMachineLimit:output_type -> boxd.api.v1.GetOrgMachineLimitResponse
+	43, // [43:76] is the sub-list for method output_type
+	10, // [10:43] is the sub-list for method input_type
+	10, // [10:10] is the sub-list for extension type_name
+	10, // [10:10] is the sub-list for extension extendee
+	0,  // [0:10] is the sub-list for field type_name
 }
 
 func init() { file_discobox_vm_boxd_proto_init() }
