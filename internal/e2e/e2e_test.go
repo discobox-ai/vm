@@ -1577,3 +1577,37 @@ func TestCapacityAcrossPools(t *testing.T) {
 	e.ok("--pool", "a", "stop", "vm")
 	e.ok("--pool", "b", "start", "vm")
 }
+
+// TestExecDoubleDash checks that `exec VM -- COMMAND...` ends exec's flags at
+// "--" and runs COMMAND, rather than handing "--" to the guest as argv[0].
+func TestExecDoubleDash(t *testing.T) {
+	e := newEnv(t)
+	e.ok(append([]string{"run", "dd"}, e.base()...)...)
+	t.Cleanup(func() { e.run("rm", "-f", "dd") })
+	note := filepath.Join(t.TempDir(), "note.txt")
+	if err := os.WriteFile(note, []byte("after the dash"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	e.ok("cp", note, "dd:"+tg.file("drop"))
+	argv := catArgv("drop/note.txt")
+	mustContain(t, e.ok(append([]string{"exec", "dd", "--"}, argv...)...), "after the dash")
+	// Flags before the instance still apply, and "--" still ends them.
+	mustContain(t, e.ok(append([]string{"exec", "-i", "dd", "--"}, argv...)...), "after the dash")
+	// A flag before the instance takes effect with "--" after it.
+	echo, mark := []string{"echo"}, []string{"sh", "-c", `echo "mark=$MARK"`}
+	if runtime.GOOS == "windows" {
+		echo, mark = []string{"cmd", "/c", "echo"}, []string{"cmd", "/c", "echo mark=%MARK%"}
+	}
+	mustContain(t, e.ok(append([]string{"exec", "-e", "MARK=set", "dd", "--"}, mark...)...), "mark=set")
+	// A "--" before the instance ends exec's flags as well, alone or with
+	// another after the instance.
+	mustContain(t, e.ok(append([]string{"exec", "--", "dd"}, argv...)...), "after the dash")
+	mustContain(t, e.ok(append([]string{"exec", "--", "dd", "--"}, argv...)...), "after the dash")
+	// Only the "--" right after the instance is exec's; a later one is the
+	// guest command's.
+	mustContain(t, e.ok(append(append([]string{"exec", "dd", "--"}, echo...), "--", "kept")...), "-- kept")
+	// A "--" with nothing after it leaves no command to run.
+	if out, code := e.run("exec", "dd", "--"); code == 0 || !strings.Contains(out, `a command after "--"`) {
+		t.Fatalf("exec with no command after -- (exit %d):\n%s", code, out)
+	}
+}

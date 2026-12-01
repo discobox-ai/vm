@@ -508,9 +508,17 @@ type execOptions struct {
 func execCommand(g *globals) *cobra.Command {
 	var opts execOptions
 	cmd := &cobra.Command{
-		Use:   "exec [flags] INSTANCE COMMAND...",
+		Use:   "exec [flags] INSTANCE [--] COMMAND...",
 		Short: "Run a command in a running instance",
-		Args:  cobra.MinimumNArgs(2),
+		Args: func(cmd *cobra.Command, args []string) error {
+			if err := cobra.MinimumNArgs(2)(cmd, args); err != nil {
+				return err
+			}
+			if len(execArgv(args)) == 0 {
+				return errors.New(`exec needs a command after "--"`)
+			}
+			return nil
+		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			e, err := g.engine()
 			if err != nil {
@@ -520,7 +528,7 @@ func execCommand(g *globals) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			opts.argv = args[1:]
+			opts.argv = execArgv(args)
 			return execIn(cmd.Context(), e, inst, opts)
 		},
 	}
@@ -532,6 +540,19 @@ func execCommand(g *globals) *cobra.Command {
 	// Everything after the instance belongs to the guest command.
 	cmd.Flags().SetInterspersed(false)
 	return cmd
+}
+
+// execArgv is the guest command in exec's args, which start with the
+// instance. Flag parsing stops at the instance, so a "--" right after it
+// reaches here unconsumed: it ends exec's flags, whether or not a "--" before
+// the instance already did, and is dropped. A later "--" is the guest
+// command's.
+func execArgv(args []string) []string {
+	argv := args[1:]
+	if argv[0] == "--" {
+		argv = argv[1:]
+	}
+	return argv
 }
 
 // execIn runs a command in an instance and turns its exit code into ours.

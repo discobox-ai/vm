@@ -124,8 +124,7 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o <its own dir>/disco-vm ./cmd/d
   disk keeps it, and is started, upgraded, and removed with it, either way:
   make one with the setting on to drive that path with it off.
 - The flow: `run dev` (about 8 s; `ARCHIL_DATA_DISK=true run dev --data
-  1GiB` for a data disk), `exec dev sh -c '...'` (no
-  `--` after the name: it reaches the guest as the command), `stop`,
+  1GiB` for a data disk), `exec dev -- sh -c '...'`, `stop`,
   `commit`, `run dev2 --from dev`. `rm dev` is refused with `ErrInUse`
   while `dev2`, its fork, exists.
 - Conformance and e2e: `go tool task test:archil` (`TestConformance` in
