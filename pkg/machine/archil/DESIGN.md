@@ -206,14 +206,15 @@ nothing on the host, and the guest runs systemd (ADR 26-11-20-447):
   off. Archil gives that hostname only with a minted token, so a member's
   create, once its refusals are behind it, mints one for a minute, reads
   the hostname, and revokes it at once. A member has no data volume:
-  Archil allows its mount hosts to a sandbox with a mount. `Reach` is the
+  Archil allows its mount hosts to a sandbox with a mount, so a driver
+  with a host lists none, however it is configured. `Reach` is the
   host's `Service`, a token minted for the member, with `Address`, the
   hostname as the process's own resolver has it (the member resolves
   nothing), and `TLSTerminated`, since Archil's front and its egress by
   name both terminate TLS; a failure after the mint revokes the token. A
   host upgraded or made again is at a new hostname its members' fences do
   not name: `Reach` refuses them, `ErrUnsupported`, and they are made
-  again. The host is found by its labels in its own pool, read-only.
+  again; it refuses a VM with its ingress URL on or a data volume too. The host is found by its labels in its own pool, read-only.
 - **The machine is fenced at Archil's edge** (ADR 26-11-17-311), where the
   guest's root reaches nothing (`edge.go`):
   - **No port is exposed**, and every sandbox is made with

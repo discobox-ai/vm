@@ -156,7 +156,9 @@ the host is reached only by its members and its maker.
     so it is refused.
   - `Reach`: `http://<host machine>.boxd:7302`, the host's pool URL. No
     address (boxd's resolver answers the host's name), no credential, no
-    TLS.
+    TLS. A VM of the pool the boundary does not hold, not bare on the
+    pool's network alone and fenced to none (one made before the pool had
+    its host), is refused.
 - **archil** (`Members: [linux]`, `HostAccount: false`):
   - A member is fenced to the host's port hostname alone, with DNS closed
     (the resolvers denied), service ingress off, no port exposed, and its
@@ -166,11 +168,14 @@ the host is reached only by its members and its maker.
     once, failing if the revoke does. It is the one token the driver mints
     outside `Service`, and no one holds it.
   - A member has no data volume: Archil allows its own mount hosts to a
-    sandbox with a mount, which the member would reach beside its host.
+    sandbox with a mount, which the member would reach beside its host. A
+    driver with a host lists no volume, however it is configured.
   - A host upgraded or made again is a new sandbox at a new hostname,
     which its members' fences do not name. `Reach` stays a read: it
     refuses such a member (`ErrUnsupported`, revoking the token it
-    minted), and the embedder makes the member again.
+    minted), and the embedder makes the member again. It refuses, before
+    minting, a VM with its ingress URL on or a data volume, which its fence
+    is read without (one made before the pool had its host).
   - `Reach`: the host's `Service`: `https://<hostname>`, a port token for
     the host's 7302 minted for the member with the driver's token life,
     `TLSTerminated` (Archil terminates the front and the guest's TLS by

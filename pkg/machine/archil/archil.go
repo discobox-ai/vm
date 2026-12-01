@@ -81,9 +81,10 @@ func (*Driver) Name() string { return "archil" }
 func (d *Driver) Capabilities() machine.Capabilities {
 	// A new VM has a data disk only where the driver is configured for
 	// one; else its data is on its root (ADR 26-11-28-860 §1). A VM that
-	// has one keeps it either way.
+	// has one keeps it either way. A pool's member has none (pool.go), so
+	// a driver with a host attaches none, however it is configured.
 	var volumes []machine.Volume
-	if d.dataDisks {
+	if d.dataDisks && d.host == nil {
 		volumes = []machine.Volume{machine.VolumeData}
 	}
 	return machine.Capabilities{

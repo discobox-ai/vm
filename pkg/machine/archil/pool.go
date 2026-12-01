@@ -104,7 +104,9 @@ func memberFence(hostname string) *machine.Egress {
 // TLS. It reads and changes nothing but the token it mints, which it revokes
 // where it fails after the mint. A member whose fence names another
 // hostname than its host's now (a host upgraded or made again is a new
-// sandbox) is refused: it reaches its host no more, and is made again.
+// sandbox) is refused: it reaches its host no more, and is made again. So
+// is a VM whose ingress URL is on, or that has a data volume (one made
+// before the pool had its host): the boundary does not hold it.
 func (d *Driver) Reach(ctx context.Context, member machine.Instance) (machine.Reach, error) {
 	hd, host, err := d.hostOf(ctx)
 	if err != nil {
@@ -120,6 +122,15 @@ func (d *Driver) Reach(ctx context.Context, member machine.Instance) (machine.Re
 	p, err := d.api.network(ctx, sb.ID)
 	if err != nil {
 		return machine.Reach{}, fmt.Errorf("archil: %s's fence: %w", member.Name, err)
+	}
+	// What the fence is read without: a member's ingress URL is off, and it
+	// has no data disk, whose mount Archil allows hosts of its own for.
+	disk, err := d.dataDisk(ctx, member.Name)
+	if err != nil {
+		return machine.Reach{}, err
+	}
+	if ingressOf(p) || len(sb.Mounts) > 0 || disk != "" {
+		return machine.Reach{}, fmt.Errorf("archil: VM %s is not a member the boundary holds (ingress off, no data volume): make it again: %w", member.Name, machine.ErrUnsupported)
 	}
 	service, revoke, err := hd.service(ctx, host)
 	if err != nil {

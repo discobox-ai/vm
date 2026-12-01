@@ -213,7 +213,8 @@ machines and snapshots (the root
   networks, and the host is the only one named onto the pool's, so members
   do not reach each other. A bare host peers with no member and is
   refused. `Reach` is the host's `http://<host machine>.boxd:7302`: no
-  address, credential, or TLS.
+  address, credential, or TLS; a VM not bare on the pool's network alone
+  and fenced to none (made before the pool had its host) is refused it.
 - **`Check` reads the org's machine limit and refuses host-bound secrets**
   (ADR 26-11-15-274). The limit (`GetOrgMachineLimit`'s `max_vms`) counts
   every machine billed to the org, stopped and every member's, and boxd
