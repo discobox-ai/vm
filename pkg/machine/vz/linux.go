@@ -76,7 +76,7 @@ const (
 )
 
 // parseLinuxBase is vz's base: the guest image machine.Config.Base names,
-// with Debian's kernel.
+// with the kernel it was built with.
 func parseLinuxBase(base string) (linuximage.Image, error) {
 	img, err := linuximage.Parse(base, kernelName, initrdName, rootName)
 	if err != nil {
