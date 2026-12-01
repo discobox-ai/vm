@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"sync"
+	"time"
 
 	"github.com/discobox-ai/vm/pkg/machine"
 )
@@ -121,7 +122,21 @@ func relayExec(conn net.Conn, in *bufio.Reader, p machine.Process) {
 	} else {
 		_ = out.send(FrameExit, exitPayload(code))
 	}
-	// Closing the connection ends the reader.
-	_ = conn.Close()
+	// A close with the client's frames unread (stdin it is still sending
+	// to a process that ended) resets the connection, and Windows then
+	// drops what the client has not read: the last frame. So only the
+	// sending side is closed, and the reader drains the client's frames
+	// until it hangs up, as it does once it reads the last frame, or for
+	// relayDrain at most. Closing the connection ends the reader.
+	if half, ok := conn.(interface{ CloseWrite() error }); ok && half.CloseWrite() == nil {
+		_ = conn.SetReadDeadline(time.Now().Add(relayDrain))
+	} else {
+		_ = conn.Close()
+	}
 	reading.Wait()
+	_ = conn.Close()
 }
+
+// relayDrain bounds how long an exec session's relay reads what its client
+// still sends after the last frame.
+const relayDrain = 5 * time.Second
