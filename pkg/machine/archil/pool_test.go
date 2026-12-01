@@ -47,6 +47,17 @@ func TestAMemberReachesItsHostAlone(t *testing.T) {
 	if caps := d.Capabilities(); !caps.HoldsMember(machine.Linux) || caps.HostAccount {
 		t.Fatalf("archil holds linux members, and its host holds nothing of the account; it reports %v and %t", caps.Members, caps.HostAccount)
 	}
+	// A member has no data volume, however the driver is configured.
+	disks, err := New(machine.Config{
+		Pool: "pool3", Keys: machine.StaticKey(machine.Key{Driver: "archil", Secret: "key-fake"}), Host: &machine.PoolHost{Pool: "provider", Name: "pool1"},
+		DriverConfig: json.RawMessage(fmt.Sprintf(`{"region":"aws-us-east-1","baseUrl":%q,"dataDisk":true}`, f.srv.URL)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v := disks.Capabilities().Volumes; len(v) != 0 {
+		t.Errorf("a members' driver configured for data disks attaches %v", v)
+	}
 
 	for name, spec := range map[string]machine.InstanceSpec{
 		"networks": {Name: "m0", Networks: []string{"n"}},
@@ -139,6 +150,18 @@ func TestAMemberReachesItsHostAlone(t *testing.T) {
 	}
 	if left := f.honoredTokens(newHost.ID); len(left) != 0 {
 		t.Errorf("a refused reach left tokens %v honored", left)
+	}
+
+	// A VM of the pool made before it had its host, its ingress URL on, is
+	// handed no reach, and nothing is minted for it.
+	before := f.driver(t, "pool1", "", false)
+	old, err := before.Create(ctx, machine.InstanceSpec{Name: "old"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = before.Destroy(context.Background(), old) })
+	if _, err := d.Reach(ctx, old); !errors.Is(err, machine.ErrUnsupported) {
+		t.Errorf("the reach of a VM the boundary does not hold: %v, not ErrUnsupported", err)
 	}
 
 	if _, err := d.Reach(ctx, machine.Instance{Name: "nobody"}); !errors.Is(err, machine.ErrNotFound) {

@@ -89,6 +89,26 @@ func TestAMemberPeersWithItsHostAlone(t *testing.T) {
 		t.Errorf("a second member left the host on %q", hostNetworks)
 	}
 
+	// A VM of the pool made before it had its host is not held by the
+	// boundary, and is handed no reach.
+	before := fakeKeyed(t, fake, "pool1", machine.StaticKey(machine.Key{Driver: "boxd", Secret: fakeSession}))
+	old, err := before.Create(ctx, machine.InstanceSpec{Name: "old"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = before.Destroy(context.Background(), old) })
+	if _, err := d.Reach(ctx, old); !errors.Is(err, machine.ErrUnsupported) {
+		t.Errorf("the reach of a VM the boundary does not hold: %v, not ErrUnsupported", err)
+	}
+	open, err := before.Create(ctx, machine.InstanceSpec{Name: "open", Bare: true, Networks: []string{network}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = before.Destroy(context.Background(), open) })
+	if _, err := d.Reach(ctx, open); !errors.Is(err, machine.ErrUnsupported) {
+		t.Errorf("the reach of a VM bare on the pool's network with its egress open: %v, not ErrUnsupported", err)
+	}
+
 	if _, err := d.Reach(ctx, machine.Instance{Name: "nobody"}); !errors.Is(err, machine.ErrNotFound) {
 		t.Errorf("the reach of no member: %v, not ErrNotFound", err)
 	}

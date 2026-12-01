@@ -102,7 +102,9 @@ func (d *Driver) joinHost(ctx context.Context, api boxdapi.BoxdApiClient) error 
 
 // Reach is the host's pool URL, its name on boxd's internal DNS on the
 // pool's network, which the member resolves: no address, no credential,
-// and nothing on the path but boxd's network.
+// and nothing on the path but boxd's network. A VM the boundary does not
+// hold, not bare on the pool's network alone and fenced to none (one made
+// before the pool had its host), is refused.
 func (d *Driver) Reach(ctx context.Context, member machine.Instance) (machine.Reach, error) {
 	if d.host == nil {
 		return machine.Reach{}, fmt.Errorf("boxd: pool %s has no host: %w", d.pool, machine.ErrUnsupported)
@@ -111,10 +113,19 @@ func (d *Driver) Reach(ctx context.Context, member machine.Instance) (machine.Re
 	if err != nil {
 		return machine.Reach{}, err
 	}
-	if vm, err := machineNamed(ctx, api, d.machineName(member.Name)); err != nil {
+	vm, err := machineNamed(ctx, api, d.machineName(member.Name))
+	switch {
+	case err != nil:
 		return machine.Reach{}, err
-	} else if vm == nil {
+	case vm == nil:
 		return machine.Reach{}, fmt.Errorf("boxd: VM %s: %w", member.Name, machine.ErrNotFound)
+	case !vm.GetIsolated() || !slices.Equal(vm.GetNetworks(), []string{d.poolNetwork()}) || !slices.Equal(vm.GetEgressAllow(), allowlist(machine.Egress{})):
+		// A VM of the pool made before it had a host, or changed since, is
+		// not held by the boundary: it is handed no reach. Its closed proxy
+		// is not read again here; Create closed it, and a bare machine has
+		// no in-VM CLI to open it.
+		return machine.Reach{}, fmt.Errorf("boxd: VM %s is not a member the boundary holds (bare on %s alone, fenced to none): it is bare %t on %q, egress %q; make it again: %w",
+			member.Name, d.poolNetwork(), vm.GetIsolated(), vm.GetNetworks(), vm.GetEgressAllow(), machine.ErrUnsupported)
 	}
 	host, err := d.hostOf(ctx, api)
 	if err != nil {
