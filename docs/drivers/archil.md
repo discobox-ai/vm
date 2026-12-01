@@ -28,7 +28,9 @@ API per region (the configuration's `region`: `--archil-region`,
 with an API key (`ARCHIL_API_KEY`); there is no Go SDK. A new VM keeps its
 data on its root unless the configuration's `dataDisk` (`--archil-data-disk`,
 `$ARCHIL_DATA_DISK`, false by default; ADR 26-11-28-860) gives it a data
-disk. Processes run over a
+disk. A test points it at another control plane with the configuration's
+`baseUrl` (`--archil-base-url`, `$ARCHIL_BASE_URL`), which is sent the key,
+so it is `https`, or `http` to a loopback address. Processes run over a
 WebSocket protocol only its TypeScript SDK implements.
 
 A sandbox's root disk persists across stop and start. A sandbox carries
