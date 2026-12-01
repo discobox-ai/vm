@@ -266,7 +266,7 @@ func fakeArchilServer(t *testing.T, start func(http.Handler) *httptest.Server) *
 			}
 			var req startRequest
 			_ = json.Unmarshal(raw, &req)
-			if req.Type != "start" || req.Command != "echo" {
+			if req.Type != "start" || req.Command != "echo" && req.Command != "not-entered" && req.Command != "entered-dropped" {
 				_ = c.Write(ctx, websocket.MessageText, []byte(`{"type":"error","error":"bad","message":"`+req.Command+`"}`))
 				return
 			}
@@ -277,6 +277,17 @@ func fakeArchilServer(t *testing.T, start func(http.Handler) *httptest.Server) *
 				binary.BigEndian.PutUint64(out[1:9], off)
 				copy(out[9:], b)
 				return out
+			}
+			switch req.Command {
+			case "not-entered":
+				_ = c.Write(ctx, websocket.MessageBinary, frame(2, 0, "systemd is not running in the guest\n"))
+				_ = c.Write(ctx, websocket.MessageText, []byte(`{"type":"exit","status":"exited","exit_code":125,"cursor":36}`))
+				return
+			case "entered-dropped":
+				// The marker dropped: the output starts past it.
+				_ = c.Write(ctx, websocket.MessageBinary, frame(1, uint64(len(enteredMarker)), "out"))
+				_ = c.Write(ctx, websocket.MessageText, []byte(fmt.Sprintf(`{"type":"exit","status":"exited","exit_code":0,"cursor":%d}`, len(enteredMarker)+3)))
+				return
 			}
 			var in bytes.Buffer
 			for {
@@ -314,6 +325,18 @@ func TestProcess(t *testing.T) {
 	if _, _, _, err := a.run(context.Background(), "sb1", "other", "", nil); err == nil || !strings.Contains(err.Error(), "bad") {
 		t.Fatalf("a refused start: %v", err)
 	}
+	// A process that enters and exits before its marker is a guest whose
+	// init is gone; one whose marker Archil dropped is lost output.
+	for cmd, want := range map[string]string{"not-entered": machine.ErrGuestNotRunning.Error(), "entered-dropped": "dropped"} {
+		p, err := a.startProcess(context.Background(), "sb1", cmd, "", nil, nil, true, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = p.Wait(io.Discard, io.Discard)
+		if err == nil || !strings.Contains(err.Error(), want) || errors.Is(err, machine.ErrGuestNotRunning) != (cmd == "not-entered") {
+			t.Errorf("%s: %v, want an error saying %q", cmd, err, want)
+		}
+	}
 	a.keys = machine.StaticKey(machine.Key{Secret: "wrong"})
 	if _, _, _, err := a.run(context.Background(), "sb1", "echo", "", nil); err == nil || !strings.Contains(err.Error(), machine.ErrUnauthorized.Error()) {
 		t.Fatalf("a wrong key: %v, want ErrUnauthorized", err)
@@ -349,6 +372,57 @@ func TestPipeBuffer(t *testing.T) {
 	<-wrote
 	if rest, err := io.ReadAll(b); err != nil || len(rest) != 0 {
 		t.Fatalf("read %d bytes after an abort, %v", len(rest), err)
+	}
+}
+
+// TestEnteredOutput: a process that enters passes on its output only once
+// it reads enteredMarker, which is cut out wherever frames split it, with
+// what came before it (a terminal's echo) kept in order; one that exits
+// before it fails with machine.ErrGuestNotRunning and what it said; and one
+// that never marks within enterHoldLimit passes on what it held as it is.
+func TestEnteredOutput(t *testing.T) {
+	read := func(p *process) (string, string) {
+		p.stdout.close()
+		p.stderr.close()
+		out, _ := io.ReadAll(p.stdout)
+		errOut, _ := io.ReadAll(p.stderr)
+		return string(out), string(errOut)
+	}
+	entering := func() *process {
+		return &process{id: "p", stdout: newPipeBuffer(), stderr: newPipeBuffer(), enters: true}
+	}
+
+	p := entering()
+	p.output(1, []byte("echo\x00disco-"))
+	p.output(2, []byte("warn"))
+	if p.entered {
+		t.Fatal("entered before the whole marker")
+	}
+	p.output(1, []byte("vm-entered\x00out"))
+	p.output(1, []byte(" more"))
+	if out, errOut := read(p); !p.entered || out != "echoout more" || errOut != "warn" {
+		t.Errorf("entered: %v, stdout %q, stderr %q; want entered, \"echoout more\", \"warn\"", p.entered, out, errOut)
+	}
+
+	p = entering()
+	p.output(2, []byte("systemd is not running in the guest\n"))
+	if err := p.notEntered(); !errors.Is(err, machine.ErrGuestNotRunning) || !strings.Contains(err.Error(), "systemd is not running in the guest") {
+		t.Errorf("not entered: %v", err)
+	}
+	if out, errOut := read(p); out != "" || errOut != "" {
+		t.Errorf("not entered passed on %q, %q", out, errOut)
+	}
+
+	p = entering()
+	p.output(1, make([]byte, enterHoldLimit+1))
+	if out, _ := read(p); !p.entered || len(out) != enterHoldLimit+1 {
+		t.Errorf("past the hold limit: entered %v, %d bytes passed on", p.entered, len(out))
+	}
+
+	p = &process{id: "p", stdout: newPipeBuffer(), stderr: newPipeBuffer()}
+	p.output(1, []byte(enteredMarker))
+	if out, _ := read(p); out != enteredMarker {
+		t.Errorf("a process that does not enter cut its output: %q", out)
 	}
 }
 
@@ -471,7 +545,9 @@ func fakeCopy(t *testing.T, blob []byte, drop bool, killed *atomic.Bool) *api {
 				cursor += uint64(len(b))
 				_ = c.Write(ctx, websocket.MessageBinary, out)
 			}
-			send([]byte("R"))
+			// enterScript's marker, split across frames, then the script's.
+			send([]byte(enteredMarker[:3]))
+			send([]byte(enteredMarker[3:] + "R"))
 			var stdin bytes.Buffer
 			pos, chunks := 0, 0
 			for {

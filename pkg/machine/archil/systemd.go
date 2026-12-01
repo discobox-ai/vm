@@ -129,8 +129,16 @@ esac`
 	// nsenter alone die, the command is sent SIGTERM (setpriv's parent-death
 	// signal, TERM so a script's traps clean up); another account's
 	// command, which runuser forks and a change of account clears it for,
-	// is given its own, tied to runuser's. It fails with enterNotRunning
-	// while systemd does not run.
+	// is given its own, tied to runuser's.
+	//
+	// Once in systemd's namespaces, before anything of the request's, it
+	// writes enteredMarker to stdout, which the driver strips (process.go).
+	// A process that ends without it never ran a shell in systemd's
+	// namespaces: none runs (it says so, and exits 125), nsenter lost one
+	// that exited between being found and entered, or nsenter, setpriv or
+	// sh could not run there, in a guest broken under systemd. Its exit
+	// status could be a command's own, so the marker, not the status, is
+	// what tells them apart.
 	enterScript = `p=
 for d in /proc/[0-9]*; do
 	[ "$(cat "$d/comm" 2>/dev/null)" = systemd ] || continue
@@ -139,10 +147,12 @@ for d in /proc/[0-9]*; do
 	break
 done
 if [ -z "$p" ]; then echo "systemd is not running in the guest" >&2; exit 125; fi
-exec nsenter --target "$p" --all -- setpriv --pdeathsig TERM -- sh -c 'cd -- "$1" || exit; u=$2; shift 2
+exec nsenter --target "$p" --all -- setpriv --pdeathsig TERM -- sh -c 'printf "\000disco-vm-entered\000"; cd -- "$1" || exit; u=$2; shift 2
 if [ -z "$u" ]; then exec "$@"; fi
 exec runuser -u "$u" -- setpriv --pdeathsig TERM -- env HOME="$(getent passwd "$u" | cut -d: -f6)" "$@"' sh "$@"`
-	enterNotRunning = 125
+	// enteredMarker is what enterScript writes once in systemd's
+	// namespaces.
+	enteredMarker = "\x00disco-vm-entered\x00"
 )
 
 // ensureSystemd makes the sandbox's guest one whose every boot runs systemd
@@ -212,14 +222,14 @@ func (m *guestMachine) waitLaunched(ctx context.Context) error {
 		code, err := machine.Run(ctx, m, machine.ExecRequest{Argv: []string{"true"}}, nil, io.Discard, &stderr)
 		switch {
 		case err != nil && ctx.Err() == nil:
+			// machine.ErrGuestNotRunning, systemd not launched yet or lost
+			// between being found and entered, which the supervisor runs
+			// again, among others: asked again until the limit.
 			last = err.Error()
 		case err != nil:
 		case code == 0:
 			return nil
 		default:
-			// enterNotRunning, or nsenter losing a systemd that exited
-			// between being found and entered, which the supervisor runs
-			// again: asked again until the limit.
 			last = strings.TrimSpace(fmt.Sprintf("exit %d: %s", code, stderr.String()))
 		}
 		select {

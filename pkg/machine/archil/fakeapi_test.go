@@ -1308,7 +1308,8 @@ func fileExists(path string) bool {
 
 // runCommand runs a started process in a sandbox's root and returns its exit
 // code. An entered command fails while the guest has no systemd service, or
-// before launched, when its supervisor launches systemd. The fake's systemd
+// before launched, when its supervisor launches systemd, and otherwise
+// writes enteredMarker first, as enterScript does. The fake's systemd
 // never finishes booting: systemctl is-system-running says starting.
 func runCommand(ctx context.Context, req startRequest, root, hostname string, launched time.Time, stdin io.Reader, out *frameWriter) (int, error) {
 	stdout, stderr := out.stream(1), out.stream(2)
@@ -1333,8 +1334,9 @@ func runCommand(ctx context.Context, req startRequest, root, hostname string, la
 	}
 	if !fileExists(filepath.Join(root, fakeServices, systemdService)) || time.Now().Before(launched) {
 		_, _ = io.WriteString(stderr, "systemd is not running in the guest")
-		return enterNotRunning, nil
+		return 125, nil
 	}
+	_, _ = io.WriteString(stdout, enteredMarker)
 	arg := func() string { return guest.Resolve(root, argv[len(argv)-1]) }
 	switch {
 	case isScript(argv, infoScript):

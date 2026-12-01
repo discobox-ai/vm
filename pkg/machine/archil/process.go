@@ -84,7 +84,29 @@ type process struct {
 	lost   uint64
 	exact  bool
 	exited atomic.Bool
+	// killed is set by Kill, whose process's end says nothing of the guest.
+	killed atomic.Bool
+	// enters is a process whose command enters systemd's namespaces
+	// (enterScript); entered is set once its enteredMarker is read. Until
+	// then its output is held: it is enterScript's own, or a terminal's
+	// echo of stdin, and is either passed on, the marker cut out, or the
+	// error of a process that never entered.
+	enters, entered bool
+	held            []heldOutput
+	heldOut         []byte
 }
+
+// heldOutput is a frame's bytes of one stream, held until the process
+// enters.
+type heldOutput struct {
+	stream byte
+	b      []byte
+}
+
+// enterHoldLimit is the most output held before a process enters. Past it,
+// what is held is passed on as it is and no marker is looked for: nothing
+// but a terminal's echo comes before the marker, and that is short.
+const enterHoldLimit = 64 << 10
 
 // dialProcess opens the sandbox's process API.
 func (a *api) dialProcess(ctx context.Context, sandbox string) (*websocket.Conn, error) {
@@ -113,7 +135,11 @@ func (a *api) dialProcess(ctx context.Context, sandbox string) (*websocket.Conn,
 // An exact process ends at the first output Archil dropped, with that as its
 // error, for a reader that asks for its output a chunk at a time and would
 // otherwise wait forever for the bytes; any other reports it once it exits.
-func (a *api) startProcess(ctx context.Context, sandbox, command, cwd string, env map[string]string, terminal any, exact bool) (p *process, err error) {
+//
+// A process that enters runs a line of command's (enterScript): its output
+// starts after enteredMarker, which is cut out, and one that ends without
+// it fails with machine.ErrGuestNotRunning, whatever its exit status.
+func (a *api) startProcess(ctx context.Context, sandbox, command, cwd string, env map[string]string, terminal any, enters, exact bool) (p *process, err error) {
 	started := time.Now()
 	defer func() { machine.DebugCall(started, err, "archil process %s", sandbox) }()
 	conn, err := a.dialProcess(ctx, sandbox)
@@ -148,7 +174,7 @@ func (a *api) startProcess(ctx context.Context, sandbox, command, cwd string, en
 		}
 		switch ev.Type {
 		case "started":
-			p := &process{api: a, sandbox: sandbox, conn: conn, id: ev.ProcessID, stdout: newPipeBuffer(), stderr: newPipeBuffer(), done: make(chan struct{}), exact: exact}
+			p := &process{api: a, sandbox: sandbox, conn: conn, id: ev.ProcessID, stdout: newPipeBuffer(), stderr: newPipeBuffer(), done: make(chan struct{}), exact: exact, enters: enters}
 			go p.read() //nolint:gosec // G118: the process outlives the ctx that started it, by design
 			return p, nil
 		case "error":
@@ -197,11 +223,7 @@ func (p *process) read() {
 				}
 			}
 			cursor = end
-			if data[0] == 1 {
-				p.stdout.write(payload)
-			} else {
-				p.stderr.write(payload)
-			}
+			p.output(data[0], payload)
 			continue
 		}
 		var ev event
@@ -215,6 +237,11 @@ func (p *process) read() {
 			if ev.Cursor > cursor {
 				p.lost += ev.Cursor - cursor
 			}
+			// One killed, or whose output Archil dropped (the marker with
+			// it, maybe), says nothing of the guest.
+			if p.enters && !p.entered && ev.ExitCode != nil && !p.killed.Load() && p.lost == 0 {
+				p.err = p.notEntered()
+			}
 			_ = p.conn.Close(websocket.StatusNormalClosure, "")
 			return
 		case "error":
@@ -223,6 +250,68 @@ func (p *process) read() {
 			return
 		}
 	}
+}
+
+// output passes a frame's bytes of stream (1 stdout, 2 stderr) on, or holds
+// them until the process enters (enters).
+func (p *process) output(stream byte, b []byte) {
+	if !p.enters || p.entered {
+		p.pass(stream, b)
+		return
+	}
+	p.held = append(p.held, heldOutput{stream, b})
+	if stream == 1 {
+		p.heldOut = append(p.heldOut, b...)
+	}
+	at := bytes.Index(p.heldOut, []byte(enteredMarker))
+	if at < 0 && len(p.heldOut) <= enterHoldLimit {
+		return
+	}
+	// The marker's bytes are cut from stdout wherever its frames split it.
+	cut, cutEnd := at, at+len(enteredMarker)
+	if at < 0 {
+		cut, cutEnd = 0, 0
+	}
+	p.entered = true
+	pos := 0
+	for _, h := range p.held {
+		if h.stream != 1 {
+			p.pass(h.stream, h.b)
+			continue
+		}
+		start := pos
+		pos += len(h.b)
+		lo := min(max(cut-start, 0), len(h.b))
+		hi := min(max(cutEnd-start, 0), len(h.b))
+		p.pass(1, h.b[:lo])
+		p.pass(1, h.b[hi:])
+	}
+	p.held, p.heldOut = nil, nil
+}
+
+func (p *process) pass(stream byte, b []byte) {
+	switch {
+	case len(b) == 0:
+	case stream == 1:
+		p.stdout.write(b)
+	default:
+		p.stderr.write(b)
+	}
+}
+
+// notEntered is the error of a process that exited before it entered
+// systemd's namespaces, with what it said, its NULs (a part of the marker a
+// terminal echoed, say) dropped.
+func (p *process) notEntered() error {
+	var said []byte
+	for _, h := range p.held {
+		said = append(said, h.b...)
+	}
+	msg := string(bytes.TrimSpace(bytes.ReplaceAll(said, []byte{0}, nil)))
+	if msg == "" {
+		msg = "it did not enter systemd's namespaces"
+	}
+	return fmt.Errorf("archil: process %s: %s: %w", p.id, msg, machine.ErrGuestNotRunning)
 }
 
 // Write sends bytes to the process's stdin.
@@ -294,6 +383,7 @@ func (p *process) Kill() error {
 	if p.exited.Load() {
 		return nil
 	}
+	p.killed.Store(true)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	err := p.control(ctx, map[string]any{"type": "kill", "process_id": p.id}, "killed")
@@ -345,7 +435,7 @@ func (p *process) lostError() error {
 // run runs command to its end, in cwd (the guest's default when empty), with
 // stdin when it is not nil, and returns its exit code, stdout, and stderr.
 func (a *api) run(ctx context.Context, sandbox, command, cwd string, stdin io.Reader) (int, []byte, []byte, error) {
-	p, err := a.startProcess(ctx, sandbox, command, cwd, nil, nil, false)
+	p, err := a.startProcess(ctx, sandbox, command, cwd, nil, nil, false, false)
 	if err != nil {
 		return -1, nil, nil, err
 	}

@@ -104,7 +104,15 @@ nothing on the host, and the guest runs systemd (ADR 26-11-20-447):
   the command stays in, so it ends in there too (seen 2026-11-21); should
   `nsenter` alone die, `setpriv --pdeathsig TERM` (set again under
   `runuser`, whose fork and change of account clear it) sends the command
-  TERM. With systemd not running, it fails saying so (exit 125).
+  TERM. Once in systemd's namespaces, before anything of the request's, it
+  writes a marker to stdout that the driver cuts out (`enteredMarker`,
+  `process.output`), holding what comes before it (a terminal's echo). A
+  process that exits without it never ran a shell in systemd's namespaces
+  (systemd not running, which the line says, or exited before `nsenter`
+  entered it, or `nsenter`, `setpriv` or `sh` failing there), and fails with
+  `machine.ErrGuestNotRunning` and what it said, whatever its exit status:
+  a command can exit 125 itself, so the status cannot tell them apart. One
+  killed, or whose output Archil dropped, fails as before.
 - **An upgrade sees its new root once it boots,** before the old sandbox
   is deleted: a fresh one of a base without systemd, fenced from its
   mirror, fails there, as a base that does not pull does, and leaves the VM

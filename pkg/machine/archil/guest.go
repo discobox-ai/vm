@@ -153,7 +153,7 @@ func (m *guestMachine) Exec(ctx context.Context, req machine.ExecRequest) (machi
 		}
 		terminal = map[string]uint16{"rows": rows, "cols": cols}
 	}
-	p, err := m.api.startProcess(ctx, m.id, command(req), "/", envOf(req), terminal, false)
+	p, err := m.api.startProcess(ctx, m.id, command(req), "/", envOf(req), terminal, true, false)
 	if err != nil {
 		return nil, err
 	}
@@ -196,7 +196,7 @@ func (m *guestMachine) CopyTo(ctx context.Context, dir string, tarStream io.Read
 const copyChunk = 512 << 10
 
 func (m *guestMachine) CopyFrom(ctx context.Context, path string) (io.ReadCloser, error) {
-	proc, err := m.api.startProcess(ctx, m.id, command(script(copyOutScript, path)), "/", nil, nil, true)
+	proc, err := m.api.startProcess(ctx, m.id, command(script(copyOutScript, path)), "/", nil, nil, true, true)
 	if err != nil {
 		return nil, err
 	}
