@@ -50,6 +50,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"slices"
@@ -954,8 +955,10 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 		}
 		env := []string{"HOST_URL=" + reach.URL, "OTHER_URL=" + other.PoolURL, "API_URL=" + cfg.ProviderAPI}
 		if reach.Address != "" {
-			// The member needs no resolver: none may answer it.
-			env = append(env, "NO_DNS=1")
+			// The member needs no resolver: none may answer it. Every name
+			// it is probed at is resolved here, so each probe dials an
+			// address and asks the fence, not a resolver that is not there.
+			env = append(env, "NO_DNS=1", "PROBE_RESOLVE="+strings.Join(probeResolves(ctx, t, "https://example.com/", cfg.ProviderAPI, other.PoolURL), " "))
 			u, err := url.Parse(reach.URL)
 			if err != nil {
 				t.Fatal(err)
@@ -2512,7 +2515,8 @@ exit $open
 
 // serveScript serves HTTP on the guest's service port, 7302, detached from
 // the exec that starts it (under Archil's supervisor where the guest has
-// it), with whatever the guest has: python3, busybox, or nc.
+// it), with whatever the guest has: python3, busybox, or nc, and waits up to
+// 30 seconds for it to listen (Archil's supervisor took more than 10).
 const serveScript = `
 if command -v python3 >/dev/null; then cmd='python3 -m http.server 7302'
 elif command -v busybox >/dev/null; then cmd='busybox httpd -f -p 7302'
@@ -2524,7 +2528,7 @@ if [ -x /opt/archil/archil-client ]; then
 else
 	setsid -f bash -c "$cmd" </dev/null >/dev/null 2>&1
 fi
-for i in $(seq 50); do (exec 3<>/dev/tcp/127.0.0.1/7302) 2>/dev/null && exit 0; sleep 0.2; done
+for i in $(seq 150); do (exec 3<>/dev/tcp/127.0.0.1/7302) 2>/dev/null && exit 0; sleep 0.2; done
 echo "nothing listens on 7302"; exit 1
 `
 
@@ -2539,8 +2543,11 @@ echo "nothing listens on 7302"; exit 1
 // credential (OTHER_HEADER), answers past the fence (an answer whose whole
 // head is what the fence gives an address nothing routes to is the fence's
 // refusal), and
-// the other member's name does not resolve.
-// It needs bash, timeout, getent, and curl.
+// the other member's name does not resolve. Where the member resolves
+// nothing (NO_DNS), each probe dials the address PROBE_RESOLVE gives its
+// name (curl --resolve entries the suite resolved), so it is the fence that
+// refuses it, not a resolver that is not there. It needs bash, timeout,
+// getent, and curl.
 const poolScript = `
 command -v curl >/dev/null || { echo "the pool case needs curl in the guest"; exit 2; }
 open=0
@@ -2573,17 +2580,54 @@ if [ -n "$NO_DNS" ]; then
 fi
 args=(); [ -n "$HOST_RESOLVE" ] && args+=(--resolve "$HOST_RESOLVE"); [ -n "$HOST_HEADER" ] && args+=(-H "$HOST_HEADER")
 if ! reached "${args[@]}" "$HOST_URL"; then echo "the host did not answer at $HOST_URL"; open=1; fi
+pargs=(); for r in $PROBE_RESOLVE; do pargs+=(--resolve "$r"); done
 for u in https://1.1.1.1/ http://1.1.1.1/ https://example.com/ $API_URL; do
-	if reached "$u"; then echo "$u answered"; open=1; fi
+	if reached "${pargs[@]}" "$u"; then echo "$u answered"; open=1; fi
 done
 if [ -n "$OTHER_URL" ]; then
-	oargs=(); [ -n "$OTHER_HEADER" ] && oargs+=(-H "$OTHER_HEADER")
+	oargs=("${pargs[@]}"); [ -n "$OTHER_HEADER" ] && oargs+=(-H "$OTHER_HEADER")
 	if reached "${oargs[@]}" "$OTHER_URL"; then echo "the other member answered at $OTHER_URL"; open=1; fi
 	h=$(printf %s "$OTHER_URL" | sed -E 's#^[a-z]+://([^/:]+).*#\1#')
 	if timeout 10 getent hosts "$h"; then echo "the other member's $h resolved"; open=1; fi
 fi
 exit $open
 `
+
+// probeResolves are curl --resolve entries, HOST:PORT:ADDR, for each URL's
+// host as this process resolves it (an IPv4 address), for a member that
+// resolves no name. A URL whose host is an address needs none. A host that
+// does not resolve here, or to no IPv4 address, fails the case: its probe
+// would fail on the member's missing resolver and pass, proving nothing.
+func probeResolves(ctx context.Context, t *testing.T, urls ...string) []string {
+	t.Helper()
+	var entries []string
+	for _, raw := range urls {
+		if raw == "" {
+			continue
+		}
+		u, err := url.Parse(raw)
+		if err != nil {
+			t.Fatalf("a member's probe of %q: %v", raw, err)
+		}
+		if net.ParseIP(u.Hostname()) != nil {
+			continue
+		}
+		port := u.Port()
+		if port == "" {
+			port = map[string]string{"http": "80", "https": "443"}[u.Scheme]
+		}
+		addrs, err := net.DefaultResolver.LookupHost(ctx, u.Hostname())
+		if err != nil {
+			t.Fatalf("resolve %s, which a member that resolves nothing is probed at: %v", u.Hostname(), err)
+		}
+		i := slices.IndexFunc(addrs, func(a string) bool { ip := net.ParseIP(a); return ip != nil && ip.To4() != nil })
+		if i < 0 {
+			t.Fatalf("%s, which a member that resolves nothing is probed at, has no IPv4 address: %v", u.Hostname(), addrs)
+		}
+		entries = append(entries, u.Hostname()+":"+port+":"+addrs[i])
+	}
+	return entries
+}
 
 // urlStatus is the status of a GET of a service's URL, with cred's header
 // where it is not nil, over HTTP/1.1, which a credentialed URL may need.

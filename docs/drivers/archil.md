@@ -106,8 +106,18 @@ it at once. A host made again is at a new hostname, which its members' fences do
 name: `reach` refuses them, and they are made again. A member reaches its host at that hostname with a port token
 `disco-vm reach --credential` mints for it, dialing the address the driver
 resolved, since it resolves nothing itself; Archil terminates TLS on the
-way. Nothing of the account is in a host either. Not yet run against
-Archil itself (`machinetest`'s pool case).
+way. Nothing of the account is in a host either.
+
+Against Archil (aws-us-east-1, 2026-12-01): a member fenced to its host's
+hostname read back with `closeDNS`; from inside it nothing resolved, no
+resolver answered, and only the host answered (`200` with the member's
+token, `401` with none), at the address `reach` gave; the other member,
+serving, did not answer even with its own token, nor did 1.1.1.1,
+example.com, or the control plane, each dialed at its real address: Archil's
+egress cut each in the TLS handshake. The other member's hostname is at the
+same front address as the host's, so the fence tells them apart by name. A
+member reaches no package mirror, so it is made from a committed VM that has
+what it needs.
 
 ## Not done
 
