@@ -283,6 +283,67 @@ func mustContain(t *testing.T, out string, wants ...string) {
 	}
 }
 
+// listed is each VM an ls table lists, by its name (the NAME column), to
+// its line. A check on a VM looks it up by name: a substring of the table
+// also matches another VM's ID or name (boxd gives a committed VM its
+// snapshot's ID, snap_…).
+func listed(ls string) map[string]string {
+	vms := map[string]string{}
+	lines := strings.Split(strings.TrimSpace(ls), "\n")
+	for _, line := range lines[1:] {
+		if f := strings.Fields(line); len(f) > 1 {
+			vms[f[1]] = line
+		}
+	}
+	return vms
+}
+
+// TestListed reads VMs by name, never by ID: boxd lists a committed VM by
+// its snapshot's ID, snap_…, which no VM named snap is.
+func TestListed(t *testing.T) {
+	ls := `ID            NAME      FROM  OS     RELEASE  STATE    CREATED
+snap_c9b9c27  e2e-base  -     linux  -        stopped  just now
+`
+	vms := listed(ls)
+	if len(vms) != 1 || !strings.Contains(vms["e2e-base"], "stopped") {
+		t.Fatalf("listed: %q", vms)
+	}
+	for _, name := range []string{"snap", "snap_c9b9c27", "NAME"} {
+		if _, ok := vms[name]; ok {
+			t.Fatalf("listed has %s: %q", name, vms)
+		}
+	}
+	if len(listed("ID  NAME  FROM  OS  RELEASE  STATE  CREATED\n")) != 0 {
+		t.Fatal("an empty table lists a VM")
+	}
+}
+
+// mustList fails unless ls lists the VM name, its line holding each of
+// words.
+func mustList(t *testing.T, ls, name string, words ...string) {
+	t.Helper()
+	line, ok := listed(ls)[name]
+	if !ok {
+		t.Fatalf("no VM named %s is listed:\n%s", name, ls)
+	}
+	for _, w := range words {
+		if !strings.Contains(line, w) {
+			t.Fatalf("%s is listed without %q:\n%s", name, w, ls)
+		}
+	}
+}
+
+// mustNotList fails if ls lists a VM named any of names.
+func mustNotList(t *testing.T, ls string, names ...string) {
+	t.Helper()
+	vms := listed(ls)
+	for _, name := range names {
+		if _, ok := vms[name]; ok {
+			t.Fatalf("a VM named %s is listed:\n%s", name, ls)
+		}
+	}
+}
+
 // newEnv is a state root for one test, with extra in every command's
 // environment, holding the committed VM e2e-base: a fresh one on the fake
 // driver, and on a real driver the persistent one, where e2e-base is made
@@ -347,10 +408,8 @@ func (e env) base() []string {
 func (e env) release() {
 	for range 3 {
 		var names []string
-		for _, line := range strings.Split(strings.TrimSpace(e.ok("ls", "-a")), "\n")[1:] {
-			if f := strings.Fields(line); len(f) > 1 {
-				names = append(names, f[1])
-			}
+		for name := range listed(e.ok("ls", "-a")) {
+			names = append(names, name)
 		}
 		if len(names) == 0 {
 			return
@@ -373,7 +432,7 @@ func catArgv(path string) []string {
 func TestLifecycle(t *testing.T) {
 	e := newEnv(t)
 	if e.caps.Commit {
-		mustContain(t, e.ok("ls", "-a"), "e2e-base")
+		mustList(t, e.ok("ls", "-a"), "e2e-base")
 	}
 	exitArgv := []string{"/bin/sh", "-c", "exit 7"}
 	writeArgv := []string{"/bin/sh", "-c", "echo hi > " + tg.cmd("greeting.txt")}
@@ -394,18 +453,20 @@ func TestLifecycle(t *testing.T) {
 		e.ok(append([]string{"exec", "app-v1"}, writeArgv...)...)
 		e.ok("stop", "app-v1")
 		e.ok("commit", "app-v1")
-		mustContain(t, e.ok("ls", "-a"), "app-v1", "e2e-base")
+		ls := e.ok("ls", "-a")
+		mustList(t, ls, "app-v1")
+		mustList(t, ls, "e2e-base")
 		app = []string{"--from", "app-v1"}
 	}
 
 	// Run a VM of it and look inside.
 	e.ok(append([]string{"run", "dev"}, app...)...)
-	mustContain(t, e.ok("ls"), "dev", "running")
+	mustList(t, e.ok("ls"), "dev", "running")
 	// ps is ls by its older name.
-	mustContain(t, e.ok("ps"), "dev", "running")
+	mustList(t, e.ok("ps"), "dev", "running")
 	if e.caps.Commit {
 		if !tg.noFrom {
-			mustContain(t, e.ok("ls"), "app-v1")
+			mustList(t, e.ok("ls"), "dev", "app-v1")
 		}
 		mustContain(t, e.ok(append([]string{"exec", "dev"}, catArgv("greeting.txt")...)...), "hi")
 		mustContain(t, e.ok(append([]string{"exec", "dev"}, catArgv("opt/app/tool.txt")...)...), "tool v1")
@@ -449,10 +510,8 @@ func TestLifecycle(t *testing.T) {
 		t.Fatal("a second VM saw the first one's write")
 	}
 	e.ok("stop", "dev")
-	if strings.Contains(e.ok("ls"), "dev ") {
-		t.Fatal("dev is listed as running after stop")
-	}
-	mustContain(t, e.ok("ls", "-a"), "stopped")
+	mustNotList(t, e.ok("ls"), "dev")
+	mustList(t, e.ok("ls", "-a"), "dev", "stopped")
 	e.ok("start", "dev")
 	mustContain(t, e.ok(append([]string{"exec", "dev"}, catArgv("drop/note.txt")...)...), "from host")
 
@@ -460,9 +519,7 @@ func TestLifecycle(t *testing.T) {
 	if e.caps.Commit {
 		e.ok("rm", "app-v1")
 	}
-	if out := e.ok("ls", "-a"); strings.Contains(out, "dev") || strings.Contains(out, "app-v1") {
-		t.Fatalf("removed VMs are still listed:\n%s", out)
-	}
+	mustNotList(t, e.ok("ls", "-a"), "dev", "dev2", "app-v1")
 
 	// run takes a name and nothing else; a command goes through exec.
 	if _, code := e.run(append(append(append([]string{"run"}, e.base()...), "cmd"), catArgv("greeting.txt")...)...); code == 0 {
@@ -504,7 +561,7 @@ func TestCommit(t *testing.T) {
 	}
 	e.ok("stop", "snap")
 	e.ok("commit", "snap")
-	mustContain(t, e.ok("ls", "-a"), "snap")
+	mustList(t, e.ok("ls", "-a"), "snap")
 	// An install records the release its media resolved to, and every VM
 	// made from it carries it (vm#6): ls shows it, and inspect gives it to
 	// an embedder as the engine does. hcs resolves none from an ISO.
@@ -524,7 +581,7 @@ func TestCommit(t *testing.T) {
 		if got := release("snap"); got != base {
 			t.Fatalf("snap, made from e2e-base (%v), has release %v", base, got)
 		}
-		mustContain(t, e.ok("ls", "-a"), base.String())
+		mustList(t, e.ok("ls", "-a"), "snap", base.String())
 		t.Logf("e2e-base is %s %s", tg.driver, base)
 	}
 	if out, code := e.run("create", "snap", "--from", "e2e-base"); code == 0 || !strings.Contains(out, "already exists") {
@@ -553,9 +610,7 @@ func TestCommit(t *testing.T) {
 	if kept {
 		e.ok("rm", "snap")
 	}
-	if out := e.ok("ls", "-a"); strings.Contains(out, "snap") {
-		t.Fatalf("a removed VM is still listed:\n%s", out)
-	}
+	mustNotList(t, e.ok("ls", "-a"), "snap", "snap2", "snap3")
 }
 
 func TestInfo(t *testing.T) {
@@ -594,19 +649,19 @@ func TestKeys(t *testing.T) {
 	if !key.Issued || key.Secret == "" || key.Name != "pool" || key.Scope != "pool" || time.Until(key.Expires) > time.Hour {
 		t.Fatalf("issued %+v", key)
 	}
-	listed := e.ok("key", "ls", "pool")
-	mustContain(t, listed, key.ID, "pool", "pool")
-	if strings.Contains(listed, key.Secret) {
+	keys := e.ok("key", "ls", "pool")
+	mustContain(t, keys, key.ID, "pool", "pool")
+	if strings.Contains(keys, key.Secret) {
 		t.Fatal("key ls shows the secret")
 	}
 
 	keyed := env{t: t, root: e.root, caps: e.caps, extra: []string{"DISCO_VM_FAKE_KEY=" + key.Secret}}
 	if e.caps.Commit {
-		mustContain(t, keyed.ok("ls", "-a"), "e2e-base")
+		mustList(t, keyed.ok("ls", "-a"), "e2e-base")
 	}
 	keyed.ok(append([]string{"run", "solo"}, e.base()...)...)
 	t.Cleanup(func() { e.run("rm", "-f", "solo") })
-	mustContain(t, keyed.ok("ls", "-a"), "solo")
+	mustList(t, keyed.ok("ls", "-a"), "solo")
 	note := filepath.Join(t.TempDir(), "keyed.txt")
 	if err := os.WriteFile(note, []byte("with a key"), 0o644); err != nil {
 		t.Fatal(err)
@@ -1395,16 +1450,7 @@ func TestInterruptedInstall(t *testing.T) {
 	}
 	<-exited
 
-	ls := e.ok("ls", "-a")
-	line := ""
-	for l := range strings.SplitSeq(ls, "\n") {
-		if f := strings.Fields(l); len(f) > 1 && f[1] == "cut" {
-			line = l
-		}
-	}
-	if !strings.Contains(line, "interrupted install") {
-		t.Fatalf("ls -a lists no interrupted install cut:\n%s", ls)
-	}
+	mustList(t, e.ok("ls", "-a"), "cut", "interrupted install")
 	if out, code := e.run("start", "cut"); code == 0 || !strings.Contains(out, "interrupted") {
 		t.Fatalf("start of an interrupted install: exit %d, want it refused as interrupted\n%s", code, out)
 	}
@@ -1412,9 +1458,7 @@ func TestInterruptedInstall(t *testing.T) {
 	if _, err := os.Stat(filepath.Dir(record)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("the install's directory after rm: %v, want it gone", err)
 	}
-	if strings.Contains(e.ok("ls", "-a"), "cut") {
-		t.Fatal("ls -a lists cut after rm")
-	}
+	mustNotList(t, e.ok("ls", "-a"), "cut")
 	// Its name is free again: an install of it is not refused as taken.
 	if out, code := e.run("install", "cut", "--media", "x"); code != 0 {
 		t.Fatalf("install of the removed install's name: exit %d\n%s", code, out)
@@ -1453,9 +1497,7 @@ func TestNoCommit(t *testing.T) {
 	refused("commit of a stopped VM", "commit", "vm")
 	refused("create --from", "create", "copy", "--from", "vm")
 	refused("run --from", "run", "copy", "--from", "vm")
-	if out := e.ok("ls", "-a"); strings.Contains(out, "copy") {
-		t.Fatalf("a refused copy is listed:\n%s", out)
-	}
+	mustNotList(t, e.ok("ls", "-a"), "copy")
 	e.ok("start", "vm")
 	e.ok("rm", "-f", "vm")
 }
@@ -1488,19 +1530,19 @@ func TestPause(t *testing.T) {
 	}
 	e.ok("start", "frozen")
 	e.ok("pause", "frozen")
-	mustContain(t, e.ok("ls"), "frozen", "paused")
+	mustList(t, e.ok("ls"), "frozen", "paused")
 	mustContain(t, e.ok("inspect", "frozen"), `"state": "paused"`)
 	if out, code := e.run(append([]string{"exec", "frozen"}, catArgv("missing.txt")...)...); code == 0 || !strings.Contains(out, "start it") {
 		t.Fatalf("exec in a paused VM (exit %d):\n%s", code, out)
 	}
 	e.ok("pause", "frozen")
 	e.ok("start", "frozen")
-	mustContain(t, e.ok("ls"), "frozen", "running")
+	mustList(t, e.ok("ls"), "frozen", "running")
 	e.ok("cp", writeNote(t), "frozen:"+tg.file("drop"))
 	mustContain(t, e.ok(append([]string{"exec", "frozen"}, catArgv("drop/note.txt")...)...), "from host")
 	e.ok("pause", "frozen")
 	e.ok("stop", "frozen")
-	mustContain(t, e.ok("ls", "-a"), "frozen", "stopped")
+	mustList(t, e.ok("ls", "-a"), "frozen", "stopped")
 	e.ok("start", "frozen")
 	mustContain(t, e.ok(append([]string{"exec", "frozen"}, catArgv("drop/note.txt")...)...), "from host")
 	e.ok("rm", "-f", "frozen")
@@ -1519,7 +1561,7 @@ func TestNoPause(t *testing.T) {
 	if out, code := e.run("pause", "plain"); code == 0 || !strings.Contains(out, "not supported by this driver") {
 		t.Fatalf("pause on a driver that does not pause (exit %d):\n%s", code, out)
 	}
-	mustContain(t, e.ok("ls"), "plain", "running")
+	mustList(t, e.ok("ls"), "plain", "running")
 	e.ok("rm", "-f", "plain")
 }
 
@@ -1542,11 +1584,9 @@ func TestPoolScope(t *testing.T) {
 	e := env{t: t, root: t.TempDir(), extra: []string{"DISCO_VM_POOL=env-pool"}}
 	e.ok("create", "env-vm")
 	e.ok("--pool", "flag-pool", "create", "flag-vm")
-	mustContain(t, e.ok("ls", "-a"), "env-vm")
-	if out := e.ok("ls", "-a"); strings.Contains(out, "flag-vm") {
-		t.Fatalf("environment pool saw flag pool VM: %s", out)
-	}
-	mustContain(t, e.ok("--pool", "flag-pool", "ls", "-a"), "flag-vm")
+	mustList(t, e.ok("ls", "-a"), "env-vm")
+	mustNotList(t, e.ok("ls", "-a"), "flag-vm")
+	mustList(t, e.ok("--pool", "flag-pool", "ls", "-a"), "flag-vm")
 	if out, code := e.run("--project", "old", "ls"); code == 0 || !strings.Contains(out, "unknown flag: --project") {
 		t.Fatalf("old flag: exit %d, %s", code, out)
 	}

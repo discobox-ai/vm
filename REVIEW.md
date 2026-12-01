@@ -147,6 +147,11 @@
   driver breaks another's run silently: removing `noFrom` for archil, which
   now records a copy's source, would have left boxd, which does not, expecting
   a FROM (vm#223).
+- **An `internal/e2e` check on a VM in `ls` reads its row by name**
+  (`mustList`, `mustNotList`), never a substring of the table. Another
+  VM's ID or FROM can hold the name: boxd lists a committed VM by its
+  snapshot's ID, `snap_…`, which read as a VM named `snap` left behind
+  (vm#252).
 - **CI answers no label.** `.github/workflows/ci.yml` runs on no `labeled`
   or `unlabeled` event, and no job is gated on a pull request's labels. A
   label event can't be filtered by name, so every `status/*` or `priority/*`
