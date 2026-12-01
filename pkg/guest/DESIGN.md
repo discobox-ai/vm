@@ -56,19 +56,24 @@ whose final `FROM scratch` stage is the artifact set `vmlinux`
 and `linux/amd64` (hcs; an Intel Mac). It is discobox's `vm-image` pipeline
 with disco-vm's content:
 
-- **Debian sid, its kernel too**, at the Taskfile's snapshot (the root
-  [DESIGN.md](../../DESIGN.md#debian-is-sid-at-one-snapshot)): vz and hcs boot
-  sid's `linux-image-<arch>` (7.3 at the snapshot), and the root's apt reads
-  live sid. libkrun boots libkrunfw's kernel instead.
-- **A general Debian machine** with systemd, nftables, and nothing else: no
+- **Ubuntu 26.04 LTS (resolute), its kernel too**, on the Taskfile's pin
+  (the root [DESIGN.md](../../DESIGN.md#ubuntu-one-lts-read-from-fast-mirrors)):
+  the image built from this tree gives vz and hcs Ubuntu's
+  `linux-image-virtual` (7.0 in `resolute-updates`), and the root's apt reads
+  the mirror list its build read. libkrun boots libkrunfw's kernel instead.
+  Ubuntu's `ubuntu` account (uid 1000, in sudo) is removed. The published
+  `linuximage.DefaultBase` is still `linux/v2`, built on Debian sid with
+  sid's kernel, until the next `linux/v*` release is booted on vz and
+  pinned; what this section says of the kernel is of the image built here.
+- **A general Ubuntu machine** with systemd, nftables, and nothing else: no
   Docker, nothing of discobox's. A caller shapes it through exec and copy, as
   discobox applies its pool-agent bundle (discobox ADR 26-10-23-551).
 - **nftables**, so a caller can fence the guest's network before it comes
   up (discobox ADR 26-11-11-963 §6): the `nft` tool, the kernel's nf_tables
-  with connection tracking (a module of Debian's kernel, built into
-  libkrun's), and Debian's `nftables.service` enabled, which loads
+  with connection tracking (a module of Ubuntu's kernel, built into
+  libkrun's), and the package's `nftables.service` enabled, which loads
   `/etc/nftables.conf` before `network-pre.target` on every boot. The image
-  keeps Debian's own `nftables.conf`, which admits everything; a caller
+  keeps the package's own `nftables.conf`, which admits everything; a caller
   saves its rule set there. The unit only wants `network-pre.target`, so a
   rule set that fails to load leaves the network up with no fence: a caller
   reads it back, and orders what depends on it after `nftables.service` with
@@ -77,7 +82,9 @@ with disco-vm's content:
   init-bottom hook `disco-vm-agent` moves it to `/run/disco-vm`, a tmpfs of
   its own because initramfs-tools mounts `/run` noexec and the root keeps
   that mount, with the `cp` and `chmod` a build hook puts in the initrd, since
-  one with no busybox has neither; `disco-vm-guest.service` runs it.
+  one with no busybox has neither (Ubuntu's `initramfs-tools-core` depends on
+  `busybox-initramfs`, so this one has busybox too, but the hook does not
+  rely on it); `disco-vm-guest.service` runs it.
 - **A writable root of the instance's own**, grown online into its disk
   (`x-systemd.growfs` on `/`), with an empty `/etc/machine-id` that the
   command line's `systemd.machine_id` fills.
@@ -89,34 +96,40 @@ with disco-vm's content:
   for vz and libkrun) has `panic=5`, so a panicked kernel resets and the
   hypervisor sees a stop, and `nmi_watchdog=panic,1`, so a hard lockup (a
   CPU that takes no interrupt for 10 s) panics rather than leaving a guest
-  that reports as running wedged for good: Debian's kernel defaults it to a
+  that reports as running wedged for good: Ubuntu's kernel defaults it to a
   warning. The `1` turns the detector on where Linux turns it off, in an x86
   KVM guest (libkrun), for fear of false positives on an overcommitted host:
   a host that stalls one vCPU for 10 s while another runs resets the guest.
-  Soft lockups (20 s) and RCU stalls (21 s on Debian's kernel, 59 s on
+  Soft lockups (20 s) and RCU stalls (60 s on Ubuntu's kernel, 59 s on
   libkrun's) stay warnings, since a host can deschedule a vCPU past them.
-  vz's arm64 Debian kernel (its config, and discobox's vz guest reporting
-  `Watchdog detected hard LOCKUP` in #113) and libkrun's (from
-  `krun-kernel.config`) detect hard lockups with the buddy detector: each CPU
-  watches the next one's timer interrupts, so it needs two CPUs and no guest
-  PMU, and catches a vCPU the host stops. Debian's amd64 kernel (vz on an
-  Intel Mac) uses the perf detector, a PMU counter's NMI on the CPU itself,
-  which runs only where the hypervisor gives the guest a PMU; whether
-  Virtualization.framework does is unverified.
+  libkrun's kernel (from `krun-kernel.config`) detects hard lockups with the
+  buddy detector: each CPU watches the next one's timer interrupts, so it
+  needs two CPUs and no guest PMU, and catches a vCPU the host stops.
+  Ubuntu's kernel, on both architectures, builds only the perf detector, a
+  PMU counter's NMI on the CPU itself, which runs only where the hypervisor
+  gives the guest a PMU. Virtualization.framework is not known to give an
+  arm64 guest one, so **a vz guest of this image is not expected to reset on
+  a hard lockup**: the owner chose Ubuntu's kernel unchanged over building
+  one with the buddy detector (2026-12-01, #185), giving up the reset #113
+  added on Debian's arm64 kernel, which `linux/v2` still has. A vz guest's
+  boot log (`NMI watchdog`) says which it has.
 - **The clock** stepped from the PL031 RTC every 30 seconds where there is
   one, since a Mac that slept leaves the guest behind.
 - **Hardware** is virtio and Hyper-V's synthetic devices: whole driver
   classes neither can attach are deleted, `drivers/scsi` (hv_storvsc) kept,
-  and the initrd built from a module list, compressed with zstd, which both
-  Debian's kernel and libkrun's unpack.
+  and the initrd built from a module list with initramfs-tools (Ubuntu's
+  default generator is dracut), compressed with zstd, which both Ubuntu's
+  kernel and libkrun's unpack. arm64's bare-metal device trees (about
+  100 MiB) are deleted too.
 
 `assemble` builds the artifact set inside the image build (`mkfs.ext4 -d`
 needs no loop device or privilege), extracting the amd64 ELF from its
-bzImage and decompressing an arm64 Image only where Debian ships one
-compressed, and leaving no kernel in the root (Debian's 7.x packages keep one
-beside the modules as well as in `/boot`). `verify` then checks the kernel's
-form, that the root carries none, the root's label, units,
-fstab, and nftables, and the initrd's hook, tools, and compression, so a broken image fails
+bzImage, unwrapping the arm64 Image from Ubuntu's EFI stub (its `.linux`
+section, an EFI zboot image whose payload is zstd), and leaving no kernel in
+the root. It writes `packages.txt`, the root's packages, beside the
+artifacts. `verify` then checks the kernel's form, that the root carries
+none, the root's label, units, fstab, nftables, mirror list, and accounts,
+`packages.txt`, and the initrd's hook, tools, and compression, so a broken image fails
 its build rather than booting to a blank console. `go tool task build:linux-guest`
 builds it for this host, and a `linux/vN` tag publishes both architectures
 as `ghcr.io/discobox-ai/disco-vm-linux:vN` (`release:linux-guest`), whose
