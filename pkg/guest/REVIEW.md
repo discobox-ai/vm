@@ -35,3 +35,10 @@
   and dmesg shows the detector starting, and prove the reset by stopping one
   vCPU thread from the host (the buddy detector catches that; the perf one
   cannot, since its NMI runs on the stopped CPU).
+- **An exec session's relay never closes its connection with the client's
+  frames unread.** A close over unread input resets the connection, and
+  Windows then drops what the client has not read yet: the last frame, an
+  exit code or a `FrameError` and its sentinel. `relayExec` closes its
+  sending side, drains until the client hangs up (`relayDrain` at most),
+  and closes then. A relay test whose process returned at once lost its
+  `FrameError` on Windows CI alone (vm#244).
