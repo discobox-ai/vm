@@ -29,7 +29,8 @@
   `machine.ErrorCode` / `ErrorSentinel`, so JSON refusals and guest
   operations preserve the same `errors.Is` identity. Served-only refusals
   stay in this package. Exec refuses before upgrading; errors after headers
-  or frames start cannot acquire a response header.
+  or frames start cannot acquire a response header, and only a process's
+  `Wait` error carries its code, in its error frame.
 - **A seam type the protocol decodes whole is a field a pool sends.**
   `createRequest.Forwards` is `[]machine.Forward`, so a field added to
   `machine.Forward` reaches the driver unless `create` checks it.

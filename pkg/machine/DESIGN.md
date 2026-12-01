@@ -37,7 +37,12 @@ where the driver lists `Capabilities.Ports` ([below](#ports-not-guids)).
 Boot and Start return once the guest answers, or, on boxd, which reaches its
 guest through its provider, once the provider says the machine runs: its
 guest operations then return `ErrUnreachable` until the guest answers, and a
-caller acting straight after a start tries again (`UntilReachable`). A running `Machine` is the
+caller acting straight after a start tries again (`UntilReachable`). A guest
+operation on a machine its provider runs but whose guest init is gone (an
+archil guest whose systemd exited) returns `ErrGuestNotRunning`, from Wait
+where the process had started, never an exit status a command could have
+returned; it does not wrap `ErrNotRunning`, and served carries it as
+`guest-not-running`. A running `Machine` is the
 guest's operations (`machine.Guest`: Exec with stdio, a TTY and its resizes,
 a user, environment, and directory; CopyTo and CopyFrom, as tar; Info;
 Shutdown), and Kill and Done. And keys: IssueKey, IssuedKeys, and RevokeKey
