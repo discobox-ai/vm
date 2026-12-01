@@ -38,6 +38,13 @@ embedder authenticates the channel; the handler authenticates no one.
   URLs need one, so the allow-list that grants `OpService` decides who gets
   a credential. A client and server of different builds are refused by
   `Disco-Vm-Version`, so neither misreads a field the other renamed.
+- **A pool's host is the server's** (`machine.Config.Host`, ADR
+  26-12-01-532): the client never names it, and the server's driver makes
+  every VM of the pool a member. `OpReach` (`GET /v1/vms/{name}/reach`,
+  `Driver.Reach`) is how a member reaches it, with the credential the
+  driver minted where the host's front checks one, so the allow-list that
+  grants it decides who gets one. The client reports `Members` and
+  `HostAccount` as the driver's: facts of the provider, not requests.
 - **A VM's state is `Driver.State`.** `GET /v1/vms/{name}/state`
   (`OpState`) answers `state`: running, stopped, or paused. The client
   attaches to a running VM, refuses a paused one with `machine.ErrPaused`

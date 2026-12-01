@@ -951,6 +951,12 @@ func (d *Driver) Listen(ctx context.Context, inst machine.Instance) (string, err
 	return listen, err
 }
 
+// Reach is ErrUnsupported: the driver holds no pool's boundary
+// (Capabilities.Members), so no pool of it has a host (ADR 26-12-01-532 §4).
+func (d *Driver) Reach(context.Context, machine.Instance) (machine.Reach, error) {
+	return machine.Reach{}, fmt.Errorf("%s: a pool with a host: %w", d.Name(), machine.ErrUnsupported)
+}
+
 // Service is the URL the instance's shim serves its service at while it
 // runs (listenService): both scopes' where the guests share the host's
 // loopback, and otherwise the pool's, and the ingress's unless it was asked

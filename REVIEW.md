@@ -32,6 +32,14 @@
   answers it too, through a discobox's egress, and its control checks that.
   A proxy that forwards can answer 502 too while it warms up, so the watch
   also lasts the whole time a new proxy is given to come up.
+- **A provider's own answer is told by more than its status.** An answer
+  from the provider in the path (boxd's closed proxy, boxd's egress refusing
+  a fenced guest) is matched by a mark of its own, a header or its whole
+  head, never by a status an address beyond could send as well: a check
+  that read any 403 as boxd's egress would pass a member reaching an API
+  that answers 403. `machinetest`'s pool case reads the fence's whole head
+  for an address nothing routes to. It is the second time a review caught
+  this, after the bare `502` above.
 - **A driver's `Machine.Shutdown` returns once the stop is accepted, not
   before.** A caller may exit after it, and a stop left in a goroutine of its
   own dies with that process, leaving the machine running. Work before the
