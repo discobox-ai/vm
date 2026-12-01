@@ -4,6 +4,8 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -456,4 +458,67 @@ func TestAStopKillsSystemdThenFlushes(t *testing.T) {
 		t.Fatal("Start of a VM whose systemd does not run succeeded")
 	}
 	stops(t, "halt", "stop", "halt_"+data, "stop", "halt", "stop", "halt_"+data, "stop")
+}
+
+// TestAGuestOperationWithoutSystemdIsAnError: once a running VM's systemd is
+// gone, every guest operation fails with machine.ErrGuestNotRunning, not an
+// exit status a command of the caller's could have returned, while a
+// command of the caller's that exits 125 itself is still its exit status.
+func TestAGuestOperationWithoutSystemdIsAnError(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the fake Archil's guests run on the host, and Archil's guests are linux")
+	}
+	f := newFakeAPI(t, t.TempDir())
+	ctx := context.Background()
+	d := f.driver(t, "gone", "debian:sid", false)
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "dev"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.Destroy(context.Background(), inst) })
+	m, err := d.Start(ctx, inst, machine.BootOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	code, err := machine.Run(ctx, m, machine.ExecRequest{Argv: []string{"sh", "-c", "echo out; exit 125"}}, nil, &out, io.Discard)
+	if err != nil || code != 125 || out.String() != "out\n" {
+		t.Errorf("a command that exits 125 itself: exit %d, %q, %v; want exit 125, \"out\\n\", no error", code, out.String(), err)
+	}
+
+	f.mu.Lock()
+	s := f.sandboxes[0]
+	f.mu.Unlock()
+	if err := os.Remove(filepath.Join(s.root, fakeServices, systemdService)); err != nil {
+		t.Fatal(err)
+	}
+	for op, call := range map[string]func() error{
+		"exec": func() error {
+			code, err := machine.Run(ctx, m, machine.ExecRequest{Argv: []string{"true"}}, nil, io.Discard, io.Discard)
+			if err == nil {
+				return fmt.Errorf("exit %d and no error", code)
+			}
+			return err
+		},
+		"copy to": func() error { return m.CopyTo(ctx, "/scratch", bytes.NewReader(nil)) },
+		"copy from": func() error {
+			r, err := m.CopyFrom(ctx, "/etc")
+			if err == nil {
+				_ = r.Close()
+			}
+			return err
+		},
+		"info": func() error { _, err := m.Info(ctx); return err },
+	} {
+		err := call()
+		if !errors.Is(err, machine.ErrGuestNotRunning) {
+			t.Errorf("%s on a VM whose systemd is gone: %v, want machine.ErrGuestNotRunning", op, err)
+		}
+		if errors.Is(err, machine.ErrNotRunning) {
+			t.Errorf("%s on a VM whose systemd is gone: %v reads as stopped", op, err)
+		}
+		if err != nil && !strings.Contains(err.Error(), "systemd is not running in the guest") {
+			t.Errorf("%s on a VM whose systemd is gone: %v, want the guest's own words", op, err)
+		}
+	}
 }
