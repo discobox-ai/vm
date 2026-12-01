@@ -50,11 +50,15 @@
   and bound the tolerance by time, not a count of refusals: how long boxd's
   reads lag a move it has begun is not known (the proto's `GetVm`), so a
   count of polls is a guess at it in units of `waitEvery`. (vm#214.)
-- **A create's answer is not proof of the machine's ID.** boxd answered a
-  `CreateVmFromSnapshot` with no `vm_id` (region fra, 2026-12-01), and a
-  create that took it as is named `""` in every step after, its undo too,
-  so the machine it made could be left behind unnamed. Name the machine by
-  `createdID`, which reads the ID back by name when the answer has none,
-  and never pass a name where an ID goes: only `GetVm` is known to take a
-  machine's name, and the fake takes one everywhere unless told not to
-  (`namesOnlyInGetVM`). (vm#247.)
+- **An error a boxd call answers reaches the check after it.** A restore's
+  `created, err =` ran in a branch that had declared its own `err` with
+  `:=`, so boxd's refusal of it was dropped and the create went on with an
+  empty answer, naming the machine `""` in every step: it read as boxd
+  answering no ID (vm#247). Don't `:=` an `err` in a branch whose call's
+  error is checked after it, and in a test, make the fake refuse the call
+  and check the create fails with that refusal.
+- **A request field boxd's proto calls optional is not one boxd takes.**
+  `CreateVmFromSnapshot`'s `config` is "optional overrides", yet boxd
+  refuses any size there (fra, 2026-12-01); the fake refuses it too, and a
+  copy is resized after its restore. Record what boxd answered in the proto
+  and make the fake answer the same.

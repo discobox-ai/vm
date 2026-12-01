@@ -3,6 +3,7 @@ package boxd
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"os"
@@ -924,52 +925,11 @@ func TestCommitFailsWhenItsSnapshotIsDeleted(t *testing.T) {
 	}
 }
 
-// TestRestoreAnsweredWithNoIDMakesTheMachine checks that a VM created from a
-// committed one is made, and named, when CreateVmFromSnapshot answers with no
-// vm_id, as boxd's did (region fra, 2026-12-01): by the machine it answered
-// with, or else by the ID GetVm reads by its name. Only GetVm finds a machine
-// by name here, so every other step had the ID.
-func TestRestoreAnsweredWithNoIDMakesTheMachine(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skip("the fake boxd's guests run on the host, and boxd guests are linux")
-	}
-	for _, tc := range []struct {
-		name    string
-		answers func(made *boxdapi.CreateVmResponse) *boxdapi.CreateVmResponse
-	}{
-		{"no-id", restoreAnsweredNoID},
-		{"the-machine-only", func(made *boxdapi.CreateVmResponse) *boxdapi.CreateVmResponse {
-			return &boxdapi.CreateVmResponse{Name: made.GetName(), Status: made.GetStatus(), Machine: made.GetMachine()}
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			d, fake := fakeDriver(t, t.TempDir())
-			ctx := context.Background()
-			base, err := commitFresh(ctx, d, "base")
-			if err != nil {
-				t.Fatal(err)
-			}
-			fake.namesOnlyInGetVM.Store(true)
-			fake.mu.Lock()
-			fake.restoreAnswers = tc.answers
-			fake.mu.Unlock()
-			copied, err := d.Create(ctx, machine.InstanceSpec{Name: "copy", From: &base, Egress: &machine.Egress{Allow: []string{"example.com"}}})
-			if err != nil {
-				t.Fatalf("create from a committed VM whose restore answered no vm_id: %v", err)
-			}
-			t.Cleanup(func() { _ = d.Destroy(context.Background(), copied) })
-			if copied.ID == "" || copied.Name != "copy" {
-				t.Fatalf("a VM created from a committed one: %+v, want an ID and the name copy", copied)
-			}
-		})
-	}
-}
-
-// TestRestoreAnsweredWithNoIDIsUndone checks that a create from a committed
-// VM whose restore answered no vm_id, and which then fails, destroys the
-// machine it made: its undo has the ID, though only GetVm finds a machine by
-// name.
-func TestRestoreAnsweredWithNoIDIsUndone(t *testing.T) {
+// TestARefusedRestoreFails checks that a create from a committed VM that boxd
+// refuses fails with boxd's refusal, at once, and leaves nothing: one whose
+// refusal was dropped went on as made, and every step after it named a
+// machine "" (vm#247).
+func TestARefusedRestoreFails(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("the fake boxd's guests run on the host, and boxd guests are linux")
 	}
@@ -979,24 +939,62 @@ func TestRestoreAnsweredWithNoIDIsUndone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fake.namesOnlyInGetVM.Store(true)
 	fake.mu.Lock()
-	fake.restoreAnswers = restoreAnsweredNoID
-	fake.proxyErr = errors.New("proxy unavailable")
+	fake.restoreErr = status.Error(codes.InvalidArgument, "the fake refuses this restore")
 	fake.mu.Unlock()
-	_, err = d.Create(ctx, machine.InstanceSpec{Name: "copy", From: &base})
-	if err == nil || !strings.Contains(err.Error(), "proxy unavailable") || strings.Contains(err.Error(), "undo the create of") {
-		t.Fatalf("a restore with no proxy failed with %v, want its proxy's error alone, the machine destroyed", err)
+	fake.takeCalls()
+	_, err = d.Create(ctx, machine.InstanceSpec{Name: "copy", From: &base, Egress: &machine.Egress{Allow: []string{"example.com"}}})
+	if status.Code(err) != codes.InvalidArgument || !strings.Contains(err.Error(), "the fake refuses this restore") {
+		t.Fatalf("a refused restore: %v, want boxd's refusal", err)
+	}
+	if calls := fake.takeCalls(); slices.Contains(calls, "GetVm") || slices.Contains(calls, "DestroyVm") {
+		t.Fatalf("a refused restore went on: calls %v", calls)
 	}
 	fake.mu.Lock()
 	defer fake.mu.Unlock()
 	if len(fake.vms) != 0 {
-		t.Fatalf("a failed restore left %d machines", len(fake.vms))
+		t.Fatalf("a refused restore left %d machines", len(fake.vms))
 	}
 }
 
-// restoreAnsweredNoID is CreateVmFromSnapshot's answer as boxd gave it
-// (region fra, 2026-12-01): no vm_id, and no machine.
-func restoreAnsweredNoID(made *boxdapi.CreateVmResponse) *boxdapi.CreateVmResponse {
-	return &boxdapi.CreateVmResponse{Name: made.GetName(), Status: made.GetStatus()}
+// TestASizedCopyIsResized checks that a VM created from a committed one at
+// another size than the snapshot's has that size, stopped, and once started:
+// boxd restores a snapshot only at its own size, and refuses a restore asked
+// for another (fra, 2026-12-01), as the fake does.
+func TestASizedCopyIsResized(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the fake boxd's guests run on the host, and boxd guests are linux")
+	}
+	d, fake := fakeDriver(t, t.TempDir())
+	ctx := context.Background()
+	base, err := commitFresh(ctx, d, "base")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, start := range []bool{false, true} {
+		spec := machine.InstanceSpec{Name: fmt.Sprintf("copy-%t", start), From: &base, CPUs: 4, Memory: 16 << 30}
+		if start {
+			spec.Start = &machine.BootOptions{}
+		}
+		copied, err := d.Create(ctx, spec)
+		if err != nil {
+			t.Fatalf("create a copy at 4 vCPU, 16 GiB (started %t): %v", start, err)
+		}
+		t.Cleanup(func() { _ = d.Destroy(context.Background(), copied) })
+		if copied.CPUs != 4 || copied.Memory != 16<<30 {
+			t.Fatalf("a copy asked for 4 vCPU, 16 GiB (started %t) is %d vCPU, %d bytes", start, copied.CPUs, copied.Memory)
+		}
+		fake.mu.Lock()
+		var vcpu uint32
+		var memory uint64
+		for _, v := range fake.vms {
+			if v.id == copied.ID {
+				vcpu, memory = v.vcpu, v.memory
+			}
+		}
+		fake.mu.Unlock()
+		if vcpu != 4 || memory != 16<<30 {
+			t.Fatalf("the fake's copy (started %t) is %d vCPU, %d bytes, want 4, %d", start, vcpu, memory, 16<<30)
+		}
+	}
 }

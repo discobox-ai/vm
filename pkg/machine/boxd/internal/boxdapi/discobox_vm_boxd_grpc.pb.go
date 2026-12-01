@@ -130,10 +130,13 @@ type BoxdApiClient interface {
 	ListSnapshots(ctx context.Context, in *ListSnapshotsRequest, opts ...grpc.CallOption) (*ListSnapshotsResponse, error)
 	// A name a machine has is ALREADY_EXISTS ("name '<name>' is already
 	// taken"), where CreateVm answers FAILED_PRECONDITION (nyc, 2026-11-16).
-	// Its answer named no machine: every step after it, which took vm_id,
-	// named "" and was refused NOT_FOUND (fra, 2026-12-01, vm#247). Whether
-	// machine was set then is not known, so a create takes vm_id, else
-	// machine's, else the ID GetVm reads by the name it asked for.
+	// A config of any size is INVALID_ARGUMENT ("a machine created from a
+	// snapshot keeps the size the snapshot was captured at and can't be
+	// resized at restore time; per-request sizing applies to fresh creates
+	// only"), though VmConfig says "optional overrides" (fra, 2026-12-01,
+	// vm#247). The restored machine stopped, ResizeVm to 4 vCPU and 16 GiB
+	// answered that size with rebooted unset, GetVm read it so and stopped,
+	// and its guest booted with 4 CPUs and 16 GiB (fra, 2026-12-01).
 	CreateVmFromSnapshot(ctx context.Context, in *CreateVmFromSnapshotRequest, opts ...grpc.CallOption) (*CreateVmResponse, error)
 	ResizeVm(ctx context.Context, in *ResizeVmRequest, opts ...grpc.CallOption) (*ResizeVmResponse, error)
 	// Every machine has a default proxy at <machine>.<zone>: an HTTPS domain
@@ -583,10 +586,13 @@ type BoxdApiServer interface {
 	ListSnapshots(context.Context, *ListSnapshotsRequest) (*ListSnapshotsResponse, error)
 	// A name a machine has is ALREADY_EXISTS ("name '<name>' is already
 	// taken"), where CreateVm answers FAILED_PRECONDITION (nyc, 2026-11-16).
-	// Its answer named no machine: every step after it, which took vm_id,
-	// named "" and was refused NOT_FOUND (fra, 2026-12-01, vm#247). Whether
-	// machine was set then is not known, so a create takes vm_id, else
-	// machine's, else the ID GetVm reads by the name it asked for.
+	// A config of any size is INVALID_ARGUMENT ("a machine created from a
+	// snapshot keeps the size the snapshot was captured at and can't be
+	// resized at restore time; per-request sizing applies to fresh creates
+	// only"), though VmConfig says "optional overrides" (fra, 2026-12-01,
+	// vm#247). The restored machine stopped, ResizeVm to 4 vCPU and 16 GiB
+	// answered that size with rebooted unset, GetVm read it so and stopped,
+	// and its guest booted with 4 CPUs and 16 GiB (fra, 2026-12-01).
 	CreateVmFromSnapshot(context.Context, *CreateVmFromSnapshotRequest) (*CreateVmResponse, error)
 	ResizeVm(context.Context, *ResizeVmRequest) (*ResizeVmResponse, error)
 	// Every machine has a default proxy at <machine>.<zone>: an HTTPS domain
