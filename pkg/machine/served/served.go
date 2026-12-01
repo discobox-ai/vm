@@ -109,12 +109,18 @@ const (
 	OpCommit Op = "commit"
 	// OpUpgrade gives a stopped VM a new root (Driver.Upgrade).
 	OpUpgrade Op = "upgrade"
+	// OpReach is how a member of the pool reaches its host (Driver.Reach),
+	// with the credential the driver minted for it where the host's front
+	// checks one: the allow-list that grants it decides who gets one. The
+	// host is the serving driver's (machine.Config.Host), which a client
+	// never names.
+	OpReach Op = "reach"
 )
 
 // Ops is every operation, in the order the protocol lists them.
 var Ops = []Op{
 	OpCapabilities, OpCreate, OpGet, OpList, OpRemove, OpStart, OpState, OpStop,
-	OpPause, OpService, OpExec, OpCopy, OpInfo, OpDial, OpCommit, OpUpgrade,
+	OpPause, OpService, OpExec, OpCopy, OpInfo, OpDial, OpCommit, OpUpgrade, OpReach,
 }
 
 // Field is a field of machine.InstanceSpec a client may set at create

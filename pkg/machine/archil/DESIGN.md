@@ -200,6 +200,20 @@ nothing on the host, and the guest runs systemd (ADR 26-11-20-447):
   `machine.ErrUnauthorized`, and any other answer, a 500 or a 429 included,
   is Archil's own error. The handshake follows a REST call that asks for its
   URL with the same key, so a refused key fails there first.
+- **A pool with a host is held at Archil's edge** (`pool.go`, ADR
+  26-12-01-532 §4; `Capabilities.Members`: linux). A member is fenced to
+  its host's 7302 hostname alone, with DNS closed, and its ingress URL
+  off. Archil gives that hostname only with a minted token, so a member's
+  create, once its refusals are behind it, mints one for a minute, reads
+  the hostname, and revokes it at once. A member has no data volume:
+  Archil allows its mount hosts to a sandbox with a mount. `Reach` is the
+  host's `Service`, a token minted for the member, with `Address`, the
+  hostname as the process's own resolver has it (the member resolves
+  nothing), and `TLSTerminated`, since Archil's front and its egress by
+  name both terminate TLS; a failure after the mint revokes the token. A
+  host upgraded or made again is at a new hostname its members' fences do
+  not name: `Reach` refuses them, `ErrUnsupported`, and they are made
+  again. The host is found by its labels in its own pool, read-only.
 - **The machine is fenced at Archil's edge** (ADR 26-11-17-311), where the
   guest's root reaches nothing (`edge.go`):
   - **No port is exposed**, and every sandbox is made with

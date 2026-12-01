@@ -382,3 +382,11 @@ does nothing.
   registry.
 - `runAs` with Homebrew, which checks both the uid and HOME, is not verified
   yet.
+
+## A pool's host and its members
+
+vz holds no pool's boundary yet (`Capabilities.Members` is empty), so a
+pool on it cannot have a host: `machine.New` refuses `--pool-host`. The way
+it would is a Linux host VM, members with no network device, and one vsock
+forward from each member to the host's service port, set by the driver at
+the member's create; it waits until a real guest proves it.

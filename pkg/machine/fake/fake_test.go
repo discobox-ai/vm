@@ -98,6 +98,10 @@ func TestConformance(t *testing.T) {
 				ScratchDir: "/scratch",
 				GuestAgent: agent,
 				Keyed:      newDriver,
+				// fake holds no pool's boundary, so New refuses a host.
+				Members: func(pool string, host machine.PoolHost) (machine.Driver, error) {
+					return machine.New("fake", machine.Config{Dir: dir, Pool: pool, DriverConfig: json.RawMessage(config), Host: &host})
+				},
 				Pause: func(ctx context.Context, inst machine.Instance) error {
 					return fake.Pause(ctx, driver, inst)
 				},

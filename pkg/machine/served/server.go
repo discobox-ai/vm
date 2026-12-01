@@ -70,6 +70,7 @@ func Handler(driver machine.Driver, opts Options) (http.Handler, error) {
 	mux.HandleFunc("POST /v1/vms/{name}/upgrade", s.vm(OpUpgrade, s.upgrade))
 	mux.HandleFunc("GET /v1/vms/{name}/service", s.vm(OpService, s.service))
 	mux.HandleFunc("GET /v1/vms/{name}/listen", s.vm(OpStart, s.listen))
+	mux.HandleFunc("GET /v1/vms/{name}/reach", s.vm(OpReach, s.reach))
 	mux.HandleFunc("GET /v1/vms/{name}/guest", s.guestOps)
 	mux.HandleFunc("GET /v1/vms/{name}/dial", s.vm(OpDial, s.dial))
 	return s.versioned(mux), nil
@@ -159,6 +160,11 @@ func (s *server) capabilities() machine.Capabilities {
 		// What the driver gives is what an instance gets, whatever a client
 		// may ask; FieldURLs only lets it ask of an optional one.
 		URLs: caps.URLs,
+		// Which members the driver holds, and whether its host holds the
+		// account, are facts of the provider, not requests (ADR
+		// 26-12-01-532 §2).
+		Members:     caps.Members,
+		HostAccount: caps.HostAccount,
 	}
 	switch {
 	case caps.Bare == machine.BareAlways:
@@ -412,6 +418,15 @@ func (s *server) service(w http.ResponseWriter, r *http.Request, inst machine.In
 		return
 	}
 	writeJSON(w, http.StatusOK, service)
+}
+
+func (s *server) reach(w http.ResponseWriter, r *http.Request, inst machine.Instance) {
+	reach, err := s.driver.Reach(r.Context(), inst)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, reach)
 }
 
 // guestOp is the operation of a request in the agent's protocol, which a

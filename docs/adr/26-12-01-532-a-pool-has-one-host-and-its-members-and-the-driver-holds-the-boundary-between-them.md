@@ -116,7 +116,8 @@ type Reach struct {
   driver: how a member reaches its host. It is a lookup of an existing
   member, read from the provider and from the host, never kept. It mints
   the credential where the host's front checks one, as `Service` does, so
-  only a caller that means to hand it to the member calls it. A driver that
+  only a caller that means to hand it to the member calls it; it changes
+  nothing else, and revokes what it minted where it fails after the mint. A driver that
   holds no member, and a VM of a pool with no host, are `ErrUnsupported`.
 - **`Engine.Reach(ctx, inst)`** is `Driver.Reach`. A member's create is
   followed by it: the embedder hands the reach to the member's guest.
@@ -139,10 +140,15 @@ the host is reached only by its members and its maker.
     A member is created isolated (`Bare`), on that network alone, fenced
     to `none`, with its default proxy closed (port 0, ADR 26-11-14-454):
     no ingress URL, its pool URL its `.boxd` name.
-  - Before the member is made, the host is put on the pool's network,
-    beside its own networks (`SetVmNetworks`, the full set), where it is
-    not on it already. That is the one change a member's create makes to
-    its host.
+  - Once the create's refusals are behind it, and before the member is
+    made, the host is put on the pool's network, beside its own networks
+    (`SetVmNetworks`, the full set), where it is not on it already, and the
+    set is read back, failing the create unless every network written is
+    there. boxd has no compare-and-set, so a network the host's maker sets
+    between that read and write is lost: the maker changes a host's
+    networks while none of its members is being made. A host on boxd's
+    default network leaves it, since naming any network opts a machine out
+    of it. That is the one change a member's create makes to its host.
   - An isolated machine peers only with non-isolated machines on its
     networks, and the only non-isolated machine named onto the pool's
     network is its host. So members do not reach each other, and nothing
@@ -155,13 +161,23 @@ the host is reached only by its members and its maker.
   - A member is fenced to the host's port hostname alone, with DNS closed
     (the resolvers denied), service ingress off, no port exposed, and its
     ingress URL off. Archil gives an unexposed port's hostname only with a
-    minted token, so the create mints one for the host's 7302, reads the
-    hostname, and revokes it at once.
+    minted token, so the create, once its refusals are behind it, mints one
+    for the host's 7302 for a minute, reads the hostname, and revokes it at
+    once, failing if the revoke does. It is the one token the driver mints
+    outside `Service`, and no one holds it.
+  - A member has no data volume: Archil allows its own mount hosts to a
+    sandbox with a mount, which the member would reach beside its host.
+  - A host upgraded or made again is a new sandbox at a new hostname,
+    which its members' fences do not name. `Reach` stays a read: it
+    refuses such a member (`ErrUnsupported`, revoking the token it
+    minted), and the embedder makes the member again.
   - `Reach`: the host's `Service`: `https://<hostname>`, a port token for
     the host's 7302 minted for the member with the driver's token life,
     `TLSTerminated` (Archil terminates the front and the guest's TLS by
     name), and `Address`, the hostname's address as the driver resolves
-    it, since the member has no resolver. The member reaches the host by
+    it with the process's own resolver (a lookup is no connection to the
+    provider's service, which is all `Config.Dial` is given), since the
+    member has no resolver. The member reaches the host by
     name; Archil connects by name whatever address the guest dials.
   - The host is reached only with a port token: its maker's, from
     `Service`, and its members', from `Reach`. A member's own service URL
@@ -204,13 +220,17 @@ driver from `machinetest.Config.Members`, which the driver's test makes
 with `Config.Host` set to it. On a driver that lists `Members`, from inside
 one of two running members:
 
-- no name resolves but the reach's host (`getent hosts` of a public name and
-  of the other member's name; a DNS query to each resolver in
-  `/etc/resolv.conf` and to 8.8.8.8 and 1.1.1.1);
-- every address but the host's is closed: a TCP connection to 1.1.1.1:443
-  and to the provider's API (`machinetest.Config.ProviderAPI`) fails, and
-  the host's reach answers;
-- the other member's pool URL is unreachable;
+- no name resolves but the reach's host: `getent hosts` of a public name
+  and of the other member's name fail; a DNS query over UDP, and a TCP
+  connection to 53, are answered by neither 8.8.8.8 nor 1.1.1.1, nor,
+  where the reach gives an address so the member needs no resolver, by
+  any resolver its `/etc/resolv.conf` names;
+- every address but the host's is closed: an HTTP(S) request to 1.1.1.1,
+  to example.com, and to the provider's API
+  (`machinetest.Config.ProviderAPI`) is answered by nothing, and the host
+  answers at its reach;
+- the other member, serving on its service port, does not answer at its
+  pool URL even with its own credential;
 - the member's own service URLs (`Service`) refuse a caller with no
   credential, or give none.
 
@@ -269,8 +289,14 @@ driver asks its provider for.
 - Every driver gains `Reach`. The served protocol gains `OpReach`, and a
   client and server of different builds are refused by `Disco-Vm-Version`,
   as before.
-- A boxd host is changed at its first member's create (one network added),
-  so its maker sees a network it did not set.
+- A boxd host is changed at its first member's create: the pool's network
+  is added, so its maker sees a network it did not set, and a host that
+  was on boxd's default network leaves it, with every peer it had there.
+  An embedder that adopts a host relying on the default network moves
+  what it needs onto networks first.
+- An archil member has no data volume, and a member whose host was made
+  again reaches it no more: its `Reach` is refused, and the embedder makes
+  it again.
 
 ## Deferred
 

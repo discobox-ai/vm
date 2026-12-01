@@ -654,3 +654,52 @@ func TestCreateStartedNeedsStart(t *testing.T) {
 		t.Fatalf("info of a VM created started: %v", err)
 	}
 }
+
+// pooled is a driver that holds a pool's linux members, as boxd and archil
+// do, and answers every member's reach with reach.
+type pooled struct {
+	machine.Driver
+	reach machine.Reach
+}
+
+func (d *pooled) Capabilities() machine.Capabilities {
+	caps := d.Driver.Capabilities()
+	caps.Members, caps.HostAccount = []machine.OS{machine.Linux}, true
+	return caps
+}
+
+func (d *pooled) Reach(context.Context, machine.Instance) (machine.Reach, error) { return d.reach, nil }
+
+// The client reports the members the driver holds and whether its host
+// holds the account, and a member's reach crosses with its credential only
+// where OpReach is listed (ADR 26-12-01-532 §§2-3).
+func TestReach(t *testing.T) {
+	ctx := t.Context()
+	bin := agent(t)
+	want := machine.Reach{URL: "https://host.example", Address: "192.0.2.1", TLSTerminated: true,
+		Credential: &machine.Credential{Header: "X-Token", Token: "t", Expires: time.Now().Add(time.Hour).UTC().Truncate(time.Second)}}
+	driver := &pooled{Driver: fakeDriver(t, bin, t.TempDir(), "p"), reach: want}
+	ops := []served.Op{served.OpCapabilities, served.OpCreate, served.OpGet, served.OpRemove}
+	inst, err := driver.Create(ctx, machine.InstanceSpec{Name: "m"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = driver.Destroy(context.Background(), inst) })
+
+	c := client(t, serve(t, driver, served.Options{Version: "v1", Allow: append(ops, served.OpReach)}), "v1")
+	if caps := c.Capabilities(); !caps.HoldsMember(machine.Linux) || !caps.HostAccount {
+		t.Fatalf("the client reports members %v and a host holding the account %t", caps.Members, caps.HostAccount)
+	}
+	got, err := c.Reach(ctx, inst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.URL != want.URL || got.Address != want.Address || !got.TLSTerminated || got.Credential == nil || *got.Credential != *want.Credential {
+		t.Fatalf("the reach crossed as %+v, not %+v", got, want)
+	}
+
+	c = client(t, serve(t, driver, served.Options{Version: "v1", Allow: ops}), "v1")
+	if _, err := c.Reach(ctx, inst); !errors.Is(err, served.ErrRefused) {
+		t.Fatalf("a reach with OpReach unlisted: %v, not ErrRefused", err)
+	}
+}
