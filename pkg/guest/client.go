@@ -256,7 +256,7 @@ func (p *process) Wait(stdout, stderr io.Writer) (int, error) {
 			}
 			return int(int32(uint32(payload[0])<<24 | uint32(payload[1])<<16 | uint32(payload[2])<<8 | uint32(payload[3]))), nil
 		case FrameError:
-			return -1, fmt.Errorf("guest: exec: %s", payload)
+			return -1, frameError(payload)
 		default:
 			return -1, fmt.Errorf("guest: unexpected frame type %d", typ)
 		}
