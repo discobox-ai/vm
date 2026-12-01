@@ -15,6 +15,7 @@ var errorCodes = []struct {
 	{"capacity", ErrCapacity},
 	{"not-running", ErrNotRunning},
 	{"paused", ErrPaused},
+	{"guest-not-running", ErrGuestNotRunning},
 	{"stale", ErrStale},
 	{"unreachable", ErrUnreachable},
 	{"unavailable", ErrUnavailable},

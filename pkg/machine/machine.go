@@ -85,6 +85,14 @@ var ErrNotRunning = errors.New("machine: the instance is not running")
 // 26-11-21-438 §3).
 var ErrPaused = errors.New("machine: the instance is paused; start it to resume it")
 
+// ErrGuestNotRunning reports a guest operation on a machine its provider
+// still runs whose guest init is gone, or could not be entered (an archil
+// guest whose systemd exited, say), so the operation could not run at all.
+// It is not a command's exit status, which a caller's own command could
+// return. It does not wrap ErrNotRunning, which every caller reads as
+// stopped: the machine runs, and its guest needs a restart, or repair.
+var ErrGuestNotRunning = errors.New("machine: the guest's init is not running")
+
 // ErrUnreachable reports a guest operation that failed before its guest
 // answered anything, because the guest, or the provider that reaches it,
 // could not be reached. What it asked may not have run, or may have run in
