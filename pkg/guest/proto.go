@@ -72,7 +72,7 @@ const (
 	FrameStdout byte = 10 // payload: bytes; with a TTY this carries stderr too
 	FrameStderr byte = 11 // payload: bytes
 	FrameExit   byte = 12 // payload: exit code int32, big-endian; always last
-	FrameError  byte = 13 // payload: message; the process could not be run
+	FrameError  byte = 13 // payload: message, then optionally NUL and a machine sentinel's code (errorPayload); the process could not be run or waited for
 )
 
 // maxFrame bounds a frame so a corrupt length cannot allocate gigabytes.

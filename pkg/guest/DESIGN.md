@@ -22,7 +22,11 @@ Errors before response headers carry a machine sentinel's code in
 and `ErrorSentinel`. The client preserves the message and wraps the named
 sentinel for ordinary requests and exec refusals before upgrade. Missing or
 unknown codes remain message-only errors; older clients ignore the header,
-so `Protocol` stays unchanged. Errors after streaming starts remain stream
+so `Protocol` stays unchanged. An exec's `FrameError` carries the same code
+after its message and a NUL (`errorPayload`), so a sentinel a relayed
+process's `Wait` returns (`machine.ErrGuestNotRunning`) reaches the
+client's `Wait`; an older client reads the code as part of the message, and
+the agent sends none. Other errors after streaming starts remain stream
 errors. Relay health calls the machine's `Info`, so an unreachable or stale
 machine does not read as healthy.
 

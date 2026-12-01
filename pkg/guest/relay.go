@@ -15,7 +15,9 @@ import (
 // Relay serves the agent's protocol from a machine's guest operations, so a
 // Client in another process reaches them: the engine's shim serves its
 // machine this way. Unlike the agent, it can say that an exec could not
-// start before upgrading, and a Client sees that as Exec's error.
+// start before upgrading, and a Client sees that as Exec's error; a
+// machine sentinel a process's Wait returns crosses in its FrameError
+// (errorPayload), which a Client sees as Wait's.
 func Relay(g machine.Guest) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/health", func(w http.ResponseWriter, r *http.Request) {
@@ -115,7 +117,7 @@ func relayExec(conn net.Conn, in *bufio.Reader, p machine.Process) {
 	})
 	code, err := p.Wait(frameWriter{out, FrameStdout}, frameWriter{out, FrameStderr})
 	if err != nil {
-		_ = out.send(FrameError, []byte(err.Error()))
+		_ = out.send(FrameError, errorPayload(err))
 	} else {
 		_ = out.send(FrameExit, exitPayload(code))
 	}
