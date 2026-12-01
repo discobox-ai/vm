@@ -40,6 +40,14 @@
   an endpoint the key or a guest's data reaches, is `Privileged`. A
   validator's error names the field and never its value, and a path is
   checked with `machine.CheckFile` before anything reads it.
+- **A Privileged field's description gives its form, never disco-vm's
+  rule on its values** (discobox-ai/discobox#1517): "a URL", "HOST:PORT",
+  "an absolute path" are fine; "https, or http to a loopback address" is
+  not. An embedder shows the description as its own catalog's help, beside
+  its own, stricter rule: discobox refuses http whatever the host, so a
+  description that offered it named a value discobox's server refuses. The
+  `CheckKeyURL` error and `docs/drivers` are where disco-vm's rule is
+  stated; don't copy their text into a description.
 - **A driver sends its key only where its definition says** (ADR
   26-11-12-461): a new call that carries the key, a new header or body field
   for it, or a new host, is a `SecretSend` in the definition and a case in
