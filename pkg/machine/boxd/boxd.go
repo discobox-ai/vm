@@ -328,8 +328,12 @@ func (d *Driver) Create(ctx context.Context, spec machine.InstanceSpec) (machine
 		}
 		return machine.Instance{}, fmt.Errorf("boxd: create %s: %w", name, err)
 	}
-	vm := created.GetVmId()
 	fresh := newlyMade{deadline: time.Now().Add(appearLimit)}
+	vm, err := createdID(ctx, api, created, name, &fresh)
+	if err != nil {
+		// No ID names the machine to destroy.
+		return machine.Instance{}, fmt.Errorf("%w; the machine %s may be left", err, name)
+	}
 	if spec.Egress != nil {
 		// Neither create takes an allowlist, and the machine runs until it
 		// is set, so it is set before anything else.
@@ -394,6 +398,34 @@ func (d *Driver) Create(ctx context.Context, spec machine.InstanceSpec) (machine
 		}
 	}
 	return inst, nil
+}
+
+// createdID is the ID of the machine a create answered for: its vm_id, else
+// its machine's, else the ID GetVm reads by the name the create asked for. A
+// restore answered with neither (region fra, 2026-12-01, vm#247), and a
+// create that went on with "" named no machine in any step, nor could its
+// undo. Only GetVm is known to take a machine's name (nyc, 2026-11-16), so
+// every other step, the undo's DestroyVm included, is given the ID.
+func createdID(ctx context.Context, api boxdapi.BoxdApiClient, created *boxdapi.CreateVmResponse, name string, fresh *newlyMade) (string, error) {
+	if id := created.GetVmId(); id != "" {
+		return id, nil
+	}
+	if id := created.GetMachine().GetVmId(); id != "" {
+		return id, nil
+	}
+	var id string
+	err := fresh.step(ctx, func() error {
+		info, err := api.GetVm(ctx, &boxdapi.GetVmRequest{VmId: name})
+		switch {
+		case err != nil:
+			return fmt.Errorf("boxd: read back %s, whose create answered no ID: %w", name, err)
+		case info.GetName() != name || info.GetVmId() == "":
+			return fmt.Errorf("boxd: %s, whose create answered no ID, reads back as %q, ID %q", name, info.GetName(), info.GetVmId())
+		}
+		id = info.GetVmId()
+		return nil
+	})
+	return id, err
 }
 
 // newlyMade is a machine boxd has just made, which boxd may answer NotFound

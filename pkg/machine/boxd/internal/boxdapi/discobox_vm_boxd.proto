@@ -75,6 +75,10 @@ service BoxdApi {
   rpc ListSnapshots(ListSnapshotsRequest)     returns (ListSnapshotsResponse);
   // A name a machine has is ALREADY_EXISTS ("name '<name>' is already
   // taken"), where CreateVm answers FAILED_PRECONDITION (nyc, 2026-11-16).
+  // Its answer named no machine: every step after it, which took vm_id,
+  // named "" and was refused NOT_FOUND (fra, 2026-12-01, vm#247). Whether
+  // machine was set then is not known, so a create takes vm_id, else
+  // machine's, else the ID GetVm reads by the name it asked for.
   rpc CreateVmFromSnapshot(CreateVmFromSnapshotRequest) returns (CreateVmResponse);
   rpc ResizeVm(ResizeVmRequest) returns (ResizeVmResponse);
   // Every machine has a default proxy at <machine>.<zone>: an HTTPS domain
@@ -148,6 +152,10 @@ message CreateVmResponse {
   string image        = 5;
   string status       = 6;
   uint64 boot_time_ms = 7;
+  // The new machine, as GetVm returns it. Unset when boxd could not read it
+  // back in time, the caller may not read it, or the server is older than
+  // the field.
+  GetVmResponse machine = 9;
 }
 
 message DestroyVmRequest  { string vm_id = 1; }

@@ -41,7 +41,10 @@ machines and snapshots (the root
   restored one asked to start is stopped and then started, since a restore
   resumes its snapshot's memory. boxd does not say which snapshot a machine was restored
   from, so `Instance.From` is empty, and a restored machine outlives its
-  snapshot's removal.
+  snapshot's removal. Every step after a create, and its undo, names the
+  machine by the ID its answer gives, `vm_id` or else its `machine`'s, or,
+  when it gives none, as a restore's has, by the ID `GetVm` reads by the name
+  the create asked for: `GetVm` is the one call boxd is known to take a name.
 - **A NotFound for a machine just made is not a machine gone.** boxd has
   answered one for a machine `CreateVm` had just made, and does not say
   that every call sees a new machine at once, so each step of a create (the

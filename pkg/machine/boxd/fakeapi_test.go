@@ -56,6 +56,14 @@ type fakeAPI struct {
 	snapshotOnDestroy atomic.Bool
 	// proxyErr, when set, is SetProxyPort's answer.
 	proxyErr error
+	// restoreAnswers, when set, is how CreateVmFromSnapshot answers for the
+	// machine it made: boxd's answered with no vm_id (region fra,
+	// 2026-12-01).
+	restoreAnswers func(made *boxdapi.CreateVmResponse) *boxdapi.CreateVmResponse
+	// namesOnlyInGetVM makes every per-machine call but GetVm find a
+	// machine by its ID alone: GetVm is the one boxd is known to find by
+	// name (nyc, 2026-11-16).
+	namesOnlyInGetVM atomic.Bool
 	// botProtectionErr, when set, is SetBotProtection's answer.
 	botProtectionErr error
 	// deleteProxyErr, when set, is DeleteProxy's answer for a named proxy.
@@ -322,12 +330,17 @@ func (f *fakeAPI) snapshot(ref string) (*fakeSnapshot, error) {
 func (f *fakeAPI) root(v *fakeVM) string { return filepath.Join(v.dir, "root") }
 
 func (f *fakeAPI) vm(id string) (*fakeVM, error) {
+	return f.find(id, !f.namesOnlyInGetVM.Load())
+}
+
+// find is the machine of the ID, or of the name when byName.
+func (f *fakeAPI) find(id string, byName bool) (*fakeVM, error) {
 	if f.unseen.Add(-1) >= 0 {
 		return nil, status.Errorf(codes.NotFound, "vm not found: %s", id)
 	}
 	f.unseen.Store(0)
 	for _, v := range f.vms {
-		if v.id == id || v.name == id {
+		if v.id == id || byName && v.name == id {
 			return v, nil
 		}
 	}
@@ -458,7 +471,11 @@ func (f *fakeAPI) CreateVmFromSnapshot(_ context.Context, req *boxdapi.CreateVmF
 		return nil, err
 	}
 	f.boot(v)
-	return &boxdapi.CreateVmResponse{VmId: v.id, Name: v.name, Status: v.status}, nil
+	made := &boxdapi.CreateVmResponse{VmId: v.id, Name: v.name, Status: v.status, Machine: f.info(v)}
+	if f.restoreAnswers != nil {
+		return f.restoreAnswers(made), nil
+	}
+	return made, nil
 }
 
 func (f *fakeAPI) SetVmNetworks(_ context.Context, req *boxdapi.SetVmNetworksRequest) (*boxdapi.SetVmNetworksResponse, error) {
@@ -498,7 +515,7 @@ func (f *fakeAPI) GetVm(_ context.Context, req *boxdapi.GetVmRequest) (*boxdapi.
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.called("GetVm")
-	v, err := f.vm(req.GetVmId())
+	v, err := f.find(req.GetVmId(), true)
 	if err != nil && f.snapshotIDRefused.Load() {
 		for _, snap := range f.snapshots {
 			if snap.id == req.GetVmId() {
