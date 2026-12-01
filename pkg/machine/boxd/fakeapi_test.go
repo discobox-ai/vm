@@ -346,14 +346,42 @@ func (f *fakeAPI) taken(name string) bool {
 	return false
 }
 
+// fakeSizes are the machine sizes boxd offers (vCPUs to bytes of memory),
+// the size classes of VmConfig and ResizeVmRequest in the proto.
+var fakeSizes = map[uint32]uint64{1: 4 << 30, 2: 8 << 30, 4: 16 << 30, 8: 32 << 30}
+
+// offered answers as boxd's CreateVm does for a pair of vCPUs and memory it
+// does not offer (see VmConfig in the proto).
+func offered(vcpu uint32, memory uint64) error {
+	if m, ok := fakeSizes[vcpu]; ok && m == memory {
+		return nil
+	}
+	return status.Errorf(codes.InvalidArgument, "%d vCPU with %d GiB is not a supported machine size; available sizes: 1 vCPU · 4 GiB, 2 vCPU · 8 GiB, 4 vCPU · 16 GiB, 8 vCPU · 32 GiB", vcpu, memory>>30)
+}
+
+// derived fills a size's field left 0 from the other, the size boxd offers
+// with it, as the proto says ResizeVm does.
+func derived(vcpu uint32, memory uint64) (uint32, uint64) {
+	for c, m := range fakeSizes {
+		switch {
+		case vcpu == 0 && memory == m:
+			vcpu = c
+		case memory == 0 && vcpu == c:
+			memory = m
+		}
+	}
+	return vcpu, memory
+}
+
 func (f *fakeAPI) newVM(name string, vcpu uint32, memory uint64) *fakeVM {
 	id := "vm_" + fsutil.RandomHex(4)
 	if name == "" {
 		name = id
 	}
-	if vcpu == 0 {
+	if vcpu == 0 && memory == 0 {
 		vcpu, memory = 2, 8<<30
 	}
+	vcpu, memory = derived(vcpu, memory)
 	v := &fakeVM{id: id, name: name, dir: filepath.Join(f.dir, id), status: "running", vcpu: vcpu, memory: memory, botProtection: true}
 	if f.namedProxy != "" {
 		v.named = []string{f.namedProxy}
@@ -415,6 +443,13 @@ func (f *fakeAPI) CreateVm(_ context.Context, req *boxdapi.CreateVmRequest) (*bo
 	if f.taken(req.GetName()) {
 		// As boxd answers (see rpc CreateVm in the proto).
 		return nil, status.Errorf(codes.FailedPrecondition, "name '%s' is already taken", req.GetName())
+	}
+	// Both fields left 0 are the org's default; otherwise the size, one
+	// field alone derived from the other, is held to the sizes boxd offers.
+	if c := req.GetConfig(); c.GetVcpu() != 0 || c.GetMemoryBytes() != 0 {
+		if err := offered(derived(c.GetVcpu(), c.GetMemoryBytes())); err != nil {
+			return nil, err
+		}
 	}
 	if err := f.admit(); err != nil {
 		return nil, err
@@ -679,7 +714,11 @@ func (f *fakeAPI) ResizeVm(_ context.Context, req *boxdapi.ResizeVmRequest) (*bo
 	if v.status != "stopped" {
 		return nil, status.Error(codes.FailedPrecondition, "the fake resizes stopped machines only")
 	}
-	v.vcpu, v.memory = req.GetVcpu(), req.GetMemoryBytes()
+	vcpu, memory := derived(req.GetVcpu(), req.GetMemoryBytes())
+	if err := offered(vcpu, memory); err != nil {
+		return nil, err
+	}
+	v.vcpu, v.memory = vcpu, memory
 	return &boxdapi.ResizeVmResponse{Vcpu: v.vcpu, MemoryBytes: v.memory}, nil
 }
 

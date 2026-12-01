@@ -166,11 +166,11 @@ func TestBootResizes(t *testing.T) {
 	waitEvery = 20 * time.Millisecond
 	d, fake := fakeDriver(t, t.TempDir())
 	ctx := context.Background()
-	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "grow", CPUs: 2, Memory: 4 << 30})
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "grow", CPUs: 1, Memory: 4 << 30})
 	if err != nil {
 		t.Fatal(err)
 	}
-	inst.CPUs, inst.Memory = 4, 8<<30
+	inst.CPUs, inst.Memory = 4, 16<<30
 	// The stop settles after StopVm answers: reads still say running.
 	fake.mu.Lock()
 	fake.stopLag = 3
@@ -186,11 +186,71 @@ func TestBootResizes(t *testing.T) {
 	v := fake.vms[inst.ID]
 	vcpu, memory, state := v.vcpu, v.memory, v.status
 	fake.mu.Unlock()
-	if vcpu != 4 || memory != 8<<30 || state != "running" {
-		t.Fatalf("the machine is %s at %d vCPUs, %d bytes (calls %v); want running at 4, %d", state, vcpu, memory, calls, 8<<30)
+	if vcpu != 4 || memory != 16<<30 || state != "running" {
+		t.Fatalf("the machine is %s at %d vCPUs, %d bytes (calls %v); want running at 4, %d", state, vcpu, memory, calls, 16<<30)
 	}
 	if !slices.Contains(calls, "StopVm") || !slices.Contains(calls, "ResizeVm") {
 		t.Fatalf("calls %v; want a stop and a resize", calls)
+	}
+}
+
+// TestSizeBoxdDoesNotOffer asks a size boxd does not offer, to create and
+// to boot at: the driver passes it through, and boxd's refusal, which names
+// the sizes it offers, is the error.
+func TestSizeBoxdDoesNotOffer(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the fake boxd's guests run on the host, and boxd guests are linux")
+	}
+	d, _ := fakeDriver(t, t.TempDir())
+	ctx := context.Background()
+	_, err := d.Create(ctx, machine.InstanceSpec{Name: "odd", CPUs: 2, Memory: 4 << 30})
+	if status.Code(err) != codes.InvalidArgument || !strings.Contains(err.Error(), "available sizes") {
+		t.Fatalf("create at 2 vCPU, 4 GiB: %v; want boxd's InvalidArgument naming its sizes", err)
+	}
+	_, err = d.Create(ctx, machine.InstanceSpec{Name: "odd", CPUs: 3})
+	if status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("create at 3 vCPU: %v; want boxd's InvalidArgument", err)
+	}
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "grow", CPUs: 1, Memory: 4 << 30})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inst.CPUs, inst.Memory = 4, 8<<30
+	if m, err := d.Boot(ctx, inst, machine.BootOptions{}); status.Code(err) != codes.InvalidArgument || !strings.Contains(err.Error(), "available sizes") {
+		if err == nil {
+			_ = m.Kill(context.Background())
+		}
+		t.Fatalf("boot at 4 vCPU, 8 GiB: %v; want boxd's InvalidArgument naming its sizes", err)
+	}
+}
+
+// TestBootResizesCPUsAlone boots a machine an instance asks only more vCPUs
+// of: the resize names the vCPUs alone, and boxd derives the memory of that
+// size.
+func TestBootResizesCPUsAlone(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the fake boxd's guests run on the host, and boxd guests are linux")
+	}
+	defer func(every time.Duration) { waitEvery = every }(waitEvery)
+	waitEvery = 20 * time.Millisecond
+	d, fake := fakeDriver(t, t.TempDir())
+	ctx := context.Background()
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "grow", CPUs: 1, Memory: 4 << 30})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inst.CPUs, inst.Memory = 8, 0
+	m, err := d.Boot(ctx, inst, machine.BootOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Kill(context.Background()) })
+	fake.mu.Lock()
+	v := fake.vms[inst.ID]
+	vcpu, memory := v.vcpu, v.memory
+	fake.mu.Unlock()
+	if vcpu != 8 || memory != 32<<30 {
+		t.Fatalf("the machine is %d vCPUs, %d bytes; want 8, %d", vcpu, memory, 32<<30)
 	}
 }
 
@@ -206,11 +266,11 @@ func TestBootFailsOnARefusedResizeStop(t *testing.T) {
 	waitEvery = 20 * time.Millisecond
 	d, fake := fakeDriver(t, t.TempDir())
 	ctx := context.Background()
-	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "grow", CPUs: 2, Memory: 4 << 30})
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "grow", CPUs: 1, Memory: 4 << 30})
 	if err != nil {
 		t.Fatal(err)
 	}
-	inst.CPUs, inst.Memory = 4, 8<<30
+	inst.CPUs, inst.Memory = 4, 16<<30
 	fake.mu.Lock()
 	fake.stopErr = status.Error(codes.FailedPrecondition, "VM is starting")
 	fake.mu.Unlock()
@@ -326,14 +386,14 @@ func TestBootLeavesARunningMachinesSize(t *testing.T) {
 	waitEvery = 20 * time.Millisecond
 	d, fake := fakeDriver(t, t.TempDir())
 	ctx := context.Background()
-	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "busy", CPUs: 2, Memory: 4 << 30})
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "busy", CPUs: 1, Memory: 4 << 30})
 	if err != nil {
 		t.Fatal(err)
 	}
 	fake.mu.Lock()
 	fake.vms[inst.ID].status = "running"
 	fake.mu.Unlock()
-	inst.CPUs, inst.Memory = 4, 8<<30
+	inst.CPUs, inst.Memory = 4, 16<<30
 	fake.takeCalls()
 	m, err := d.Boot(ctx, inst, machine.BootOptions{})
 	if err != nil {
