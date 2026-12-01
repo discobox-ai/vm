@@ -74,7 +74,10 @@ type ConfigField struct {
 	// Privileged fields name a host resource (a socket, a file, a
 	// directory), or an endpoint the driver's key or a guest's data is
 	// sent to. An embedder lets no one set one who could not be handed the
-	// key and the host.
+	// key and the host. A Privileged field's Description says what it
+	// names, never which values are taken: an embedder holds a write of
+	// it to its own rule and states that rule where it shows the field,
+	// and disco-vm's own (CheckKeyURL) is its error's to state.
 	Privileged bool `json:"privileged,omitempty"`
 	// AgentOS is set on a field that names a disco-vm the driver hands its
 	// guests as their agent, and is the OS that agent is built for (ADR

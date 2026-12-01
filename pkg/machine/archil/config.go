@@ -58,7 +58,7 @@ func Definition() machine.Definition {
 			{Key: "region", Label: "Region", Type: machine.ConfigString, Env: RegionEnv, Required: true, Placeholder: legacyRegion,
 				Description: "The Archil region the driver calls, which keeps its sandboxes and disks: one of " + strings.Join(regions(), ", ") + ". " + legacyRegion + " is where a pool made before it was required keeps its VMs."},
 			{Key: "baseUrl", Label: "Base URL", Type: machine.ConfigString, Env: BaseURLEnv, Advanced: true, Privileged: true,
-				Description: "A control plane's URL in place of the region's, for a test; it is sent the key, so it is https, or http to a loopback address."},
+				Description: "A control plane's URL in place of the region's, for a test; it is sent the key."},
 			{Key: "dataDisk", Label: "Data Disk", Type: machine.ConfigBoolean, Env: DataDiskEnv, Default: "false",
 				Description: "Give each new VM a data disk of its own, which a new root can be given beside. Off, a new VM keeps its data on its root, so a copy of a committed VM boots once, and it can't be given a new root. A VM that has a data disk keeps it either way."},
 		},

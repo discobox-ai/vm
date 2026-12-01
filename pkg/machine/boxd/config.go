@@ -64,7 +64,7 @@ func Definition() machine.Definition {
 			{Key: "addr", Label: "gRPC Address", Type: machine.ConfigString, Env: AddrEnv, Default: defaultAddr, Advanced: true, Privileged: true,
 				Description: "The boxd cluster's home gRPC API, as HOST:PORT, always over TLS; it is sent the key."},
 			{Key: "tokenUrl", Label: "Token URL", Type: machine.ConfigString, Env: TokenURLEnv, Default: defaultTokenURL, Advanced: true, Privileged: true,
-				Description: "Where the cluster exchanges an API key for a token; it is sent the key, so it is https, or http to a loopback address."},
+				Description: "Where the cluster exchanges an API key for a token; it is sent the key."},
 			{Key: "region", Label: "Region", Type: machine.ConfigString, Env: RegionEnv, Required: true, Placeholder: "fra",
 				Description: "The boxd region the driver's machines and snapshots are in, such as fra or nyc; the driver lists and makes only that region's. fra, the home region, is where a pool made before it was required keeps its VMs."},
 			{Key: "inMachine", Label: "In-Machine Auth", Type: machine.ConfigBoolean, Env: InMachineEnv, Default: "false", Privileged: true,
