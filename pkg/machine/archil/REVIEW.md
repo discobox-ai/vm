@@ -144,6 +144,14 @@
   `haltScript` first; a new path that stops one goes through `stopAndWait`
   or the machine's `Shutdown` or `Kill`. The container fake's stop plays
   that grace and fails the test where a service outlives it.
+- **A 409 on stop is not a stop.** A 409 is a sandbox Archil will not stop
+  as it is, or one that changed under the call. The driver once took every
+  409 as success, which can leave `Kill` waiting on a stop that was never
+  accepted. One such hang, whatever its cause, lasted 47 minutes
+  (vm#256). A stop goes through
+  `stopAccepted`, which reads the sandbox again, and every wait for a state
+  is bounded (`waitFor`, `Kill`'s `killLimit`), never a bare wait on the
+  watcher: a caller may pass `context.Background()`.
 - **A flush before a stop comes after the kill.** Archil's client loses
   writes it has not sent when the machine stops, so `haltScript` kills
   systemd before it runs `sync` and `archil sync`: a flush taken while the

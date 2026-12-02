@@ -62,6 +62,11 @@ type fakeAPI struct {
 	// refusePause answers a pause 409 and leaves the sandbox running, as
 	// Archil does one it will not pause as it is.
 	refusePause bool
+	// refuseStop answers a stop 409 and leaves the sandbox as it is. It is
+	// a fault injected, not a behavior seen on Archil: no refused stop of a
+	// running sandbox has been seen, but the driver must not take one for a
+	// stop if it comes (vm#256).
+	refuseStop bool
 	// terminals logs each TTY process's terminal, as {rows, cols} at its
 	// start and at each resize.
 	terminals [][2]uint16
@@ -550,7 +555,7 @@ func (f *fakeAPI) stopSandbox(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case s == nil:
 		return
-	case s.status != "running" && s.status != "paused":
+	case s.status != "running" && s.status != "paused", f.refuseStop:
 		fail(w, http.StatusConflict, "sandbox_invalid_state", "sandbox is "+s.status)
 		return
 	}

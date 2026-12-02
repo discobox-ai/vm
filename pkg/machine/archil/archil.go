@@ -165,7 +165,7 @@ func (d *Driver) stopAndWait(ctx context.Context, id string) error {
 		if s.Status == "running" {
 			d.api.haltQuietly(ctx, id, s.Name, machine.VolumePath(machine.Linux, machine.VolumeData))
 		}
-		if err := d.api.stop(ctx, id); err != nil && !isConflict(err) {
+		if err := d.api.stopAccepted(ctx, id); err != nil {
 			return fmt.Errorf("archil: stop %s: %w", s.Name, err)
 		}
 	}
