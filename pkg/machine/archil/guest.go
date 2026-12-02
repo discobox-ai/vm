@@ -120,13 +120,18 @@ type guestMachine struct {
 	ctx      context.Context
 	stop     context.CancelFunc
 	killed   atomic.Bool
+	// last is the status watch last read, so a Kill that runs out of time
+	// says what Archil was answering.
+	last atomic.Value
+	// killLimit bounds Kill's wait for the sandbox to stop.
+	killLimit time.Duration
 }
 
 var _ machine.Machine = (*guestMachine)(nil)
 
 func newMachine(a *api, id, name string) *guestMachine {
 	ctx, stop := context.WithCancel(context.Background())
-	return &guestMachine{api: a, id: id, name: name, done: make(chan struct{}), ctx: ctx, stop: stop}
+	return &guestMachine{api: a, id: id, name: name, done: make(chan struct{}), ctx: ctx, stop: stop, killLimit: waitLimit}
 }
 
 // Exec starts req through the process API. The process is not bound to ctx,
@@ -323,14 +328,15 @@ func (m *guestMachine) Shutdown(ctx context.Context, reboot bool) error {
 }
 
 // stopSandbox asks Archil to stop the sandbox, as it is: running, or
-// paused. One still pausing is waited for, since Archil refuses its stop.
+// paused. One still pausing is waited for, since Archil refuses its stop. A
+// stop Archil refuses, as stopAccepted reads a 409, is an error.
 func (m *guestMachine) stopSandbox(ctx context.Context) error {
 	if s, err := m.api.sandbox(ctx, m.id); err == nil && s.Status == "pausing" {
 		if _, err := m.api.waitFor(ctx, m.id, "paused"); err != nil {
 			return err
 		}
 	}
-	if err := m.api.stop(ctx, m.id); err != nil && !isNotFound(err) && !isConflict(err) {
+	if err := m.api.stopAccepted(ctx, m.id); err != nil && !isNotFound(err) {
 		return fmt.Errorf("archil: stop %s: %w", m.name, err)
 	}
 	return nil
@@ -395,6 +401,7 @@ func (m *guestMachine) watch() {
 			continue
 		}
 		failing = time.Time{}
+		m.last.Store(s.Status)
 		switch s.Status {
 		case "stopped", "exited":
 			m.finish(nil)
@@ -417,7 +424,10 @@ func (m *guestMachine) finish(err error) {
 }
 
 // Kill kills systemd where the guest answers, without a flush, then stops
-// the sandbox through Archil and waits for it to stop.
+// the sandbox through Archil and waits for it to stop, for killLimit at
+// most: a sandbox Archil leaves running or stopping is an error naming the
+// status it last reported, not a wait without end (vm#256), since a caller
+// may kill with no deadline of its own.
 func (m *guestMachine) Kill(ctx context.Context) error {
 	m.watched()
 	m.killed.Store(true)
@@ -427,11 +437,19 @@ func (m *guestMachine) Kill(ctx context.Context) error {
 	if err := m.stopSandbox(ctx); err != nil {
 		return err
 	}
+	limit := time.NewTimer(m.killLimit)
+	defer limit.Stop()
 	select {
 	case <-m.done:
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()
+	case <-limit.C:
+		last, _ := m.last.Load().(string)
+		if last == "" {
+			last = "unknown"
+		}
+		return fmt.Errorf("archil: %s did not stop within %s and may still be running: Archil last reported it %s", m.name, m.killLimit, last)
 	}
 }
 

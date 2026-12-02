@@ -10,6 +10,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -281,6 +282,28 @@ func (a *api) start(ctx context.Context, id string, mounts []mount) error {
 
 func (a *api) stop(ctx context.Context, id string) error {
 	return a.call(ctx, http.MethodPost, "/api/sandboxes/"+url.PathEscape(id)+"/stop", nil, nil, nil)
+}
+
+// stopAccepted asks Archil to stop a sandbox and returns once it has taken
+// the stop. A 409 is a sandbox that changed under the call, or one Archil
+// will not stop as it is, so the sandbox is read again: one already
+// stopping, stopped, or ended (failed, deleting, deleted) goes on, to a wait
+// that is bounded; in any other state (running, paused, pending, pausing)
+// the stop was refused, and the 409 is the error (vm#256: a refusal taken as
+// a stop left Kill waiting for a stop never asked).
+func (a *api) stopAccepted(ctx context.Context, id string) error {
+	err := a.stop(ctx, id)
+	if err == nil || !isConflict(err) {
+		return err
+	}
+	s, serr := a.sandbox(ctx, id)
+	switch {
+	case serr != nil:
+		return errors.Join(err, serr)
+	case slices.Contains([]string{"stopping", "stopped", "exited", "failed", "deleting", "deleted"}, s.Status):
+		return nil
+	}
+	return fmt.Errorf("refused, still %s: %w", s.Status, err)
 }
 
 func (a *api) resume(ctx context.Context, id string) error {

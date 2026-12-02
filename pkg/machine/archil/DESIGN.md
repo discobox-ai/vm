@@ -145,6 +145,18 @@ nothing on the host, and the guest runs systemd (ADR 26-11-20-447):
   before this keeps its service's old argv, since only Create registers:
   the kill makes the driver's stops of it prompt, and a stop Archil makes
   alone still waits out the grace.
+- **A stop Archil refuses is an error, and no wait for a stop is
+  unbounded** (vm#256). A 409 from Archil's stop is read again: a sandbox
+  stopping, stopped, or ended (failed, deleting, deleted) is waited out; in
+  any other state (running, paused, pending, pausing) the stop was refused,
+  and `Shutdown`, `Kill`, and the driver's own stops fail with the 409.
+  Whether Archil ever answers 409 to a stop of a running sandbox has not
+  been seen; the fake injects one (`refuseStop`). Every wait has a limit, `waitLimit` (10 min):
+  the driver's own through `waitFor`, and `Kill`'s on its watcher, since the
+  engine may kill with no deadline of its own. A `Kill` that runs out says
+  the machine may still be running, with the status the watcher last read
+  from Archil; the driver has no logger, and that error is how a sandbox
+  stuck in a state shows.
 - **Power is Archil's.** Start resumes a sandbox Archil paused at its 24-hour
   limit, or that `Pause` paused: Archil's caller pause (`POST .../pause`),
   which snapshots its memory and processes and is waited out to `paused`

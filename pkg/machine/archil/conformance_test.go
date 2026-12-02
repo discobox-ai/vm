@@ -3,12 +3,14 @@ package archil
 import (
 	"cmp"
 	"context"
+	"errors"
 	"net/http"
 	"net/url"
 	"os"
 	"runtime"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -344,4 +346,120 @@ func TestPauseWaitsOutPausingAndReturnsARefusal(t *testing.T) {
 		t.Fatalf("a sandbox paused once it was pausing: %q, %v; want paused", got, err)
 	}
 	setStatus("stopped")
+}
+
+// TestKillReturnsAStopArchilRefuses: a kill whose stop Archil answers 409,
+// the sandbox still running, says so at once rather than waiting for a stop
+// that was never accepted.
+func TestKillReturnsAStopArchilRefuses(t *testing.T) {
+	f := newFakeAPI(t, t.TempDir())
+	ctx := context.Background()
+	d := f.driver(t, "kills", "debian:sid", false)
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "vm"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.Destroy(context.Background(), inst) })
+	f.mu.Lock()
+	f.sandboxes[0].status = "running"
+	f.refuseStop = true
+	f.mu.Unlock()
+	t.Cleanup(func() {
+		f.mu.Lock()
+		f.refuseStop = false
+		f.sandboxes[0].status = "stopped"
+		f.mu.Unlock()
+	})
+	m := newMachine(d.api, f.sandboxes[0].id, inst.Name)
+	killCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	start := time.Now()
+	err = m.Kill(killCtx)
+	if err == nil || errors.Is(err, context.DeadlineExceeded) || time.Since(start) > 10*time.Second {
+		t.Fatalf("a kill whose stop Archil refuses: %v after %s, want the refusal at once", err, time.Since(start).Round(time.Second))
+	}
+	if got, err := d.State(ctx, inst); err != nil || got != machine.StateRunning {
+		t.Fatalf("a sandbox whose stop was refused: %q, %v; want running", got, err)
+	}
+}
+
+// TestKillIsBoundedWhenTheSandboxNeverStops: a kill of a sandbox Archil
+// keeps reporting stopping returns, under a caller with no deadline, once
+// its own bound runs out, with an error naming that status; and a stop
+// Archil answers 409 for a sandbox already stopping is taken, not refused.
+func TestKillIsBoundedWhenTheSandboxNeverStops(t *testing.T) {
+	f := newFakeAPI(t, t.TempDir())
+	ctx := context.Background()
+	d := f.driver(t, "kills", "debian:sid", false)
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "vm"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.Destroy(context.Background(), inst) })
+	f.mu.Lock()
+	f.sandboxes[0].status = "stopping"
+	f.mu.Unlock()
+	t.Cleanup(func() {
+		f.mu.Lock()
+		f.sandboxes[0].status = "stopped"
+		f.mu.Unlock()
+	})
+	m := newMachine(d.api, f.sandboxes[0].id, inst.Name)
+	m.killLimit = 5 * time.Second
+	start := time.Now()
+	err = m.Kill(ctx)
+	if err == nil || !strings.Contains(err.Error(), "stopping") || !strings.Contains(err.Error(), "may still be running") {
+		t.Fatalf("a kill of a sandbox that stays stopping: %v, want an error naming stopping", err)
+	}
+	if took := time.Since(start); took < m.killLimit || took > m.killLimit+5*time.Second {
+		t.Fatalf("a kill bounded by %s returned after %s", m.killLimit, took.Round(time.Second))
+	}
+	select {
+	case <-m.Done():
+		t.Fatal("a sandbox still stopping is done")
+	default:
+	}
+}
+
+// TestStopAndWaitReturnsAStopArchilRefuses: the driver's own stop, refused
+// with a 409 while the sandbox runs or is still pending, fails with the
+// refusal rather than wait for a stop that was never accepted.
+func TestStopAndWaitReturnsAStopArchilRefuses(t *testing.T) {
+	f := newFakeAPI(t, t.TempDir())
+	ctx := context.Background()
+	d := f.driver(t, "stops", "debian:sid", false)
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "vm"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.Destroy(context.Background(), inst) })
+	f.mu.Lock()
+	f.sandboxes[0].status = "running"
+	f.refuseStop = true
+	f.mu.Unlock()
+	t.Cleanup(func() {
+		f.mu.Lock()
+		f.refuseStop = false
+		f.sandboxes[0].status = "stopped"
+		f.mu.Unlock()
+	})
+	stopCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	start := time.Now()
+	err = d.stopAndWait(stopCtx, inst.ID)
+	if err == nil || !isConflict(err) || time.Since(start) > 10*time.Second {
+		t.Fatalf("a stop Archil refuses: %v after %s, want its conflict at once", err, time.Since(start).Round(time.Second))
+	}
+
+	// A sandbox still pending, whose stop the fake answers 409 as it does
+	// any state but running and paused, is a refusal too, not a stop.
+	f.mu.Lock()
+	f.refuseStop = false
+	f.sandboxes[0].status = "pending"
+	f.mu.Unlock()
+	start = time.Now()
+	err = d.stopAndWait(stopCtx, inst.ID)
+	if err == nil || !isConflict(err) || time.Since(start) > 10*time.Second {
+		t.Fatalf("a stop of a sandbox pending, answered 409: %v after %s, want its conflict at once", err, time.Since(start).Round(time.Second))
+	}
 }
