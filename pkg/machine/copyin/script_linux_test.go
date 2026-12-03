@@ -46,7 +46,8 @@ func tools(t *testing.T) map[string]func(dst string) *exec.Cmd {
 }
 
 // asRoot runs cmd as root in a user namespace of its own, as GNU tar's
-// temporary 0700 is root's, and skips the test where none can be made.
+// temporary 0700 is root's, and skips the test where none can be made,
+// except under CI.
 func asRoot(t *testing.T, cmd *exec.Cmd) {
 	t.Helper()
 	cmd.SysProcAttr = &syscall.SysProcAttr{
@@ -55,6 +56,10 @@ func asRoot(t *testing.T, cmd *exec.Cmd) {
 		GidMappings: []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getgid(), Size: 1}},
 	}
 	if err := cmd.Start(); err != nil {
+		// CI's Linux runners can make one, so there the test must run.
+		if os.Getenv("CI") != "" {
+			t.Fatalf("no user namespace to be root in: %v", err)
+		}
 		t.Skipf("no user namespace to be root in: %v", err)
 	}
 }
