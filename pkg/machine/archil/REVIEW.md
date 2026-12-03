@@ -53,6 +53,13 @@
   asked for (stdio), so copy out reads a regular file with `dd`. Run a
   changed script under BusyBox's `sh`, `tar`, `head`, and `dd`, beside
   util-linux (`busybox sh` on a Debian base with `busybox` installed).
+- **A copy in never hands tar a directory entry.** GNU tar, as root, sets
+  an existing directory an entry names to `0700` while it extracts and
+  restores it only when it finishes, so a copy killed with SIGKILL (Archil's
+  kill) left `/opt` at `0700` for good (vm#259). `copyin.Stream` takes the
+  directories out and `copyin.Script` makes the missing ones itself; a
+  change to either keeps `pkg/machine/copyin`'s kill test passing, with
+  BusyBox too.
 - **A data disk with no sandbox is a leftover, never a VM.** An upgrade
   makes its new sandbox before it deletes the old, so no VM is ever its disk
   alone; a create that finds the disk of its name there (Archil's 200, not

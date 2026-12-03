@@ -136,8 +136,11 @@ nothing on the host, and the guest runs systemd (ADR 26-11-20-447):
   Archil's kill SIGKILLs the group and runs no trap: a copy killed midway
   leaves nothing in the guest. A copy out is bound to its context until its
   tar is read (vm#198), so a canceled one kills its process, tarring or
-  streaming, and fails with the context's error; an exec is not. A reboot
-  is refused.
+  streaming, and fails with the context's error; an exec is not. A copy in
+  is `copyin.Script` reading what `copyin.Stream` made of the caller's tar
+  (ADR 26-12-03-849): the host spools it whole first, and tar is given no
+  directory entry, so a copy killed midway changes no directory the guest
+  had. A reboot is refused.
 - **A stop is a kill, a flush, and Archil's stop, and no shutdown**
   (vm#217): a discobox has no shutdown to run. Archil's stop sends each
   service of its supervisor TERM and kills it only after a grace (about
