@@ -131,7 +131,12 @@ nothing on the host, and the guest runs systemd (ADR 26-11-20-447):
   output that outruns its connection (an exec that loses some fails). The
   tar is written whole to the guest's `/var/tmp` first, so a copy out needs
   that much free space on the root disk, and sends nothing until tar is
-  done: a large copy is silent for a while before it streams. A reboot
+  done: a large copy is silent for a while before it streams. The tar and
+  its chunk are unlinked once open and read through `/proc/self/fd`, since
+  Archil's kill SIGKILLs the group and runs no trap: a copy killed midway
+  leaves nothing in the guest. A copy out is bound to its context until its
+  tar is read (vm#198), so a canceled one kills its process, tarring or
+  streaming, and fails with the context's error; an exec is not. A reboot
   is refused.
 - **A stop is a kill, a flush, and Archil's stop, and no shutdown**
   (vm#217): a discobox has no shutdown to run. Archil's stop sends each
