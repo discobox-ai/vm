@@ -136,7 +136,11 @@
   in there; `nsenter` forwards nothing. Don't `setsid` or change the group
   on that path. `setpriv --pdeathsig TERM`, set again under `runuser`
   (whose fork and change of account clear it), covers `nsenter` dying
-  alone.
+  alone. So no guest operation (`command`'s scripts) cleans up in a trap,
+  which that SIGKILL never runs: a file it makes is unlinked once open, as
+  copy out's tar is (vm#198). A claim that a killed one leaves nothing
+  behind is proved with Archil's own kill, on Archil: the 2026-11-03 run
+  claimed it of a trap that kill never ran.
 - **No stop waits on the guest.** Archil's stop gives each service of its
   supervisor a grace of about 30 s after TERM, so a service that ignores
   TERM holds every stop that long (vm#217). The systemd service ends at

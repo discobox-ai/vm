@@ -127,7 +127,8 @@ esac`
 	// Archil's kill was seen to SIGKILL the process's whole group, which the
 	// command in systemd's namespaces is still in (2026-11-21). Should
 	// nsenter alone die, the command is sent SIGTERM (setpriv's parent-death
-	// signal, TERM so a script's traps clean up); another account's
+	// signal), so it ends with nsenter; no cleanup may rely on it, since
+	// Archil's own kill is a SIGKILL that runs no trap. Another account's
 	// command, which runuser forks and a change of account clears it for,
 	// is given its own, tied to runuser's.
 	//

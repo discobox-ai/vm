@@ -43,24 +43,25 @@ exec tar -x -o -f - -C "$1"`
 	// sent that was not asked for. A chunk is read with dd from the file, not
 	// from tar's pipe: dd reads a regular file in full blocks, and a pipe
 	// read through stdio (BusyBox's head) takes more than it was asked for.
-	// The file is in /var/tmp, since /tmp may be memory, and goes when the
-	// script ends, killed or not, short of SIGKILL, which is how Archil's
-	// kill ends a process's group (seen 2026-11-21): a copy killed midway
-	// leaves it (#198).
+	// The tar and the chunk are files in /var/tmp, since /tmp may be memory,
+	// unlinked as soon as they are open and used through /proc/self/fd
+	// (systemd's namespaces mount their own /proc): Archil's kill SIGKILLs
+	// the process's group (seen 2026-11-21), which runs no trap, so a copy
+	// killed midway, tarring or sending, leaves nothing (#198). Opening a
+	// descriptor's /proc link opens its file anew, at offset 0, and dd
+	// truncates the chunk each time.
 	copyOutScript = `if [ ! -e "$1" ] && [ ! -L "$1" ]; then echo "$1: no such file or directory" >&2; exit 1; fi
 t=$(mktemp -p /var/tmp disco-vm-copy.XXXXXX) || exit 1
-trap 'rm -f "$t" "$t.chunk"' EXIT
-trap 'exit 129' HUP
-trap 'exit 130' INT
-trap 'exit 143' TERM
-tar -c -f "$t" -C "$(dirname -- "$1")" -- "$(basename -- "$1")" || exit
+exec 3<> "$t" 4<> "$t.chunk"
+rm -f -- "$t" "$t.chunk"
+tar -c -f - -C "$(dirname -- "$1")" -- "$(basename -- "$1")" >&3 || exit
+exec 3< /proc/self/fd/3
 printf R
-exec 3< "$t"
 while IFS= read -r count; do
-	dd bs="$count" count=1 <&3 > "$t.chunk" 2>/dev/null
-	size=$(wc -c < "$t.chunk")
+	dd bs="$count" count=1 of=/proc/self/fd/4 <&3 2>/dev/null
+	size=$(wc -c < /proc/self/fd/4)
 	printf '%s\n' "$size"
-	cat "$t.chunk"
+	cat /proc/self/fd/4
 	[ "$size" -eq "$count" ] || break
 done`
 	copyOutReady = 'R'
@@ -195,10 +196,23 @@ func (m *guestMachine) CopyTo(ctx context.Context, dir string, tarStream io.Read
 // asks for a file.
 const copyChunk = 512 << 10
 
+// CopyFrom's process is bound to ctx, unlike Exec's, until its tar has
+// been read to the end: a canceled copy kills it, tarring or sending, and
+// fails the stream with ctx's error, as the agents' copies, an HTTP body of
+// ctx, do.
 func (m *guestMachine) CopyFrom(ctx context.Context, path string) (io.ReadCloser, error) {
 	proc, err := m.api.startProcess(ctx, m.id, command(script(copyOutScript, path)), "/", nil, nil, true, true)
 	if err != nil {
 		return nil, err
+	}
+	stop := context.AfterFunc(ctx, func() { _ = proc.Kill() })
+	// unbind ends the binding to ctx, once: an err of a copy ctx ended is
+	// ctx's.
+	unbind := func(err error) error {
+		if !stop() && err != nil {
+			return fmt.Errorf("archil: copy from %s: %w", path, context.Cause(ctx))
+		}
+		return err
 	}
 	out := bufio.NewReader(proc.stdout)
 	var stderr bytes.Buffer
@@ -231,15 +245,16 @@ func (m *guestMachine) CopyFrom(ctx context.Context, path string) (io.ReadCloser
 	ready, err := out.ReadByte()
 	switch {
 	case err != nil:
-		if err := finish(nil); err != nil {
-			return nil, err
+		err := finish(nil)
+		if err == nil {
+			err = fmt.Errorf("archil: copy from %s: the guest sent nothing", path)
 		}
-		return nil, fmt.Errorf("archil: copy from %s: the guest sent nothing", path)
+		return nil, unbind(err)
 	case ready != copyOutReady:
-		return nil, finish(fmt.Errorf("the guest answered %q before the tar", ready))
+		return nil, unbind(finish(fmt.Errorf("the guest answered %q before the tar", ready)))
 	}
 	reader, writer := io.Pipe()
-	go func() { writer.CloseWithError(finish(copyChunks(proc, out, writer))) }()
+	go func() { writer.CloseWithError(unbind(finish(copyChunks(proc, out, writer)))) }()
 	return &copyStream{PipeReader: reader, process: &execProcess{p: proc}}, nil
 }
 

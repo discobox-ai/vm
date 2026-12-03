@@ -509,8 +509,9 @@ func TestListingPages(t *testing.T) {
 // fakeCopy serves a process API that plays copyOutScript over blob: R, then
 // a chunk for each count asked on stdin, as the script answers. With drop,
 // the second chunk's bytes come after a gap in the offsets, as Archil sends
-// output it dropped part of.
-func fakeCopy(t *testing.T, blob []byte, drop bool, killed *atomic.Bool) *api {
+// output it dropped part of. With tarring, it never gets past the tar: it
+// sends nothing, not even R, until it is killed.
+func fakeCopy(t *testing.T, blob []byte, drop, tarring bool, killed *atomic.Bool) *api {
 	t.Helper()
 	var srv *httptest.Server
 	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -547,6 +548,11 @@ func fakeCopy(t *testing.T, blob []byte, drop bool, killed *atomic.Bool) *api {
 			}
 			// enterScript's marker, split across frames, then the script's.
 			send([]byte(enteredMarker[:3]))
+			if tarring {
+				send([]byte(enteredMarker[3:]))
+				_, _, _ = c.Read(ctx)
+				return
+			}
 			send([]byte(enteredMarker[3:] + "R"))
 			var stdin bytes.Buffer
 			pos, chunks := 0, 0
@@ -600,7 +606,7 @@ func TestCopyFrom(t *testing.T) {
 			blob[i] = byte(i * 7)
 		}
 		var killed atomic.Bool
-		m := newMachine(fakeCopy(t, blob, false, &killed), "sb1", "dev")
+		m := newMachine(fakeCopy(t, blob, false, false, &killed), "sb1", "dev")
 		rc, err := m.CopyFrom(context.Background(), "/x")
 		if err != nil {
 			t.Fatalf("%d bytes: %v", size, err)
@@ -616,7 +622,7 @@ func TestCopyFrom(t *testing.T) {
 	}
 
 	var killed atomic.Bool
-	m := newMachine(fakeCopy(t, make([]byte, 3*copyChunk), true, &killed), "sb1", "dev")
+	m := newMachine(fakeCopy(t, make([]byte, 3*copyChunk), true, false, &killed), "sb1", "dev")
 	rc, err := m.CopyFrom(context.Background(), "/x")
 	if err != nil {
 		t.Fatal(err)
@@ -634,6 +640,79 @@ func TestCopyFrom(t *testing.T) {
 	_ = rc.Close()
 	if !killed.Load() {
 		t.Error("a copy that ended at a gap, with no exit, was not killed in the guest")
+	}
+}
+
+// TestACanceledCopyFromEndsItsProcess: a copy out whose context is canceled
+// midway stops streaming and kills its process in the guest, as an
+// interrupted exec does, rather than running to the end of its tar.
+func TestACanceledCopyFromEndsItsProcess(t *testing.T) {
+	var killed atomic.Bool
+	m := newMachine(fakeCopy(t, make([]byte, 64*copyChunk), false, false, &killed), "sb1", "dev")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rc, err := m.CopyFrom(ctx, "/x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rc.Close()
+	if _, err := io.ReadFull(rc, make([]byte, copyChunk)); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	read := make(chan struct {
+		n   int64
+		err error
+	}, 1)
+	go func() {
+		n, err := io.Copy(io.Discard, rc)
+		read <- struct {
+			n   int64
+			err error
+		}{n, err}
+	}()
+	select {
+	case r := <-read:
+		if !errors.Is(r.err, context.Canceled) {
+			t.Errorf("a canceled copy read %d more bytes and ended with %v, not the context's error", r.n, r.err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("a canceled copy hung")
+	}
+	if !killed.Load() {
+		t.Error("a canceled copy did not kill its process in the guest")
+	}
+}
+
+// TestACopyFromCanceledWhileTarringEndsItsProcess: a copy out canceled
+// before the guest's tar is done, where an interrupt of a large copy
+// usually lands, returns the context's error at once and kills its process
+// in the guest, rather than waiting for the tar.
+func TestACopyFromCanceledWhileTarringEndsItsProcess(t *testing.T) {
+	var killed atomic.Bool
+	m := newMachine(fakeCopy(t, nil, false, true, &killed), "sb1", "dev")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	copied := make(chan error, 1)
+	go func() {
+		rc, err := m.CopyFrom(ctx, "/x")
+		if err == nil {
+			_ = rc.Close()
+		}
+		copied <- err
+	}()
+	time.Sleep(200 * time.Millisecond)
+	cancel()
+	select {
+	case err := <-copied:
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("a copy canceled while tarring ended with %v, not the context's error", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("a copy canceled while tarring hung")
+	}
+	if !killed.Load() {
+		t.Error("a copy canceled while tarring did not kill its process in the guest")
 	}
 }
 
