@@ -52,7 +52,7 @@ This supersedes 0001 §1 in part: its exec's "a TTY and its resizes".
 
 ## Consequences
 
-- The change removes about 780 lines, half of them Windows-only
+- The change removes about 850 lines, nearly half of them Windows-only
   (`pty_windows.go`, `consolehost_windows.go`), and `creack/pty` leaves
   `go.mod`.
 - Hosts and agents of either side still work together, so `guest.Protocol`
