@@ -123,6 +123,24 @@ Each is refused or left off in `Capabilities` rather than faked. ADR
   `networkAllowList`, one at a time; per-sandbox rules need Daytona's Tier 3
   or 4, and Daytona's "essential services" are always reachable.
 
+## Seen on Daytona
+
+From a first look with a key on Dec 4, 2026, by hand, not yet by the
+conformance suite:
+
+- `GET /api/sandbox` answers `{items, nextCursor}`.
+- A sandbox reports `sandboxClass`, and its `toolboxProxyUrl` in `us` is
+  `https://proxy.app.daytona.io/toolbox`.
+- A create with no snapshot makes a `container` sandbox, of
+  `daytonaio/sandbox:0.11.0`, which is why the driver refuses no base.
+- A delete was answered 200, and the sandbox read 404 at once after.
+- Daytona's shared Linux VM snapshots (`daytona-vm`, `daytona-vm-small`,
+  `-medium`, `-large`) were refused at create as "not available in region"
+  (400) in `us`, `eu` and `us-west-4`, and the driver passes that error on
+  and leaves nothing. A pool's base is a `linux-vm` snapshot of its own,
+  made available in its region (`POST /api/snapshots`, `regionId`); that
+  route is not yet tried.
+
 ## Not checked against Daytona
 
 Each is read from Daytona's OpenAPI documents or from its last public
