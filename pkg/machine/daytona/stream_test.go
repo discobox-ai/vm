@@ -1,0 +1,134 @@
+package daytona
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/discobox-ai/vm/pkg/machine"
+)
+
+// TestDemuxSplitsAtEveryByte feeds a marked log to demux in every split of
+// two messages, and in single bytes, and finds stdout and stderr apart each
+// time, a lone 1 in the output kept.
+func TestDemuxSplitsAtEveryByte(t *testing.T) {
+	log := []byte("\x01\x01\x01out\x01put\x02\x02\x02err\x01\x01\x01!")
+	wantOut, wantErr := "out\x01put!", "err"
+	check := func(t *testing.T, parts ...[]byte) {
+		t.Helper()
+		var out, errOut bytes.Buffer
+		d := demux{stdout: &out, stderr: &errOut}
+		for _, p := range parts {
+			if err := d.write(p); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := d.flush(); err != nil {
+			t.Fatal(err)
+		}
+		if out.String() != wantOut || errOut.String() != wantErr {
+			t.Fatalf("%q: stdout %q, stderr %q", parts, out.String(), errOut.String())
+		}
+	}
+	for i := 0; i <= len(log); i++ {
+		check(t, log[:i], log[i:])
+	}
+	var bytesOneByOne [][]byte
+	for i := range log {
+		bytesOneByOne = append(bytesOneByOne, log[i:i+1])
+	}
+	check(t, bytesOneByOne...)
+}
+
+// TestOutputStreamsBeforeTheCommandEnds runs a command against the fake
+// with real guests, whose toolbox streams the log: its first line reaches
+// stdout while it still runs, and its output ends whole, stdout and stderr
+// apart.
+func TestOutputStreamsBeforeTheCommandEnds(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the fake Daytona's guests run on the host, and Daytona's guests are linux")
+	}
+	f := newFake(t)
+	f.realGuests(t.TempDir())
+	d := f.driver(t)
+	ctx := context.Background()
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "a", Start: &machine.BootOptions{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.Destroy(context.Background(), inst) })
+	m, err := d.Attach(ctx, inst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pr, pw := io.Pipe()
+	var stderr bytes.Buffer
+	type result struct {
+		code int
+		err  error
+	}
+	done := make(chan result, 1)
+	go func() {
+		code, err := machine.Run(ctx, m, machine.ExecRequest{Argv: []string{"sh", "-c", "echo first; echo oops >&2; sleep 2; echo last; exit 4"}}, nil, pw, &stderr)
+		_ = pw.CloseWithError(err)
+		done <- result{code, err}
+	}()
+	first := make([]byte, len("first\n"))
+	read := make(chan error, 1)
+	go func() { _, err := io.ReadFull(pr, first); read <- err }()
+	select {
+	case err := <-read:
+		if err != nil || string(first) != "first\n" {
+			t.Fatalf("first output %q, %v", first, err)
+		}
+	case <-done:
+		t.Fatal("the command ended before any output arrived")
+	case <-time.After(10 * time.Second):
+		t.Fatal("no output while the command ran")
+	}
+	rest, err := io.ReadAll(pr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := <-done
+	if r.err != nil || r.code != 4 || string(rest) != "last\n" || strings.TrimSpace(stderr.String()) != "oops" {
+		t.Fatalf("exit %d %v, rest of stdout %q, stderr %q", r.code, r.err, rest, stderr.String())
+	}
+}
+
+// TestAStalledStreamLosesNothing: a stream that stops part way and is
+// never closed, as Daytona's toolbox may leave one, ends followGrace after
+// the command, and the output is whole from the command's logs.
+func TestAStalledStreamLosesNothing(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the fake Daytona's guests run on the host, and Daytona's guests are linux")
+	}
+	f := newFake(t)
+	f.realGuests(t.TempDir())
+	f.guests.stall = 7 // the first marker and "abcd"
+	d := f.driver(t)
+	d.followGrace = 200 * time.Millisecond
+	ctx := context.Background()
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "a", Start: &machine.BootOptions{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.Destroy(context.Background(), inst) })
+	m, err := d.Attach(ctx, inst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	started := time.Now()
+	code, err := machine.Run(ctx, m, machine.ExecRequest{Argv: []string{"sh", "-c", "printf abcdefgh; printf oops >&2"}}, nil, &stdout, &stderr)
+	if err != nil || code != 0 || stdout.String() != "abcdefgh" || stderr.String() != "oops" {
+		t.Fatalf("exit %d %v, stdout %q, stderr %q", code, err, stdout.String(), stderr.String())
+	}
+	if took := time.Since(started); took > 10*time.Second {
+		t.Fatalf("a stalled stream held the exec %s", took)
+	}
+}

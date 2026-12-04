@@ -7,11 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"mime/multipart"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/coder/websocket"
 
 	"github.com/discobox-ai/vm/pkg/machine"
 )
@@ -38,6 +41,13 @@ func newAPI(cfg Config, keys machine.KeySource, transport *http.Transport) *api 
 	// caller's context.
 	return &api{base: strings.TrimRight(base, "/"), keys: keys, http: &http.Client{Transport: transport}}
 }
+
+// toolboxVersion is the release of Daytona's toolbox this client is written
+// against (its last public source, v0.190.0), sent as X-Daytona-SDK-Version
+// on every toolbox call. The toolbox answers a command's logs as JSON with
+// stdout and stderr apart only to a client of 0.167.0 or later; to one that
+// names no version it answers plain text, the two merged.
+const toolboxVersion = "0.190.0"
 
 // callTimeout bounds each JSON call, answer included.
 const callTimeout = 2 * time.Minute
@@ -81,7 +91,7 @@ func (a *api) call(ctx context.Context, method, path string, query url.Values, i
 		}
 		body, contentType = bytes.NewReader(raw), "application/json"
 	}
-	resp, err := a.send(ctx, method, a.base+"/api"+path, query, body, contentType)
+	resp, err := a.send(ctx, method, a.base+"/api"+path, query, body, contentType, nil)
 	if err != nil {
 		return err
 	}
@@ -97,7 +107,7 @@ func (a *api) toolbox(ctx context.Context, sb sandbox, method, path string, quer
 	if err != nil {
 		return nil, err
 	}
-	return a.send(ctx, method, base+path, query, body, contentType)
+	return a.send(ctx, method, base+path, query, body, contentType, http.Header{"X-Daytona-Sdk-Version": {toolboxVersion}})
 }
 
 // toolboxJSON is toolbox with a JSON body and answer.
@@ -143,18 +153,12 @@ func (a *api) toolboxBase(sb sandbox) (string, error) {
 // send makes one request with the key as its bearer. An answer of 300 or
 // over is an error: a 401 or 403 is machine.ErrUnauthorized, and a 502, 503
 // or 504 machine.ErrUnavailable.
-func (a *api) send(ctx context.Context, method, u string, query url.Values, body io.Reader, contentType string) (resp *http.Response, err error) {
+func (a *api) send(ctx context.Context, method, u string, query url.Values, body io.Reader, contentType string, header http.Header) (resp *http.Response, err error) {
 	started := time.Now()
 	defer func() { machine.DebugCall(started, err, "daytona %s %s", method, u) }()
-	if a.keys == nil {
-		return nil, errNoKey
-	}
-	key, err := a.keys(ctx)
+	bearer, err := a.bearer(ctx)
 	if err != nil {
 		return nil, err
-	}
-	if key.Secret == "" {
-		return nil, errNoKey
 	}
 	if len(query) > 0 {
 		u += "?" + query.Encode()
@@ -163,7 +167,8 @@ func (a *api) send(ctx context.Context, method, u string, query url.Values, body
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+key.Secret)
+	maps.Copy(req.Header, header)
+	req.Header.Set("Authorization", bearer)
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
@@ -184,6 +189,21 @@ func (a *api) send(ctx context.Context, method, u string, query url.Values, body
 		return nil, fmt.Errorf("%w: %w", machine.ErrUnavailable, ae)
 	}
 	return nil, ae
+}
+
+// bearer is the Authorization header's value: the key keys answers now.
+func (a *api) bearer(ctx context.Context) (string, error) {
+	if a.keys == nil {
+		return "", errNoKey
+	}
+	key, err := a.keys(ctx)
+	if err != nil {
+		return "", err
+	}
+	if key.Secret == "" {
+		return "", errNoKey
+	}
+	return "Bearer " + key.Secret, nil
 }
 
 // errorMessage is the message of an error body, which Daytona's API gives as
@@ -376,9 +396,22 @@ func (a *api) command(ctx context.Context, sb sandbox, session, id string) (sess
 	return out, err
 }
 
+// logs is a command's output, stdout and stderr apart. An answer in plain
+// text, which the toolbox gives a client older than toolboxVersion says, is
+// an error, not output: stdout and stderr would be merged.
 func (a *api) logs(ctx context.Context, sb sandbox, session, id string) (commandLogs, error) {
+	ctx, cancel := context.WithTimeout(ctx, callTimeout)
+	defer cancel()
+	resp, err := a.toolbox(ctx, sb, http.MethodGet, "/process/session/"+url.PathEscape(session)+"/command/"+url.PathEscape(id)+"/logs", nil, nil, "")
+	if err != nil {
+		return commandLogs{}, err
+	}
+	defer resp.Body.Close()
+	if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+		return commandLogs{}, fmt.Errorf("daytona: sandbox %s: the toolbox answered a command's logs as %q, not JSON: stdout and stderr can't be told apart", sb.ID, ct)
+	}
 	var out commandLogs
-	err := a.toolboxJSON(ctx, sb, http.MethodGet, "/process/session/"+url.PathEscape(session)+"/command/"+url.PathEscape(id)+"/logs", nil, &out)
+	err = decodeBody(resp, &out)
 	return out, err
 }
 
@@ -413,4 +446,123 @@ func (a *api) download(ctx context.Context, sb sandbox, path string) (io.ReadClo
 		return nil, err
 	}
 	return resp.Body, nil
+}
+
+// follow streams a running command's output to stdout and stderr as the
+// toolbox writes it (GET .../logs?follow=true, a WebSocket), until the
+// stream ends or ctx does. Each binary message is the command's log as
+// written: stdout and stderr each start with a marker (stdoutMarker,
+// stderrMarker), and a marker may be split across messages. It returns
+// when the stream ends, nil on a normal close.
+func (a *api) follow(ctx context.Context, sb sandbox, session, id string, stdout, stderr io.Writer) error {
+	base, err := a.toolboxBase(sb)
+	if err != nil {
+		return err
+	}
+	bearer, err := a.bearer(ctx)
+	if err != nil {
+		return err
+	}
+	u := base + "/process/session/" + url.PathEscape(session) + "/command/" + url.PathEscape(id) + "/logs?follow=true"
+	conn, resp, err := websocket.Dial(ctx, u, &websocket.DialOptions{
+		HTTPClient: &http.Client{Transport: a.http.Transport},
+		HTTPHeader: http.Header{"Authorization": {bearer}, "X-Daytona-Sdk-Version": {toolboxVersion}},
+	})
+	if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
+	}
+	if err != nil {
+		return fmt.Errorf("daytona: sandbox %s: follow a command's output: %w", sb.ID, err)
+	}
+	defer conn.CloseNow() //nolint:errcheck // the stream is done with either way
+	conn.SetReadLimit(1 << 20)
+	d := demux{stdout: stdout, stderr: stderr}
+	for {
+		_, data, err := conn.Read(ctx)
+		if err != nil {
+			if websocket.CloseStatus(err) == websocket.StatusNormalClosure {
+				return d.flush()
+			}
+			return err
+		}
+		if err := d.write(data); err != nil {
+			return err
+		}
+	}
+}
+
+// The markers the toolbox writes before each run of a command's stdout and
+// stderr in its log (STDOUT_PREFIX and STDERR_PREFIX in Daytona's source).
+var (
+	stdoutMarker = []byte{1, 1, 1}
+	stderrMarker = []byte{2, 2, 2}
+)
+
+// demux splits a command's log into stdout and stderr by its markers, held
+// back where a message ends in what may be the start of one.
+type demux struct {
+	stdout, stderr io.Writer
+	cur            io.Writer
+	buf            []byte
+}
+
+func (d *demux) write(p []byte) error {
+	d.buf = append(d.buf, p...)
+	for {
+		i, w := d.next()
+		if i < 0 {
+			break
+		}
+		if err := d.emit(d.buf[:i]); err != nil {
+			return err
+		}
+		d.cur, d.buf = w, d.buf[i+len(stdoutMarker):]
+	}
+	// Hold back a tail that may be a marker's start: up to two bytes, all
+	// 1 or all 2.
+	keep := 0
+	for n := min(len(stdoutMarker)-1, len(d.buf)); n > 0; n-- {
+		tail := d.buf[len(d.buf)-n:]
+		if bytes.Equal(tail, stdoutMarker[:n]) || bytes.Equal(tail, stderrMarker[:n]) {
+			keep = n
+			break
+		}
+	}
+	if err := d.emit(d.buf[:len(d.buf)-keep]); err != nil {
+		return err
+	}
+	d.buf = append([]byte(nil), d.buf[len(d.buf)-keep:]...)
+	return nil
+}
+
+// next is the index of the first marker in buf and the stream it starts,
+// or -1.
+func (d *demux) next() (int, io.Writer) {
+	o, e := bytes.Index(d.buf, stdoutMarker), bytes.Index(d.buf, stderrMarker)
+	switch {
+	case o >= 0 && (e < 0 || o < e):
+		return o, d.stdout
+	case e >= 0:
+		return e, d.stderr
+	}
+	return -1, nil
+}
+
+func (d *demux) emit(p []byte) error {
+	if len(p) == 0 {
+		return nil
+	}
+	w := d.cur
+	if w == nil { // before any marker: the toolbox writes none
+		w = d.stdout
+	}
+	_, err := w.Write(p)
+	return err
+}
+
+// flush writes what was held back, once the stream has ended.
+func (d *demux) flush() error {
+	err := d.emit(d.buf)
+	d.buf = nil
+	return err
 }
