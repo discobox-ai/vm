@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -99,7 +100,7 @@ func (f *fakeAPI) driver(t *testing.T) *Driver {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d, err := New(machine.Config{Pool: "p", Base: "linux-vm-test", Keys: machine.StaticKey(machine.Key{Driver: "daytona", Secret: "dtn-test"}), DriverConfig: config})
+	d, err := New(machine.Config{Pool: "p", Keys: machine.StaticKey(machine.Key{Driver: "daytona", Secret: "dtn-test"}), DriverConfig: config})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,6 +156,11 @@ func (f *fakeAPI) serve(w http.ResponseWriter, r *http.Request) {
 		var sent map[string]any
 		_ = json.Unmarshal(raw, &sent)
 		f.creates = append(f.creates, sent)
+		if sent["cpu"] != nil || sent["memory"] != nil || sent["disk"] != nil {
+			// As Daytona answers: every create here is from a snapshot.
+			http.Error(w, `{"message":"Cannot specify Sandbox resources when using a snapshot"}`, http.StatusBadRequest)
+			return
+		}
 		for _, sb := range f.sandboxes {
 			if sb.Name == body.Name {
 				http.Error(w, `{"message":"name taken"}`, http.StatusConflict)
@@ -167,10 +173,13 @@ func (f *fakeAPI) serve(w http.ResponseWriter, r *http.Request) {
 			toolbox = f.srv.URL + "/toolbox"
 		}
 		sb := &sandbox{ID: "sb" + strconv.Itoa(f.next), Name: body.Name, State: stateStarted, Labels: body.Labels,
-			CPU: body.CPU, MemoryGiB: body.MemoryGiB, Target: body.Target, ToolboxProxyURL: toolbox,
-			Snapshot: body.Snapshot, Class: classLinuxVM}
-		if strings.HasPrefix(body.Snapshot, "container") {
-			sb.Class = "container" // as Daytona's default snapshot is
+			CPU: 1, MemoryGiB: 1, Target: body.Target, ToolboxProxyURL: toolbox,
+			Snapshot: body.Snapshot, Class: classContainer}
+		if body.Snapshot == "" {
+			sb.Snapshot = "daytonaio/sandbox:0.11.0" // Daytona's default, a container
+		}
+		if strings.HasPrefix(body.Snapshot, "linux-vm") {
+			sb.Class = "linux-vm"
 		}
 		if f.guests != nil {
 			if err := f.guests.made(sb.ID); err != nil {
@@ -334,8 +343,13 @@ func TestLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if inst.Name != "a" || inst.Pool != "p" || inst.CPUs != 2 || inst.Memory != 4<<30 {
+	// A size is ignored (no Definition.Sizes): the sandbox is its
+	// snapshot's size, and the create sends none, which Daytona refuses.
+	if inst.Name != "a" || inst.Pool != "p" || inst.CPUs != 1 || inst.Memory != 1<<30 {
 		t.Fatalf("created %+v", inst)
+	}
+	if sent := f.creates[0]; sent["cpu"] != nil || sent["memory"] != nil || sent["disk"] != nil {
+		t.Fatalf("the create sent a size: %v", sent)
 	}
 	if sb := f.sandboxes[inst.ID]; sb.Name != "dvm-p--a" || sb.Target != "us" {
 		t.Fatalf("sandbox %+v", sb)
@@ -410,18 +424,13 @@ func TestCreateRefusesWhatItDoesNotDo(t *testing.T) {
 			t.Errorf("%+v: %v", spec, err)
 		}
 	}
-	// No base: Daytona's default snapshot is a container, and nothing is
-	// made from it.
+	// A base of another class (a Linux VM): the sandbox Daytona made is
+	// deleted.
 	f := newFake(t)
 	d = f.driver(t)
-	d.base = ""
-	if _, err := d.Create(context.Background(), machine.InstanceSpec{Name: "a"}); !errors.Is(err, machine.ErrUnsupported) || !strings.Contains(err.Error(), machine.BaseEnv) {
-		t.Errorf("a fresh VM with no base: %v, want ErrUnsupported naming %s", err, machine.BaseEnv)
-	}
-	// A base of another class: the sandbox Daytona made is deleted.
-	d.base = "container-snapshot"
-	if _, err := d.Create(context.Background(), machine.InstanceSpec{Name: "a"}); !errors.Is(err, machine.ErrUnsupported) || !strings.Contains(err.Error(), `"container"`) {
-		t.Errorf("a fresh VM of a container snapshot: %v, want ErrUnsupported naming the class", err)
+	d.base = "linux-vm-snapshot"
+	if _, err := d.Create(context.Background(), machine.InstanceSpec{Name: "a"}); !errors.Is(err, machine.ErrUnsupported) || !strings.Contains(err.Error(), `"linux-vm"`) {
+		t.Errorf("a fresh VM of a Linux VM snapshot: %v, want ErrUnsupported naming the class", err)
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -669,14 +678,14 @@ func TestAFailedCreateLeavesNothing(t *testing.T) {
 	f.asyncDelete = true
 	d := f.driver(t)
 	ctx := context.Background()
-	d.base = "container-snapshot"
+	d.base = "linux-vm-snapshot"
 	if _, err := d.Create(ctx, machine.InstanceSpec{Name: "a"}); !errors.Is(err, machine.ErrUnsupported) {
-		t.Fatalf("a create of a container: %v, want ErrUnsupported", err)
+		t.Fatalf("a create of a Linux VM: %v, want ErrUnsupported", err)
 	}
 	if listed, err := d.Instances(ctx); err != nil || len(listed) != 0 {
 		t.Fatalf("a failed create left %+v listed: %v", listed, err)
 	}
-	d.base = "linux-vm-test"
+	d.base = ""
 	if _, err := d.Create(ctx, machine.InstanceSpec{Name: "a"}); err != nil {
 		t.Fatalf("the name of a failed create, made again: %v", err)
 	}
@@ -717,6 +726,30 @@ func TestASandboxIsMadeToKeepItsPower(t *testing.T) {
 	for k, v := range want {
 		if got, ok := f.creates[0][k]; !ok || got != v {
 			t.Errorf("create sent %s = %v (sent: %v), want %v", k, got, ok, v)
+		}
+	}
+}
+
+// TestStatusErrors: a refused key is ErrUnauthorized, but a guest file the
+// toolbox can't open (its 403, as Daytona answered a copy out) is a
+// permission error, not a refused key.
+func TestStatusErrors(t *testing.T) {
+	for _, c := range []struct {
+		status int
+		msg    string
+		want   error
+	}{
+		{http.StatusUnauthorized, "Unauthorized", machine.ErrUnauthorized},
+		{http.StatusForbidden, "Forbidden", machine.ErrUnauthorized},
+		{http.StatusForbidden, "open /var/tmp/dvm-copy-ab.tar: permission denied", fs.ErrPermission},
+		{http.StatusServiceUnavailable, "down", machine.ErrUnavailable},
+	} {
+		err := statusError(&apiError{Status: c.status, Message: c.msg})
+		if !errors.Is(err, c.want) {
+			t.Errorf("%d %q: %v, want %v", c.status, c.msg, err, c.want)
+		}
+		if errors.Is(c.want, fs.ErrPermission) && errors.Is(err, machine.ErrUnauthorized) {
+			t.Errorf("%d %q reads as a refused key: %v", c.status, c.msg, err)
 		}
 	}
 }

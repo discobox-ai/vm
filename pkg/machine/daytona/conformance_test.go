@@ -1,7 +1,6 @@
 package daytona
 
 import (
-	"context"
 	"os"
 	"runtime"
 	"testing"
@@ -12,13 +11,13 @@ import (
 )
 
 // TestConformance runs the conformance suite against Daytona itself. It
-// needs DAYTONA_API_KEY, DAYTONA_REGION, and DISCO_VM_BASE (a snapshot of a
-// Linux VM, since the driver refuses a fresh VM with no base), so it runs
-// only where all three are set; it makes sandboxes in a pool of its own and removes them. Not yet
+// needs DAYTONA_API_KEY and DAYTONA_REGION, so it runs only where both are
+// set, and makes fresh VMs of DISCO_VM_BASE, or of Daytona's default
+// snapshot where it is empty; it makes sandboxes in a pool of its own and removes them. Not yet
 // run against Daytona (DESIGN.md).
 func TestConformance(t *testing.T) {
-	if os.Getenv(APIKeyEnv) == "" || os.Getenv(RegionEnv) == "" || os.Getenv(machine.BaseEnv) == "" {
-		t.Skipf("set %s, %s (such as us), and %s (a Daytona snapshot of a Linux VM) to run the conformance suite against Daytona", APIKeyEnv, RegionEnv, machine.BaseEnv)
+	if os.Getenv(APIKeyEnv) == "" || os.Getenv(RegionEnv) == "" {
+		t.Skipf("set %s and %s (such as us) to run the conformance suite against Daytona", APIKeyEnv, RegionEnv)
 	}
 	config, err := machine.ConfigFromValues("daytona", machine.ConfigFromEnv("daytona"))
 	if err != nil {
@@ -31,20 +30,9 @@ func TestConformance(t *testing.T) {
 	machinetest.Run(t, d, machinetest.Config{
 		CPUs:       1,
 		Memory:     1 << 30,
-		Size:       d.(*Driver).size,
 		Timeout:    5 * time.Minute,
 		ScratchDir: "/var/tmp",
 	})
-}
-
-// size reads the size Daytona holds a VM's sandbox to, as someone with
-// Daytona's API would (GET /api/sandbox/{id}).
-func (d *Driver) size(ctx context.Context, inst machine.Instance) (int, uint64, error) {
-	sb, err := d.api.sandbox(ctx, inst.ID)
-	if err != nil {
-		return 0, 0, err
-	}
-	return sb.CPU, sb.MemoryGiB << 30, nil
 }
 
 // TestConformanceFakeAPI runs the conformance suite against the fake
@@ -71,7 +59,6 @@ func TestConformanceFakeAPI(t *testing.T) {
 		// Not Daytona's default size, so a size not kept shows.
 		CPUs:       3,
 		Memory:     3 << 30,
-		Size:       d.size,
 		Timeout:    30 * time.Second,
 		ScratchDir: "/var/lib",
 		HostGuest:  "the fake Daytona's guest is a process on this host, on its network and its mounts",

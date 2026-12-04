@@ -38,11 +38,12 @@ type Config struct {
 // Definition describes the daytona driver and its configuration.
 func Definition() machine.Definition {
 	return machine.Definition{
-		Description: "Linux VMs as Daytona sandboxes, in the cloud, from any host.",
-		// Create sizes the sandbox (cpu, memory in whole GiB).
-		Sizes: true,
+		Description: "Linux VMs as Daytona container sandboxes, in the cloud, from any host.",
+		// No Sizes: a sandbox's size is its snapshot's, and Daytona refuses
+		// cpu and memory on a create from a snapshot, so a size is ignored
+		// and an embedder refuses one.
 		Base: &machine.ConfigField{Label: "Base", Type: machine.ConfigString, Env: machine.BaseEnv,
-			Description: "The Daytona snapshot a fresh VM is made from, by name: one of a Linux VM with systemd. Required to make a fresh VM: Daytona's default snapshot is a container."},
+			Description: "The Daytona snapshot a fresh VM is made from, by name: one of a container. Empty is Daytona's default snapshot."},
 		ConfigFields: []machine.ConfigField{
 			{Key: "region", Label: "Region", Type: machine.ConfigString, Env: RegionEnv, Required: true, Placeholder: "us",
 				Description: "The Daytona region (target) the driver's sandboxes are made in, such as us or eu."},
