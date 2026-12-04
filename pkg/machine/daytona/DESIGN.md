@@ -9,11 +9,12 @@ proxy URL Daytona reports for it (`toolboxProxyUrl`). The driver calls both
 with a client written from the OpenAPI documents, not Daytona's SDK. It has
 no agent in the guest and nothing on the host.
 
-This is a first version. It has not run against Daytona: only against the
-fake in `daytona_test.go` and `fakeguest_test.go`, whose sandboxes run
-their commands on the host, which the conformance suite passes
-(`TestConformanceFakeAPI`, every subtest this version's capabilities
-reach).
+This is a first version. The conformance suite passes against Daytona
+itself (`TestConformance`, Dec 4, 2026: container sandboxes of Daytona's
+default snapshot in `us`, 14 subtests passed and 18 skipped for
+capabilities not reported), and against the fake in `daytona_test.go` and
+`fakeguest_test.go`, whose sandboxes run their commands on the host
+(`TestConformanceFakeAPI`).
 
 - **A driver makes its sandboxes in one region**, its configuration's
   `region`, Daytona's `target` (`us`, `eu`), which is required, as archil's
@@ -24,20 +25,22 @@ reach).
   (`ai.discobox.vm.pool`, `ai.discobox.vm.instance`; `names.go`), named
   `dvm-<pool>--<name>` when it is made, so a second create of the name is
   refused (409, `machine.ErrExists`). Listing filters by the pool's label.
-- **A fresh VM** is a sandbox of `Config.Base`, a Daytona snapshot of a
-  Linux VM with systemd, named in Daytona, at the spec's CPUs and memory
-  (whole GiB, rounded up). Daytona starts what it makes, so a create not
+- **A fresh VM** is a container sandbox of `Config.Base`, a Daytona
+  snapshot named in Daytona, or of Daytona's default snapshot
+  (`daytonaio/sandbox`) where it is empty (ADR 26-12-03-271 §1). Its size
+  is its snapshot's: Daytona refuses `cpu` and `memory` on a create from a
+  snapshot, so the driver reports no `Sizes` and sends none. Daytona
+  starts what it makes, so a create not
   asked to start stops the sandbox again; one that fails after the sandbox
   is made deletes it. Every sandbox is made with auto-stop off
   (`autoStopInterval: 0`, against Daytona's default of 15 minutes),
   auto-pause off (`autoPauseInterval: 0`, against the 60 minutes a Linux VM
   gets when neither is given), auto-delete off (`-1`), and `public: false`.
-- **No base, no fresh VM, and only a Linux VM.** Daytona's default
-  snapshot is a container, with no systemd, so a create with no base is
-  refused (`machine.ErrUnsupported`, naming the fix) rather than made from
-  it. A sandbox whose class (`sandboxClass`) isn't `linux-vm`, or that
-  reports none, is deleted and refused, naming its class (ADR 26-12-03-271
-  §1).
+- **Only a container.** A sandbox whose class (`sandboxClass`) isn't
+  `container` (a Linux VM, Windows), or that reports none, is deleted and
+  refused, naming its class, since the driver's capabilities are a
+  container's (ADR 26-12-03-271 §1). A container runs no systemd, and the
+  driver starts nothing in it.
 - **Power is Daytona's.** `started` reads running, `paused` and `pausing`
   read paused, which Start resumes; anything else reads stopped. A start or
   resume already under way is waited for, not asked again. Kill is a
@@ -107,13 +110,15 @@ reach).
 ## Not done yet
 
 Each is refused or left off in `Capabilities` rather than faked. ADR
-[26-12-03-271](../../../docs/adr/26-12-03-271-a-daytona-vm-is-a-sandbox-of-a-linux-vm-snapshot-and-a-commit-is-a-snapshot-of-it.md)
+[26-12-03-271](../../../docs/adr/26-12-03-271-a-daytona-vm-is-a-container-sandbox-and-a-commit-is-a-snapshot-of-it.md)
 (Proposed) decides which come next and how:
 
 - **Commit and copies.** Planned as boxd's model: a snapshot of the stopped
   sandbox named for the VM (`POST /api/sandbox/{id}/snapshot`), and VMs
   created from it. On Linux VM sandboxes, `fork` is the alternative.
-- **Pause.** Daytona pauses only Linux VM sandboxes (`POST .../pause`).
+- **Pause.** Daytona pauses only Linux VM sandboxes (`POST .../pause`), so
+  a container VM never pauses: it comes with Linux VM sandboxes, once the
+  organization has runners for them (ADR 26-12-03-271, Deferred).
 - **The service's URLs.** A preview URL (`https://{port}-{id}.{domain}`)
   answers a token in `x-daytona-preview-token` that is one per sandbox and
   never expires, which 26-11-17-311 §4 refuses. A signed preview URL
@@ -125,14 +130,30 @@ Each is refused or left off in `Capabilities` rather than faked. ADR
 
 ## Seen on Daytona
 
-From a first look with a key on Dec 4, 2026, by hand, not yet by the
-conformance suite:
+On Dec 4, 2026, by hand and then by the conformance suite
+(`go tool task test:daytona`, which passed):
 
+- The suite's runs: create, find by name (and a missing name not found),
+  list, start, stop, kill, destroy, exec as root and as another user, in a
+  directory, with variables, stdin, stdout and stderr apart, and exit
+  codes, and copies in and out, isolated and concurrent.
+- `sudo -n` and `env -C` work in Daytona's default snapshot, and the
+  toolbox proxy passes the driver's requests through.
+- A deleted sandbox read 404 by its ID while the listing still showed it
+  half a second later, so `Destroy` waits for the listing too
+  (`api.listed`, `TestDestroyWaitsForTheListing`).
 - `GET /api/sandbox` answers `{items, nextCursor}`.
 - A sandbox reports `sandboxClass`, and its `toolboxProxyUrl` in `us` is
   `https://proxy.app.daytona.io/toolbox`.
 - A create with no snapshot makes a `container` sandbox, of
-  `daytonaio/sandbox:0.11.0`, which is why the driver refuses no base.
+  `daytonaio/sandbox:0.11.0`: the driver's default.
+- A create from a snapshot with `cpu` or `memory` is refused: "Cannot
+  specify Sandbox resources when using a snapshot" (400). A container
+  takes `autoStopInterval: 0`, `autoPauseInterval: 0` and
+  `autoDeleteInterval: -1`, and reads them back.
+- The toolbox downloads a guest file as the sandbox's own user, and
+  answers 403 "permission denied" for one that user can't open, so a copy
+  out's tar is given to it (`SUDO_USER`).
 - A delete was answered 200, and the sandbox read 404 at once after.
 - Daytona's shared Linux VM snapshots (`daytona-vm`, `daytona-vm-small`,
   `-medium`, `-large`) were refused at create as "not available in region"
@@ -150,14 +171,13 @@ source (v0.190.0, June 2026, after which its development went private), or
 assumed. Only the conformance suite against Daytona itself (`go tool task
 test:daytona`) will settle it:
 
-- `GET /api/sandbox/{idOrName}` finds a sandbox by its name, and a 404 is
-  a name with none; `POST /api/sandbox` answers 409 to a name taken.
+- `POST /api/sandbox` answers 409 to a name taken (the driver finds the
+  name first, so the suite didn't reach it).
 - A sandbox's name is at most 63 characters (`maxSandboxName`).
-- A sandbox reports its `sandboxClass` (optional in the OpenAPI
-  document), and a snapshot of a Linux VM makes a `linux-vm` one.
+- A snapshot of a Linux VM makes a `linux-vm` sandbox (no organization
+  could make one to see).
 - The mode the toolbox's upload gives a file (`POST /files/upload-v2`).
-- `autoPauseInterval: 0` is accepted for every class of sandbox, so a base
-  of a container is still refused by its class, not by a 400 at create.
+- `autoPauseInterval: 0` is accepted on a `linux-vm` snapshot's create.
 - `GET /api/sandbox` answers `{items, nextCursor}`, pages by `cursor` and
   `limit` (at most 200), and leaves out a sandbox in `error` unless asked
   with `includeErroredDeleted` (OpenAPI `listSandboxes`, read Dec 4, 2026).
@@ -168,9 +188,10 @@ test:daytona`) will settle it:
   `X-Daytona-SDK-Version` 0.167.0, the stream's markers, and its close.
 - Daytona's toolbox proxy passes `X-Daytona-SDK-Version` and the WebSocket
   upgrade through to the toolbox.
-- The snapshot's user has `sudo` without a password, and its coreutils
-  `env -C`: every command runs through them.
+- A base of the pool's own has `sudo` without a password and coreutils'
+  `env -C`, as Daytona's default snapshot does: every command runs
+  through them.
 - `POST .../start` resumes a paused sandbox.
 - A stop of a stopped sandbox is refused with an error, not accepted.
 - A toolbox's `toolboxProxyUrl` is `https://proxy.app.daytona.io/toolbox`
-  in every region.
+  in every region (seen in `us`).
