@@ -131,8 +131,8 @@ func TestFrameErrorCompatibility(t *testing.T) {
 	if got := string(errorPayload(errors.New("plain"))); got != "plain" {
 		t.Errorf("an error with no sentinel's payload is %q, want its message alone", got)
 	}
-	// A message with NULs of its own (a terminal's echo an archil process
-	// held) keeps its code.
+	// A message with NULs of its own (output an archil process held before
+	// its marker) keeps its code.
 	err := frameError(errorPayload(fmt.Errorf("echo\x00disco: %w", machine.ErrGuestNotRunning)))
 	if !errors.Is(err, machine.ErrGuestNotRunning) || err.Error() != "guest: exec: echodisco: "+machine.ErrGuestNotRunning.Error() {
 		t.Errorf("a message with a NUL crossed as %q, %v", err, errors.Unwrap(err))

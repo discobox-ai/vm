@@ -87,9 +87,9 @@ type process struct {
 	killed atomic.Bool
 	// enters is a process whose command enters systemd's namespaces
 	// (enterScript); entered is set once its enteredMarker is read. Until
-	// then its output is held: it is enterScript's own, or a terminal's
-	// echo of stdin, and is either passed on, the marker cut out, or the
-	// error of a process that never entered.
+	// then its output is held: it is enterScript's own, and is either
+	// passed on, the marker cut out, or the error of a process that never
+	// entered.
 	enters, entered bool
 	held            []heldOutput
 	heldOut         []byte
@@ -104,7 +104,7 @@ type heldOutput struct {
 
 // enterHoldLimit is the most output held before a process enters. Past it,
 // what is held is passed on as it is and no marker is looked for: nothing
-// but a terminal's echo comes before the marker, and that is short.
+// but enterScript's own output comes before the marker, and that is short.
 const enterHoldLimit = 64 << 10
 
 // dialProcess opens the sandbox's process API.
@@ -299,8 +299,8 @@ func (p *process) pass(stream byte, b []byte) {
 }
 
 // notEntered is the error of a process that exited before it entered
-// systemd's namespaces, with what it said, its NULs (a part of the marker a
-// terminal echoed, say) dropped.
+// systemd's namespaces, with what it said, its NULs (a part of the marker,
+// say) dropped.
 func (p *process) notEntered() error {
 	var said []byte
 	for _, h := range p.held {
