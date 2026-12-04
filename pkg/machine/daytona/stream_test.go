@@ -132,3 +132,55 @@ func TestAStalledStreamLosesNothing(t *testing.T) {
 		t.Fatalf("a stalled stream held the exec %s", took)
 	}
 }
+
+// Output that isn't UTF-8 comes through the stream byte for byte. The
+// toolbox's logs are JSON strings, which carry each invalid byte as U+FFFD,
+// so they can only make text whole: a stream that stops early in output
+// that isn't text fails the exec rather than ending it with what the logs
+// say.
+func TestBinaryOutputIsWholeOrAnError(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the fake Daytona's guests run on the host, and Daytona's guests are linux")
+	}
+	const binary = `printf '\377\376ab\200cd\303'`
+	for name, tc := range map[string]struct {
+		stall   int
+		command string
+		want    string
+		fails   bool
+	}{
+		"whole":                  {command: binary, want: "\xff\xfeab\x80cd\xc3"},
+		"stopped early":          {stall: 6, command: binary, fails: true},
+		"text, stopped mid-rune": {stall: 5, command: "printf 'h\\303\\251llo'", want: "héllo"},
+		"text, stopped early":    {stall: 4, command: "printf 'abcdefgh'", want: "abcdefgh"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFake(t)
+			f.realGuests(t.TempDir())
+			f.guests.stall = tc.stall
+			d := f.driver(t)
+			d.followGrace = 200 * time.Millisecond
+			ctx := context.Background()
+			inst, err := d.Create(ctx, machine.InstanceSpec{Name: "a", Start: &machine.BootOptions{}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = d.Destroy(context.Background(), inst) })
+			m, err := d.Attach(ctx, inst)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var stdout bytes.Buffer
+			code, err := machine.Run(ctx, m, machine.ExecRequest{Argv: []string{"sh", "-c", tc.command}}, nil, &stdout, io.Discard)
+			if tc.fails {
+				if err == nil {
+					t.Fatalf("exit %d with stdout %q, want an error", code, stdout.String())
+				}
+				return
+			}
+			if err != nil || code != 0 || stdout.String() != tc.want {
+				t.Fatalf("exit %d %v, stdout %q, want %q", code, err, stdout.String(), tc.want)
+			}
+		})
+	}
+}
