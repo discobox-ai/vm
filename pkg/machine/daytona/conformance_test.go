@@ -12,12 +12,13 @@ import (
 )
 
 // TestConformance runs the conformance suite against Daytona itself. It
-// needs DAYTONA_API_KEY and DAYTONA_REGION, so it runs only where both are
-// set; it makes sandboxes in a pool of its own and removes them. Not yet
+// needs DAYTONA_API_KEY, DAYTONA_REGION, and DISCO_VM_BASE (a snapshot of a
+// Linux VM, since the driver refuses a fresh VM with no base), so it runs
+// only where all three are set; it makes sandboxes in a pool of its own and removes them. Not yet
 // run against Daytona (DESIGN.md).
 func TestConformance(t *testing.T) {
-	if os.Getenv(APIKeyEnv) == "" || os.Getenv(RegionEnv) == "" {
-		t.Skipf("set %s and %s (such as us) to run the conformance suite against Daytona", APIKeyEnv, RegionEnv)
+	if os.Getenv(APIKeyEnv) == "" || os.Getenv(RegionEnv) == "" || os.Getenv(machine.BaseEnv) == "" {
+		t.Skipf("set %s, %s (such as us), and %s (a Daytona snapshot of a Linux VM) to run the conformance suite against Daytona", APIKeyEnv, RegionEnv, machine.BaseEnv)
 	}
 	config, err := machine.ConfigFromValues("daytona", machine.ConfigFromEnv("daytona"))
 	if err != nil {
