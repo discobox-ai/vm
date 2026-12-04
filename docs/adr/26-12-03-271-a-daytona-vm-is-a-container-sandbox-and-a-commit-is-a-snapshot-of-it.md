@@ -73,7 +73,7 @@ settled it for archil, whose guests did not, with a supervisor).
    `dvm-<pool>--<name>`, which is the committed VM: listed, found by its
    name, and the base a VM created from it (`InstanceSpec.From`) is made
    from. `Capabilities.Commit` is reported once the conformance suite
-   passes it against Daytona. A snapshot is removed while VMs made from it
+   passes it against Daytona, which it did on Dec 4, 2026. A snapshot is removed while VMs made from it
    run, or refused with `ErrInUse`, whichever Daytona does.
 4. **Pause is not reported**: Daytona pauses only linux-vm sandboxes. Every
    sandbox is made with `autoStopInterval: 0`, `autoPauseInterval: 0` and

@@ -14,8 +14,8 @@ toolbox sessions.
    created from it runs.
 
 Status: a first version. The conformance suite passes against Daytona
-itself on container sandboxes (Dec 4, 2026); commit, pause and the rest are
-not done yet. See
+itself on container sandboxes, commit included (Dec 4, 2026); pause, URLs,
+the egress fence and issued keys are not done yet. See
 [pkg/machine/daytona/DESIGN.md](../../pkg/machine/daytona/DESIGN.md) for what
 it does and what is not done yet, and the root
 [DESIGN.md](../../DESIGN.md#what-is-proven-and-where)'s proof table.
