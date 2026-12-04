@@ -137,9 +137,11 @@ conformance suite:
 - Daytona's shared Linux VM snapshots (`daytona-vm`, `daytona-vm-small`,
   `-medium`, `-large`) were refused at create as "not available in region"
   (400) in `us`, `eu` and `us-west-4`, and the driver passes that error on
-  and leaves nothing. A pool's base is a `linux-vm` snapshot of its own,
-  made available in its region (`POST /api/snapshots`, `regionId`); that
-  route is not yet tried.
+  and leaves nothing. A `linux-vm` snapshot of the organization's own was
+  refused too: "No runners are configured in region 'us' for sandbox
+  class 'linux-vm'" (400), the same in `us-west-4`, and `eu` "is not
+  available to the organization" (403). An organization runs Linux VMs
+  only where Daytona has given it VM runners, which a key can't change.
 
 ## Not checked against Daytona
 

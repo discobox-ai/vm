@@ -38,7 +38,9 @@ Make the base yourself: a snapshot of class `linux-vm`, available in the
 driver's region (`POST /api/snapshots` with `sandboxClass: linux-vm` and
 `regionId`, which needs a key that may write snapshots). Daytona's shared VM
 snapshots (`daytona-vm` and its sizes) were refused as "not available in
-region" in every region tried on Dec 4, 2026.
+region" in every region tried on Dec 4, 2026, and a VM snapshot of the
+organization's own was refused for want of VM runners in its regions: the
+organization needs Daytona to give it Linux VM runners first.
 
 ## What Daytona is
 
