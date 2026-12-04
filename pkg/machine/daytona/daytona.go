@@ -346,8 +346,10 @@ func (*Driver) DeleteCache(context.Context, string) error {
 	return fmt.Errorf("daytona: a cache volume: %w", machine.ErrUnsupported)
 }
 
-// IssueKey can't: the driver has found no way to make a Daytona key that
-// expires and cannot make another.
+// IssueKey is not done yet. Daytona can make a key that expires and can't
+// make keys (POST /api/api-keys, expiresAt and permissions without
+// manage:api_keys), reaching the whole organization: ADR 26-12-03-271 §5
+// proposes issuing one.
 func (*Driver) IssueKey(context.Context, machine.IssueRequest) (machine.Key, error) {
 	return machine.Key{}, fmt.Errorf("daytona: issuing keys: %w", machine.ErrCannotIssue)
 }
