@@ -49,3 +49,18 @@
   `autoStopInterval: 0`, `autoPauseInterval: 0` and `autoDeleteInterval: -1`,
   without `omitempty` (`TestASandboxIsMadeToKeepItsPower`). A field added
   with `omitempty`, or dropped, brings Daytona's default back.
+- **A copy out's tar is private, and the toolbox's.** It is made as root
+  under `umask 077` (a copy of a root-only path stays so), then given to
+  the user sudo was run by (`SUDO_USER`), since the toolbox downloads as
+  that user: root's alone, Daytona answered 403 "permission denied" and the
+  copy failed, on the first real run. A tar that can't be given is removed
+  (`TestCopyOutGivesTheTarToTheToolbox`). That 403 is `fs.ErrPermission`,
+  not a refused key (`TestStatusErrors`).
+- **Destroy waits for the listing, not only the read.** Daytona's listing
+  lags its reads: on a run against Daytona (Dec 4, 2026), a deleted
+  sandbox read 404 by its ID and was still listed half a second later, and
+  the suite's sweep failed the run for a VM left behind. `waitGone` now
+  waits until `api.listed` no longer shows the sandbox
+  (`TestDestroyWaitsForTheListing`, whose fake keeps a deleted sandbox in
+  its listings). A path that deletes a sandbox and returns at the 404
+  brings the leftover back.
