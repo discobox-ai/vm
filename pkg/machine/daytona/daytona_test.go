@@ -1,0 +1,358 @@
+package daytona
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/discobox-ai/vm/pkg/machine"
+)
+
+// fakeAPI is Daytona's control plane and toolbox with no cloud behind them,
+// as the driver calls them: a sandbox changes state at once, and a command
+// in a session answers what the test's exec says.
+type fakeAPI struct {
+	t   *testing.T
+	srv *httptest.Server
+
+	mu        sync.Mutex
+	sandboxes map[string]*sandbox // by ID
+	next      int
+	// status, when set, is every answer's status.
+	status int
+	// exec answers a command line with its stdout, stderr and exit code.
+	exec     func(line string) (string, string, int)
+	commands []string
+	// toolboxURL, when set, is the toolbox URL every sandbox reports.
+	toolboxURL string
+}
+
+func newFake(t *testing.T) *fakeAPI {
+	t.Helper()
+	f := &fakeAPI{t: t, sandboxes: map[string]*sandbox{}}
+	f.srv = httptest.NewServer(http.HandlerFunc(f.serve))
+	t.Cleanup(f.srv.Close)
+	return f
+}
+
+// driver is a driver of pool "p" calling the fake with a key.
+func (f *fakeAPI) driver(t *testing.T) *Driver {
+	t.Helper()
+	config, err := json.Marshal(Config{Region: "us", BaseURL: f.srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := New(machine.Config{Pool: "p", Keys: machine.StaticKey(machine.Key{Driver: "daytona", Secret: "dtn-test"}), DriverConfig: config})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.poll = time.Millisecond
+	return d
+}
+
+func (f *fakeAPI) serve(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if r.Header.Get("Authorization") != "Bearer dtn-test" {
+		http.Error(w, `{"message":"no key"}`, http.StatusUnauthorized)
+		return
+	}
+	if f.status != 0 {
+		http.Error(w, `{"message":"for now"}`, f.status)
+		return
+	}
+	path := r.URL.Path
+	if rest, ok := strings.CutPrefix(path, "/toolbox/"); ok {
+		id, op, _ := strings.Cut(rest, "/")
+		f.toolbox(w, r, id, "/"+op)
+		return
+	}
+	rest, ok := strings.CutPrefix(path, "/api/sandbox")
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	switch {
+	case rest == "" && r.Method == http.MethodPost:
+		var body createSandbox
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		for _, sb := range f.sandboxes {
+			if sb.Name == body.Name {
+				http.Error(w, `{"message":"name taken"}`, http.StatusConflict)
+				return
+			}
+		}
+		f.next++
+		toolbox := f.toolboxURL
+		if toolbox == "" {
+			toolbox = f.srv.URL + "/toolbox"
+		}
+		sb := &sandbox{ID: "sb" + strconv.Itoa(f.next), Name: body.Name, State: stateStarted, Labels: body.Labels,
+			CPU: body.CPU, MemoryGiB: body.MemoryGiB, Target: body.Target, ToolboxProxyURL: toolbox}
+		f.sandboxes[sb.ID] = sb
+		f.json(w, sb)
+	case rest == "" && r.Method == http.MethodGet:
+		var want map[string]string
+		_ = json.Unmarshal([]byte(r.URL.Query().Get("labels")), &want)
+		items := []sandbox{}
+		for _, sb := range f.sandboxes {
+			match := true
+			for k, v := range want {
+				match = match && sb.Labels[k] == v
+			}
+			if match {
+				items = append(items, *sb)
+			}
+		}
+		f.json(w, map[string]any{"items": items})
+	default:
+		ref, op, _ := strings.Cut(strings.TrimPrefix(rest, "/"), "/")
+		sb := f.find(ref)
+		if sb == nil {
+			http.Error(w, `{"message":"no sandbox"}`, http.StatusNotFound)
+			return
+		}
+		switch {
+		case op == "" && r.Method == http.MethodGet:
+		case op == "" && r.Method == http.MethodDelete:
+			delete(f.sandboxes, sb.ID)
+		case op == "start":
+			sb.State = stateStarted
+		case op == "stop":
+			sb.State = stateStopped
+		default:
+			http.NotFound(w, r)
+			return
+		}
+		f.json(w, sb)
+	}
+}
+
+func (f *fakeAPI) find(ref string) *sandbox {
+	for _, sb := range f.sandboxes {
+		if sb.ID == ref || sb.Name == ref {
+			return sb
+		}
+	}
+	return nil
+}
+
+func (f *fakeAPI) toolbox(w http.ResponseWriter, r *http.Request, id, op string) {
+	if f.sandboxes[id] == nil {
+		http.Error(w, `{"error":"no sandbox"}`, http.StatusNotFound)
+		return
+	}
+	switch {
+	case op == "/process/session" && r.Method == http.MethodPost:
+		w.WriteHeader(http.StatusCreated)
+	case strings.HasSuffix(op, "/exec"):
+		var body struct {
+			Command string `json:"command"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		f.commands = append(f.commands, body.Command)
+		f.json(w, map[string]string{"cmdId": strconv.Itoa(len(f.commands) - 1)})
+	case strings.Contains(op, "/command/"):
+		_, rest, _ := strings.Cut(op, "/command/")
+		n, logs := strings.CutSuffix(rest, "/logs")
+		i, _ := strconv.Atoi(n)
+		out, errOut, code := "", "", 0
+		if f.exec != nil {
+			out, errOut, code = f.exec(f.commands[i])
+		}
+		if logs {
+			f.json(w, commandLogs{Stdout: out, Stderr: errOut})
+			return
+		}
+		f.json(w, map[string]any{"id": n, "exitCode": code})
+	case strings.HasPrefix(op, "/process/session/") && r.Method == http.MethodDelete:
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+func (f *fakeAPI) json(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	if err := json.NewEncoder(w).Encode(v); err != nil {
+		f.t.Error(err)
+	}
+}
+
+func TestLifecycle(t *testing.T) {
+	f := newFake(t)
+	d := f.driver(t)
+	ctx := context.Background()
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "a", CPUs: 2, Memory: 3<<30 + 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if inst.Name != "a" || inst.Pool != "p" || inst.CPUs != 2 || inst.Memory != 4<<30 {
+		t.Fatalf("created %+v", inst)
+	}
+	if sb := f.sandboxes[inst.ID]; sb.Name != "dvm-p--a" || sb.Target != "us" {
+		t.Fatalf("sandbox %+v", sb)
+	}
+	if state, err := d.State(ctx, inst); err != nil || state != machine.StateStopped {
+		t.Fatalf("a create not asked to start: %s, %v", state, err)
+	}
+	if _, err := d.Create(ctx, machine.InstanceSpec{Name: "a"}); !errors.Is(err, machine.ErrExists) {
+		t.Fatalf("a second create of a name: %v", err)
+	}
+	if _, err := d.Attach(ctx, inst); !errors.Is(err, machine.ErrNotRunning) {
+		t.Fatalf("attach to a stopped VM: %v", err)
+	}
+	m, err := d.Start(ctx, inst, machine.BootOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state, _ := d.State(ctx, inst); state != machine.StateRunning {
+		t.Fatalf("started, the VM is %s", state)
+	}
+	if err := m.Shutdown(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-m.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("the machine never read as stopped")
+	}
+	list, err := d.Instances(ctx)
+	if err != nil || len(list) != 1 || list[0].Name != "a" {
+		t.Fatalf("instances %v, %v", list, err)
+	}
+	if err := d.Destroy(ctx, inst); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Instance(ctx, "a"); !errors.Is(err, machine.ErrNotFound) {
+		t.Fatalf("a destroyed VM: %v", err)
+	}
+	if err := d.Destroy(ctx, inst); err != nil {
+		t.Fatalf("a second destroy: %v", err)
+	}
+}
+
+func TestOtherPoolsAreNotListed(t *testing.T) {
+	f := newFake(t)
+	d := f.driver(t)
+	ctx := context.Background()
+	if _, err := d.Create(ctx, machine.InstanceSpec{Name: "a"}); err != nil {
+		t.Fatal(err)
+	}
+	other := f.driver(t)
+	other.pool = "q"
+	if list, err := other.Instances(ctx); err != nil || len(list) != 0 {
+		t.Fatalf("another pool lists %v, %v", list, err)
+	}
+	if _, err := other.Instance(ctx, "a"); !errors.Is(err, machine.ErrNotFound) {
+		t.Fatalf("another pool finds %v", err)
+	}
+}
+
+func TestCreateRefusesWhatItDoesNotDo(t *testing.T) {
+	d := newFake(t).driver(t)
+	for _, spec := range []machine.InstanceSpec{
+		{Name: "a", From: &machine.Instance{Name: "b"}},
+		{Name: "a", Bare: true},
+		{Name: "a", Networks: []string{"n"}},
+		{Name: "a", Egress: &machine.Egress{}},
+		{Name: "a", Data: &machine.DataVolume{}},
+		{Name: "a", Forwards: []machine.Forward{{Port: 1, Socket: "/s"}}},
+	} {
+		if _, err := d.Create(context.Background(), spec); !errors.Is(err, machine.ErrUnsupported) {
+			t.Errorf("%+v: %v", spec, err)
+		}
+	}
+}
+
+func TestExecAndInfo(t *testing.T) {
+	f := newFake(t)
+	d := f.driver(t)
+	ctx := context.Background()
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "a", Start: &machine.BootOptions{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := d.Attach(ctx, inst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.exec = func(line string) (string, string, int) {
+		if strings.Contains(line, "uname -m; hostname") {
+			return "x86_64\nbox\n", "", 0
+		}
+		return "out", "err", 3
+	}
+	var stdout, stderr bytes.Buffer
+	code, err := machine.Run(ctx, m, machine.ExecRequest{Argv: []string{"echo", "it's"}, Env: []string{"K=V"}, Dir: "/w", User: "u"}, nil, &stdout, &stderr)
+	if err != nil || code != 3 || stdout.String() != "out" || stderr.String() != "err" {
+		t.Fatalf("exec: %d %q %q %v", code, stdout.String(), stderr.String(), err)
+	}
+	want := `'sudo' '-n' '-H' '-u' 'u' '--' 'env' '-C' '/w' '--' 'K=V' 'echo' 'it'\''s' </dev/null`
+	if got := f.commands[0]; got != want {
+		t.Fatalf("command line %s, want %s", got, want)
+	}
+	info, err := m.Info(ctx)
+	if err != nil || info.Arch != "amd64" || info.Hostname != "box" {
+		t.Fatalf("info %+v, %v", info, err)
+	}
+	if _, err := m.Exec(ctx, machine.ExecRequest{Argv: []string{"sh"}, TTY: true}); !errors.Is(err, machine.ErrNotImplemented) {
+		t.Fatalf("a terminal: %v", err)
+	}
+}
+
+func TestKeyGoesToNoOtherToolbox(t *testing.T) {
+	f := newFake(t)
+	f.toolboxURL = "https://toolbox.example.com/toolbox"
+	d := f.driver(t)
+	ctx := context.Background()
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "a", Start: &machine.BootOptions{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := d.Attach(ctx, inst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Exec(ctx, machine.ExecRequest{Argv: []string{"true"}}); err == nil || !strings.Contains(err.Error(), "the key is not sent there") {
+		t.Fatalf("a toolbox on another host: %v", err)
+	}
+}
+
+func TestErrors(t *testing.T) {
+	f := newFake(t)
+	d := f.driver(t)
+	ctx := context.Background()
+	f.status = http.StatusServiceUnavailable
+	if err := d.Check(ctx); !errors.Is(err, machine.ErrUnavailable) {
+		t.Fatalf("a 503: %v", err)
+	}
+	f.status = 0
+	d.api.keys = machine.StaticKey(machine.Key{Driver: "daytona", Secret: "wrong"})
+	if err := d.Check(ctx); !errors.Is(err, machine.ErrUnauthorized) {
+		t.Fatalf("a refused key: %v", err)
+	}
+	d.api.keys = nil
+	if err := d.Check(ctx); !errors.Is(err, errNoKey) {
+		t.Fatalf("no key: %v", err)
+	}
+}
+
+func TestConfig(t *testing.T) {
+	if err := Validate(nil); err == nil || !strings.Contains(err.Error(), "region is required") {
+		t.Fatalf("no region: %v", err)
+	}
+	if err := Validate(json.RawMessage(`{"region":"us","baseUrl":"http://example.com"}`)); err == nil {
+		t.Fatal("a key sent over plain HTTP to another host")
+	}
+	if err := Validate(json.RawMessage(`{"region":"eu"}`)); err != nil {
+		t.Fatal(err)
+	}
+}
