@@ -377,7 +377,7 @@ func TestPipeBuffer(t *testing.T) {
 
 // TestEnteredOutput: a process that enters passes on its output only once
 // it reads enteredMarker, which is cut out wherever frames split it, with
-// what came before it (a terminal's echo) kept in order; one that exits
+// what came before it kept in order; one that exits
 // before it fails with machine.ErrGuestNotRunning and what it said; and one
 // that never marks within enterHoldLimit passes on what it held as it is.
 func TestEnteredOutput(t *testing.T) {
