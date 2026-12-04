@@ -15,6 +15,9 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
+
+	"github.com/coder/websocket"
 
 	"github.com/discobox-ai/vm/pkg/guest"
 	"github.com/discobox-ai/vm/pkg/machine"
@@ -28,6 +31,10 @@ import (
 // since a host process can't run them as a guest would.
 type fakeGuests struct {
 	dir string
+	// stall, when over 0, stops every log stream after that many bytes and
+	// holds it open, never closed: Daytona's toolbox may leave a stream
+	// open after its command has ended.
+	stall int
 
 	mu       sync.Mutex
 	commands map[string]*fakeCommand         // by ID
@@ -35,11 +42,78 @@ type fakeGuests struct {
 	next     int
 }
 
-// fakeCommand is a command a session runs.
+// fakeCommand is a command a session runs, and its log as the toolbox keeps
+// it: each run of stdout or stderr after its marker.
 type fakeCommand struct {
-	done           chan struct{}
-	code           int
+	done chan struct{}
+	code int
+
+	mu             sync.Mutex
+	log            []byte
 	stdout, stderr bytes.Buffer
+}
+
+// output is a writer of one of a command's streams into its log.
+func (c *fakeCommand) output(stderr bool) io.Writer {
+	return writerFunc(func(p []byte) (int, error) {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		marker, buf := stdoutMarker, &c.stdout
+		if stderr {
+			marker, buf = stderrMarker, &c.stderr
+		}
+		c.log = append(append(c.log, marker...), p...)
+		return buf.Write(p)
+	})
+}
+
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
+
+// follow streams the command's log over a WebSocket as it grows, a byte at
+// a time where it can, so markers split across messages, and closes the
+// stream normally once the command has ended and its log is sent.
+func (c *fakeCommand) follow(w http.ResponseWriter, r *http.Request, stall int) {
+	conn, err := websocket.Accept(w, r, nil)
+	if err != nil {
+		return
+	}
+	defer conn.CloseNow() //nolint:errcheck // the test's own stream
+	sent := 0
+	for {
+		c.mu.Lock()
+		log := append([]byte(nil), c.log[sent:]...)
+		c.mu.Unlock()
+		if stall > 0 {
+			log = log[:max(0, min(len(log), stall-sent))]
+			if sent >= stall {
+				<-r.Context().Done()
+				return
+			}
+		}
+		for len(log) > 0 {
+			n := min(2, len(log)) // two bytes a message: every marker splits somewhere
+			if conn.Write(r.Context(), websocket.MessageBinary, log[:n]) != nil {
+				return
+			}
+			log, sent = log[n:], sent+n
+		}
+		select {
+		case <-c.done:
+			c.mu.Lock()
+			rest := len(c.log) - sent
+			c.mu.Unlock()
+			if rest == 0 {
+				_ = conn.Close(websocket.StatusNormalClosure, "")
+				return
+			}
+		case <-r.Context().Done():
+			return
+		default:
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
 }
 
 // realGuests makes f's sandboxes run their commands on this host.
@@ -105,7 +179,7 @@ func (g *fakeGuests) serve(f *fakeAPI, w http.ResponseWriter, r *http.Request, i
 		g.mu.Unlock()
 		go func() {
 			defer close(cmd.done)
-			cmd.code = runFake(ctx, root, f.name(id), body.Command, &cmd.stdout, &cmd.stderr)
+			cmd.code = runFake(ctx, root, f.name(id), body.Command, cmd.output(false), cmd.output(true))
 		}()
 		f.json(w, map[string]string{"cmdId": cmdID})
 	case strings.Contains(op, "/command/"):
@@ -118,18 +192,25 @@ func (g *fakeGuests) serve(f *fakeAPI, w http.ResponseWriter, r *http.Request, i
 			http.Error(w, `{"error":"no command"}`, http.StatusNotFound)
 			return
 		}
+		if logs && r.URL.Query().Get("follow") == "true" {
+			cmd.follow(w, r, g.stall)
+			return
+		}
 		select {
 		case <-cmd.done:
 		default:
 			if logs {
-				f.json(w, commandLogs{})
+				f.writeLogs(w, r, "", "")
 			} else {
 				f.json(w, map[string]any{"id": n}) // no exitCode while it runs
 			}
 			return
 		}
 		if logs {
-			f.json(w, commandLogs{Stdout: cmd.stdout.String(), Stderr: cmd.stderr.String()})
+			cmd.mu.Lock()
+			out, errOut := cmd.stdout.String(), cmd.stderr.String()
+			cmd.mu.Unlock()
+			f.writeLogs(w, r, out, errOut)
 			return
 		}
 		f.json(w, map[string]any{"id": n, "exitCode": cmd.code})

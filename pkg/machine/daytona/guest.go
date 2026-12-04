@@ -17,11 +17,10 @@ import (
 
 // The guest's operations are command lines run in toolbox sessions
 // (POST /process/session/{id}/exec, runAsync), one session per process,
-// waited out by reading the command until it has an exit code, then its
-// output. A command starts once its stdin is closed, reading what was
-// written to it from a guest file. There is no terminal, and no output until
-// the command ends: the toolbox streams output over a WebSocket its OpenAPI
-// document does not describe (DESIGN.md).
+// waited out by reading the command until it has an exit code, its output
+// streamed meanwhile and made whole from its logs. A command starts once its
+// stdin is closed, reading what was written to it from a guest file. There
+// is no terminal yet (DESIGN.md).
 
 const (
 	infoScript = `uname -m; hostname`
@@ -34,6 +33,10 @@ const (
 	// watchGrace is how long a machine's watch reads errors before it gives
 	// the machine up.
 	watchGrace = time.Minute
+	// followGrace is how long a command's output stream gets to end after the
+	// command has: the toolbox reads a command's log for a second after it
+	// ends before it closes the stream, if it does.
+	followGrace = 3 * time.Second
 )
 
 // vm is a running sandbox.
@@ -181,10 +184,15 @@ func (*process) Resize(uint16, uint16) error {
 	return fmt.Errorf("daytona: a terminal: %w", machine.ErrNotImplemented)
 }
 
-// Wait waits for the command to start (its stdin closed), reads it until it
-// has an exit code, then writes its output (a nil writer discards it, as
-// archil's). A toolbox that does not answer for now (machine.ErrUnavailable)
-// is read again for up to watchGrace: the command still runs.
+// Wait waits for the command to start (its stdin closed), then copies its
+// output (a nil writer discards it, as archil's) until it exits, and
+// returns its exit code.
+//
+// Output is streamed as the command writes it (api.follow), and made whole
+// at the end: once the command has an exit code, the stream gets
+// followGrace to end, and the command's full logs give whatever the stream
+// did not. The toolbox may not close the stream when a command ends, and a
+// stream that fails or never opens loses nothing.
 func (p *process) Wait(stdout, stderr io.Writer) (int, error) {
 	if stdout == nil {
 		stdout = io.Discard
@@ -196,7 +204,43 @@ func (p *process) Wait(stdout, stderr io.Writer) (int, error) {
 	if p.startErr != nil {
 		return -1, p.startErr
 	}
-	ctx := context.Background()
+	out, errOut := &counter{w: stdout}, &counter{w: stderr}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	streamed := make(chan struct{})
+	go func() {
+		defer close(streamed)
+		_ = p.m.d.api.follow(ctx, p.m.sb, p.session, p.id, out, errOut)
+	}()
+	code, err := p.exitCode(ctx)
+	if err == nil {
+		select {
+		case <-streamed:
+		case <-time.After(p.m.d.followGrace):
+		}
+	}
+	cancel()
+	<-streamed
+	if err != nil {
+		return -1, err
+	}
+	logs, err := p.m.d.api.logs(context.Background(), p.m.sb, p.session, p.id)
+	if err != nil {
+		return -1, fmt.Errorf("daytona: exec: output: %w", err)
+	}
+	if err := writeRest(stdout, logs.Stdout, out.n); err != nil {
+		return -1, err
+	}
+	if err := writeRest(stderr, logs.Stderr, errOut.n); err != nil {
+		return -1, err
+	}
+	return code, nil
+}
+
+// exitCode reads the command until it has an exit code. A toolbox that
+// does not answer for now (machine.ErrUnavailable) is read again for up to
+// watchGrace: the command still runs.
+func (p *process) exitCode(ctx context.Context) (int, error) {
 	var failing time.Time
 	for {
 		cmd, err := p.m.d.api.command(ctx, p.m.sb, p.session, p.id)
@@ -214,20 +258,32 @@ func (p *process) Wait(stdout, stderr io.Writer) (int, error) {
 		}
 		failing = time.Time{}
 		if cmd.ExitCode != nil {
-			logs, err := p.m.d.api.logs(ctx, p.m.sb, p.session, p.id)
-			if err != nil {
-				return -1, fmt.Errorf("daytona: exec: output: %w", err)
-			}
-			if _, err := io.WriteString(stdout, logs.Stdout); err != nil {
-				return -1, err
-			}
-			if _, err := io.WriteString(stderr, logs.Stderr); err != nil {
-				return -1, err
-			}
 			return *cmd.ExitCode, nil
 		}
 		time.Sleep(p.m.d.poll)
 	}
+}
+
+// counter is a writer that counts what it has written.
+type counter struct {
+	w io.Writer
+	n int
+}
+
+func (c *counter) Write(p []byte) (int, error) {
+	n, err := c.w.Write(p)
+	c.n += n
+	return n, err
+}
+
+// writeRest writes what of all lies past the first written bytes, which the
+// stream gave already.
+func writeRest(w io.Writer, all string, written int) error {
+	if written >= len(all) {
+		return nil
+	}
+	_, err := io.WriteString(w, all[written:])
+	return err
 }
 
 // Close deletes the process's session, which ends a command still running,

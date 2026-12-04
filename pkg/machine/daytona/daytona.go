@@ -49,6 +49,8 @@ type Driver struct {
 	base string
 	// poll is pollEvery, shorter in a test.
 	poll time.Duration
+	// followGrace is followGrace, shorter in a test.
+	followGrace time.Duration
 }
 
 var _ machine.Driver = (*Driver)(nil)
@@ -70,7 +72,7 @@ func New(cfg machine.Config) (*Driver, error) {
 	if pool == "" {
 		pool = machine.DefaultPool
 	}
-	return &Driver{api: newAPI(conf, cfg.Keys, cfg.HTTPTransport()), pool: pool, region: conf.Region, base: cfg.Base, poll: pollEvery}, nil
+	return &Driver{api: newAPI(conf, cfg.Keys, cfg.HTTPTransport()), pool: pool, region: conf.Region, base: cfg.Base, poll: pollEvery, followGrace: followGrace}, nil
 }
 
 func (*Driver) Name() string { return "daytona" }
