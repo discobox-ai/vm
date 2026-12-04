@@ -14,3 +14,12 @@
   agrees with it, and only for text. A rest after output that wasn't UTF-8,
   or one with U+FFFD in it, fails the exec instead
   (`TestBinaryOutputIsWholeOrAnError`).
+- **The listing shows every sandbox of the pool, to its last page.** It is
+  how `Check` and `Instances` see the pool, and the only way a reaper finds
+  a VM to remove. Daytona leaves a sandbox in `error` out of
+  `GET /api/sandbox` unless asked (`includeErroredDeleted`), so a VM whose
+  sandbox failed was found by its name but never listed, and never
+  removed. The driver asks for it. A cursor that comes back again fails the
+  listing, since each page has a timeout but the loop didn't, as archil's
+  does. The fake pages two at a time under the conformance suite, and hides
+  errored sandboxes as Daytona does (`TestListingReadsEveryPage`).

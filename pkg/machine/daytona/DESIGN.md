@@ -109,6 +109,10 @@ test:daytona`) will settle it:
 - `GET /api/sandbox/{idOrName}` finds a sandbox by its name, and a 404 is
   a name with none; `POST /api/sandbox` answers 409 to a name taken.
 - A sandbox's name is at most 63 characters (`maxSandboxName`).
+- `GET /api/sandbox` answers `{items, nextCursor}`, pages by `cursor` and
+  `limit` (at most 200), and leaves out a sandbox in `error` unless asked
+  with `includeErroredDeleted` (OpenAPI `listSandboxes`, read Dec 4, 2026).
+  The fake pages two at a time under the conformance suite.
 - A command's `exitCode` is absent while it runs (in v0.190.0's source,
   `*int` with `omitempty`).
 - The toolbox still behaves as v0.190.0's source does: the logs' JSON from
