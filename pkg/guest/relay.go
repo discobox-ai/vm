@@ -2,7 +2,6 @@ package guest
 
 import (
 	"bufio"
-	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -63,8 +62,8 @@ func Relay(g machine.Guest) http.Handler {
 		w.WriteHeader(http.StatusAccepted)
 	})
 	mux.HandleFunc("POST /v1/exec", func(w http.ResponseWriter, r *http.Request) {
-		var req machine.ExecRequest
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		req, err := decodeExec(r.Body)
+		if err != nil {
 			writeError(w, http.StatusBadRequest, err)
 			return
 		}
