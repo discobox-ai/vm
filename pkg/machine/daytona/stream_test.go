@@ -1,9 +1,11 @@
 package daytona
 
 import (
+	"archive/tar"
 	"bytes"
 	"context"
 	"io"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -182,5 +184,46 @@ func TestBinaryOutputIsWholeOrAnError(t *testing.T) {
 				t.Fatalf("exit %d %v, stdout %q, want %q", code, err, stdout.String(), tc.want)
 			}
 		})
+	}
+}
+
+// TestAFailedCopyLeavesNoTar: a copy in whose script never runs to its end
+// (a toolbox that fails, a cancel that deletes its session) still removes
+// the tar it uploaded to the guest's /var/tmp. A copy out refused the same
+// way leaves nothing either.
+func TestAFailedCopyLeavesNoTar(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the fake Daytona's guests run on the host, and Daytona's guests are linux")
+	}
+	f := newFake(t)
+	f.realGuests(t.TempDir())
+	d := f.driver(t)
+	ctx := context.Background()
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "a", Start: &machine.BootOptions{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.Destroy(context.Background(), inst) })
+	m, err := d.Attach(ctx, inst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.guests.refuse = func(line string) bool {
+		return strings.Contains(line, "tar -x") || strings.Contains(line, "tar -c")
+	}
+	var tree bytes.Buffer
+	tw := tar.NewWriter(&tree)
+	_ = tw.WriteHeader(&tar.Header{Name: "f", Mode: 0o644, Size: 1})
+	_, _ = tw.Write([]byte("x"))
+	_ = tw.Close()
+	if err := m.CopyTo(ctx, "/w", &tree); err == nil {
+		t.Fatal("a copy in whose extract was refused succeeded")
+	}
+	if _, err := m.CopyFrom(ctx, "/etc/hostname"); err == nil {
+		t.Fatal("a copy out whose tar was refused succeeded")
+	}
+	left, _ := filepath.Glob(filepath.Join(f.guests.root(inst.ID), "var", "tmp", "dvm-copy-*"))
+	if len(left) != 0 {
+		t.Fatalf("failed copies left %v in the guest", left)
 	}
 }
