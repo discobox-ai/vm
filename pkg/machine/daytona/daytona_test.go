@@ -49,6 +49,11 @@ type fakeAPI struct {
 	// first page's, as a listing that never ends would.
 	page         int
 	repeatCursor bool
+	// settle is the states a sandbox reads as next, by ID, one a read; ""
+	// is gone. asyncDelete makes a delete leave its sandbox destroying for
+	// a read, as Daytona deletes in the background.
+	settle      map[string][]string
+	asyncDelete bool
 }
 
 // name is a sandbox's name, for the fake's info script.
@@ -216,11 +221,31 @@ func (f *fakeAPI) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		switch {
 		case op == "" && r.Method == http.MethodGet:
+			if next := f.settle[sb.ID]; len(next) > 0 {
+				f.settle[sb.ID] = next[1:]
+				if next[0] == "" {
+					delete(f.sandboxes, sb.ID)
+					http.Error(w, `{"message":"no sandbox"}`, http.StatusNotFound)
+					return
+				}
+				sb.State = next[0]
+			}
+		case op == "" && r.Method == http.MethodDelete && f.asyncDelete:
+			sb.State = "destroying"
+			if f.settle == nil {
+				f.settle = map[string][]string{}
+			}
+			f.settle[sb.ID] = []string{"destroying", ""}
 		case op == "" && r.Method == http.MethodDelete:
 			delete(f.sandboxes, sb.ID)
 			if f.guests != nil {
 				f.guests.gone(sb.ID)
 			}
+		case op == "start" && (sb.State == "starting" || sb.State == "resuming"):
+			// An assumption: Daytona's documents don't say how a start
+			// while one is under way is answered.
+			http.Error(w, `{"message":"sandbox is already starting"}`, http.StatusBadRequest)
+			return
 		case op == "start":
 			sb.State = stateStarted
 		case op == "stop" && sb.State == stateStopped:
@@ -627,5 +652,45 @@ func TestOutputOverTheAnswerCapIsWhole(t *testing.T) {
 	code, err := machine.Run(ctx, m, machine.ExecRequest{Argv: []string{"cat", "big.log"}}, nil, &stdout, io.Discard)
 	if err != nil || code != 0 || stdout.Len() != len(big) || stdout.String() != big {
 		t.Fatalf("exit %d %v, %d bytes of stdout, want %d", code, err, stdout.Len(), len(big))
+	}
+}
+
+// TestAFailedCreateLeavesNothing: Daytona deletes a sandbox in the
+// background, so a create that fails after its sandbox was made waits for it
+// to go: nothing is listed after, and the name can be made again at once.
+func TestAFailedCreateLeavesNothing(t *testing.T) {
+	f := newFake(t)
+	f.asyncDelete = true
+	d := f.driver(t)
+	ctx := context.Background()
+	d.base = "container-snapshot"
+	if _, err := d.Create(ctx, machine.InstanceSpec{Name: "a"}); !errors.Is(err, machine.ErrUnsupported) {
+		t.Fatalf("a create of a container: %v, want ErrUnsupported", err)
+	}
+	if listed, err := d.Instances(ctx); err != nil || len(listed) != 0 {
+		t.Fatalf("a failed create left %+v listed: %v", listed, err)
+	}
+	d.base = "linux-vm-test"
+	if _, err := d.Create(ctx, machine.InstanceSpec{Name: "a"}); err != nil {
+		t.Fatalf("the name of a failed create, made again: %v", err)
+	}
+}
+
+// TestStartWaitsForAStartUnderWay: a VM whose sandbox is already starting
+// is waited for, not asked to start again.
+func TestStartWaitsForAStartUnderWay(t *testing.T) {
+	f := newFake(t)
+	d := f.driver(t)
+	ctx := context.Background()
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	f.sandboxes[inst.ID].State = "starting"
+	f.settle = map[string][]string{inst.ID: {"starting", "starting", stateStarted}}
+	f.mu.Unlock()
+	if _, err := d.Start(ctx, inst, machine.BootOptions{}); err != nil {
+		t.Fatalf("start of a VM already starting: %v", err)
 	}
 }
