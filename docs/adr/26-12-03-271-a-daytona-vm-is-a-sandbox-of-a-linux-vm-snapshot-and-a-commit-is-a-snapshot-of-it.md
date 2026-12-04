@@ -126,7 +126,10 @@ settled it for archil, whose guests did not).
   (`CreateSnapshot.regionId`), and an organization allowed `linux-vm`
   sandboxes. Daytona's shared VM snapshots (`daytona-vm` and its sizes)
   were refused as "not available in region" in every region an
-  organization was offered (Dec 4, 2026), so they can't be relied on.
+  organization was offered (Dec 4, 2026), so they can't be relied on, and
+  that organization's own VM snapshot was refused with no `linux-vm`
+  runners in its regions: Linux VMs need Daytona to provide runners for
+  them to the organization.
 - The conformance suite against Daytona (`go tool task test:daytona`)
   needs an account's key, so it runs where one is set (the owner's nightly
   provider runs), not in GitHub's CI; `TestConformanceFakeAPI` runs
