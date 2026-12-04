@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
-	"golang.org/x/term"
 
 	"github.com/discobox-ai/vm/internal/units"
 	"github.com/discobox-ai/vm/internal/version"
@@ -499,10 +498,10 @@ func inspectCommand(g *globals) *cobra.Command {
 }
 
 type execOptions struct {
-	argv       []string
-	env        []string
-	dir, user  string
-	tty, stdin bool
+	argv      []string
+	env       []string
+	dir, user string
+	stdin     bool
 }
 
 func execCommand(g *globals) *cobra.Command {
@@ -532,7 +531,6 @@ func execCommand(g *globals) *cobra.Command {
 			return execIn(cmd.Context(), e, inst, opts)
 		},
 	}
-	cmd.Flags().BoolVarP(&opts.tty, "tty", "t", false, "allocate a terminal")
 	cmd.Flags().BoolVarP(&opts.stdin, "interactive", "i", false, "keep stdin open")
 	cmd.Flags().StringArrayVarP(&opts.env, "env", "e", nil, "set an environment variable (KEY=VALUE)")
 	cmd.Flags().StringVarP(&opts.dir, "workdir", "w", "", "working directory in the guest")
@@ -561,46 +559,12 @@ func execIn(ctx context.Context, e *engine.Engine, inst engine.Instance, opts ex
 	if err != nil {
 		return err
 	}
-	req := machine.ExecRequest{Argv: opts.argv, Env: opts.env, Dir: opts.dir, User: opts.user, TTY: opts.tty}
-
-	if !opts.tty {
-		var stdin io.Reader
-		if opts.stdin {
-			stdin = os.Stdin
-		}
-		code, err := machine.Run(ctx, g, req, stdin, os.Stdout, os.Stderr)
-		if err != nil {
-			return err
-		}
-		if code != 0 {
-			return exitError{code}
-		}
-		return nil
+	req := machine.ExecRequest{Argv: opts.argv, Env: opts.env, Dir: opts.dir, User: opts.user}
+	var stdin io.Reader
+	if opts.stdin {
+		stdin = os.Stdin
 	}
-
-	inFD, outFD := int(os.Stdin.Fd()), int(os.Stdout.Fd())
-	if cols, rows, err := term.GetSize(outFD); err == nil {
-		req.Rows, req.Cols = uint16(rows), uint16(cols)
-	}
-	proc, err := g.Exec(ctx, req)
-	if err != nil {
-		return err
-	}
-	defer proc.Close()
-	if term.IsTerminal(inFD) {
-		state, err := term.MakeRaw(inFD)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = term.Restore(inFD, state) }()
-	}
-	// TODO: follow terminal resizes (SIGWINCH on unix, console events on
-	// Windows); the size is set once, at start.
-	go func() {
-		_, _ = io.Copy(proc, os.Stdin)
-		_ = proc.CloseStdin()
-	}()
-	code, err := proc.Wait(os.Stdout, os.Stderr)
+	code, err := machine.Run(ctx, g, req, stdin, os.Stdout, os.Stderr)
 	if err != nil {
 		return err
 	}

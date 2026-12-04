@@ -223,11 +223,6 @@ func (p *process) Write(b []byte) (int, error) {
 // CloseStdin closes the process's stdin.
 func (p *process) CloseStdin() error { return p.send(FrameStdinEOF, nil) }
 
-// Resize sets the process's terminal size.
-func (p *process) Resize(rows, cols uint16) error {
-	return p.send(FrameResize, resizePayload(rows, cols))
-}
-
 // Wait copies the process's output until it exits and returns its exit code.
 func (p *process) Wait(stdout, stderr io.Writer) (int, error) {
 	for {

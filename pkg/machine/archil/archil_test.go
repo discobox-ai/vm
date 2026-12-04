@@ -328,7 +328,7 @@ func TestProcess(t *testing.T) {
 	// A process that enters and exits before its marker is a guest whose
 	// init is gone; one whose marker Archil dropped is lost output.
 	for cmd, want := range map[string]string{"not-entered": machine.ErrGuestNotRunning.Error(), "entered-dropped": "dropped"} {
-		p, err := a.startProcess(context.Background(), "sb1", cmd, "", nil, nil, true, false)
+		p, err := a.startProcess(context.Background(), "sb1", cmd, "", nil, true, false)
 		if err != nil {
 			t.Fatal(err)
 		}

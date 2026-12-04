@@ -184,65 +184,6 @@ func TestFreshVMsUseTheConfiguredImage(t *testing.T) {
 	}
 }
 
-// TestTerminal: an exec with a TTY starts its process with the request's
-// terminal, or 24 rows and 80 columns when it names none, and a resize
-// reaches the process API naming that process.
-func TestTerminal(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skip("the fake Archil's guests run on the host, and Archil's guests are linux")
-	}
-	f := newFakeAPI(t, t.TempDir())
-	ctx := context.Background()
-	d := f.driver(t, "tty", "", false)
-	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "tty"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = d.Destroy(context.Background(), inst) })
-	m, err := d.Start(ctx, inst, machine.BootOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, req := range []machine.ExecRequest{
-		{Argv: []string{"cat"}, TTY: true, Rows: 45, Cols: 123},
-		{Argv: []string{"cat"}, TTY: true},
-	} {
-		p, err := m.Exec(ctx, req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := p.Resize(50, 100); err != nil {
-			t.Fatal(err)
-		}
-		if err := p.CloseStdin(); err != nil {
-			t.Fatal(err)
-		}
-		if code, err := p.Wait(nil, nil); err != nil || code != 0 {
-			t.Fatalf("exit %d, %v", code, err)
-		}
-		// The fake resizes only the process a resize names, which is gone.
-		if err := p.Resize(1, 1); err == nil {
-			t.Error("a resize of a process that exited was answered")
-		}
-		_ = p.Close()
-	}
-	f.mu.Lock()
-	got := f.terminals
-	f.mu.Unlock()
-	want := [][2]uint16{{45, 123}, {50, 100}, {24, 80}, {50, 100}}
-	if len(got) != len(want) {
-		t.Fatalf("terminals %v, want %v", got, want)
-	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Fatalf("terminals %v, want %v", got, want)
-		}
-	}
-	if err := m.Kill(ctx); err != nil {
-		t.Fatal(err)
-	}
-}
-
 // TestCommandLinesAreWhatShRuns: every line the driver makes, as sh reads it
 // in the fake, enters systemd's namespaces with the request's directory
 // ("/" for none), its account for another, and its argv, whatever a word

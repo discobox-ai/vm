@@ -220,49 +220,31 @@ func (s *Server) runSession(conn net.Conn, in *bufio.Reader, req machine.ExecReq
 	}
 	cmd.Env = append(append(base, login...), req.Env...)
 
-	var (
-		stdin  io.WriteCloser
-		resize func(rows, cols uint16) error
-		copies sync.WaitGroup
-	)
-	if req.TTY {
-		pty, err := startPTY(cmd, req.Rows, req.Cols)
-		if err != nil {
-			_ = out.send(FrameError, []byte(err.Error()))
-			return
-		}
-		defer pty.Close()
-		stdin, resize = pty, pty.Resize
-		copies.Go(func() {
-			// A PTY reports the child's exit as a read error (EIO), not EOF.
-			_, _ = io.Copy(frameWriter{out, FrameStdout}, pty)
-		})
-	} else {
-		var err error
-		if stdin, err = cmd.StdinPipe(); err != nil {
-			_ = out.send(FrameError, []byte(err.Error()))
-			return
-		}
-		stdout, err := cmd.StdoutPipe()
-		if err != nil {
-			_ = out.send(FrameError, []byte(err.Error()))
-			return
-		}
-		stderr, err := cmd.StderrPipe()
-		if err != nil {
-			_ = out.send(FrameError, []byte(err.Error()))
-			return
-		}
-		if err := cmd.Start(); err != nil {
-			_ = out.send(FrameError, []byte(err.Error()))
-			return
-		}
-		copies.Add(2)
-		go func() { defer copies.Done(); _, _ = io.Copy(frameWriter{out, FrameStdout}, stdout) }()
-		go func() { defer copies.Done(); _, _ = io.Copy(frameWriter{out, FrameStderr}, stderr) }()
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		_ = out.send(FrameError, []byte(err.Error()))
+		return
 	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		_ = out.send(FrameError, []byte(err.Error()))
+		return
+	}
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		_ = out.send(FrameError, []byte(err.Error()))
+		return
+	}
+	if err := cmd.Start(); err != nil {
+		_ = out.send(FrameError, []byte(err.Error()))
+		return
+	}
+	var copies sync.WaitGroup
+	copies.Add(2)
+	go func() { defer copies.Done(); _, _ = io.Copy(frameWriter{out, FrameStdout}, stdout) }()
+	go func() { defer copies.Done(); _, _ = io.Copy(frameWriter{out, FrameStderr}, stderr) }()
 
-	// The host's side: stdin, resizes, and the connection closing. A host that
+	// The host's side: stdin, and the connection closing. A host that
 	// goes away abandons the process, so it is killed rather than left running
 	// with nobody to read it.
 	exited := make(chan struct{})
@@ -283,32 +265,15 @@ func (s *Server) runSession(conn net.Conn, in *bufio.Reader, req machine.ExecReq
 			case FrameStdin:
 				_, _ = stdin.Write(payload)
 			case FrameStdinEOF:
-				// A terminal has no end of input, and closing it would end
-				// the session: a TTY session ends when its process does.
-				if !req.TTY {
-					_ = stdin.Close()
-				}
-			case FrameResize:
-				if resize != nil && len(payload) == 4 {
-					_ = resize(uint16(payload[0])<<8|uint16(payload[1]), uint16(payload[2])<<8|uint16(payload[3]))
-				}
+				_ = stdin.Close()
 			}
 		}
 	}()
 
-	var code int
-	if req.TTY {
-		err := cmd.Wait()
-		close(exited)
-		code = exitCode(err)
-		copies.Wait()
-	} else {
-		copies.Wait()
-		err := cmd.Wait()
-		close(exited)
-		code = exitCode(err)
-	}
-	_ = out.send(FrameExit, exitPayload(code))
+	copies.Wait()
+	err = cmd.Wait()
+	close(exited)
+	_ = out.send(FrameExit, exitPayload(exitCode(err)))
 }
 
 func exitCode(err error) int {

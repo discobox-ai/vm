@@ -123,36 +123,6 @@ func passwordIsNameCommand() *cobra.Command {
 	}
 }
 
-// consoleHostCommand makes a Windows pseudo console as the account it runs as
-// and runs a command on it. The agent starts it for a TTY session as another
-// account, whose console must be that account's own (guest.ConsoleHost).
-func consoleHostCommand() *cobra.Command {
-	return &cobra.Command{
-		Use:    "console-host ROWS COLS APP CMDLINE",
-		Short:  "Run a command on a pseudo console of this account's own (started by the guest agent)",
-		Hidden: true,
-		Args:   cobra.ExactArgs(4),
-		RunE: func(_ *cobra.Command, args []string) error {
-			rows, err := strconv.ParseUint(args[0], 10, 16)
-			if err != nil {
-				return fmt.Errorf("rows %q: %w", args[0], err)
-			}
-			cols, err := strconv.ParseUint(args[1], 10, 16)
-			if err != nil {
-				return fmt.Errorf("cols %q: %w", args[1], err)
-			}
-			code, err := guest.ConsoleHost(uint16(rows), uint16(cols), args[2], args[3], os.Stdin, os.Stdout)
-			if err != nil {
-				return err
-			}
-			if code != 0 {
-				return exitError{code}
-			}
-			return nil
-		},
-	}
-}
-
 // displayHostCommand shows the desktop it runs on to a viewer on its stdin
 // and stdout. The agent starts it in the session of whoever is logged on to
 // a Windows guest's console (guest.ServeDisplay).
