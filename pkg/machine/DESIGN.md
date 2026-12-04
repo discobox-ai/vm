@@ -17,8 +17,9 @@ or not (ADR 26-11-03-606): Create, fresh from the driver's base
 (`Config.Base`) or a copy of a committed VM (`InstanceSpec.From`), stopped,
 or running where `InstanceSpec.Start` asks, as Start leaves it, so a
 provider that runs what it makes is never stopped only to be started, and a
-create whose start fails leaves nothing (ADR 26-11-23-458); Install,
-a committed VM from media, with the release the media resolved to
+create whose start fails leaves nothing (ADR 26-11-23-458); Install
+(`machine.Installer`, an optional interface: ADR 26-12-04-517), a committed
+VM from media, with the release the media resolved to
 (`Instance.Release`, which every VM created from it or upgraded to it
 carries, so an embedder keys a base on what `latest` was: discobox ADR
 26-10-09-106 §5); Commit, which freezes a stopped VM under its
@@ -487,12 +488,15 @@ leaves the VM running. Two kinds open one:
   `start`, the CLI for an install. A driver without `Capabilities.Display`
   refuses GUI with `ErrUnsupported` rather than ignoring it.
 - **Any process, later** (`Capabilities.View`, ADR 26-11-11-746).
-  `disco-vm gui INSTANCE` (`Engine.GUI`, `Driver.View`) opens a window on a
+  `disco-vm gui INSTANCE` (`Engine.GUI`, `Viewer.View`) opens a window on a
   running instance, and `disco-vm gui --install [NAME]`
-  (`Engine.GUIInstall`, `Driver.ViewInstall`) one on an install another
-  process runs, named by the VM it makes, or the only one. Every driver has
-  both methods; one without `View` returns `ErrUnsupported`, and the engine
-  refuses before calling it. hcs reports it; vz's window needs the VM object
+  (`Engine.GUIInstall`, `Viewer.ViewInstall`) one on an install another
+  process runs, named by the VM it makes, or the only one. Both methods are
+  `machine.Viewer`'s, an optional interface (ADR 26-12-04-517): local's
+  driver is one, whatever its hypervisor, and no remote driver is. The
+  engine refuses a driver without `View`, or that is no `Viewer`, before
+  calling it, and local's driver refuses one whose hypervisor lacks it with
+  `ErrUnsupported`. hcs reports it; vz's window needs the VM object
   the shim holds, so it opens only at boot.
 
 The local driver gives `View` through the shim to the hypervisor's

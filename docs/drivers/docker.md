@@ -135,7 +135,7 @@ guests share it.
 
 | seam | docker |
 |---|---|
-| `Install` | not offered (`Capabilities.Install` is off): a fresh VM is readied from the base. |
+| `Install` | not offered (`Capabilities.Install` is off, and the driver is no `machine.Installer`): a fresh VM is readied from the base. |
 | base | `machine.Config.Base` (the command line's `$DISCO_VM_BASE`), an image reference; none is configured by default, and a fresh `Create` is then `ErrUnsupported`. Declared `machine.OCIImage`, so an embedder sets it to an image of its own. The caller never names a base at create (ADR 26-11-03-606). |
 | `Create`, fresh | refused at once for a name the pool's committed VMs or containers hold. Pull the base if the daemon lacks it; in a container from it (`dvm-<pool>--base-<random>`, labeled as a VM of the pool's, so one a crash leaves is listed and `rm` removes it), as root: install systemd and dbus if missing (apt-get, dnf, or zypper), install the agent (`$DISCO_VM_AGENT`, or this binary on linux; its CPU must be the daemon's) as `disco-vm-guest.service`, mask units a container cannot run, remove Docker's `policy-rc.d`, empty `/etc/machine-id` and make D-Bus's copy a link to it, and shift; commit with `docker-init` as the entrypoint as `disco-vm-base:<pool>--<name>--<random>` (the random end keeps two creates racing for one name apart), and create the container from it as below. |
 | `Create` from a committed VM | the container of the committed VM's Docker image, by its ID. |
