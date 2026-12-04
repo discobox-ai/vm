@@ -68,3 +68,20 @@ Each is refused or left off in `Capabilities` rather than faked:
   or 4, and Daytona's "essential services" are always reachable.
 - **A fake for the conformance suite** (`TestConformanceFakeAPI`), as
   archil and boxd have.
+
+## Not checked against Daytona
+
+Each is read from Daytona's OpenAPI documents, or assumed, and only the
+conformance suite against Daytona itself (`go tool task test:daytona`)
+will settle it:
+
+- `GET /api/sandbox/{idOrName}` finds a sandbox by its name, and a 404 is
+  a name with none; `POST /api/sandbox` answers 409 to a name taken.
+- A sandbox's name is at most 63 characters (`maxSandboxName`).
+- A command's `exitCode` is absent while it runs.
+- The snapshot's user has `sudo` without a password, and its coreutils
+  `env -C`: every command runs through them.
+- `POST .../start` resumes a paused sandbox.
+- A stop of a stopped sandbox is refused with an error, not accepted.
+- A toolbox's `toolboxProxyUrl` is `https://proxy.app.daytona.io/toolbox`
+  in every region.

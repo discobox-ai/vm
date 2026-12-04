@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/discobox-ai/vm/pkg/machine"
@@ -24,9 +25,14 @@ func TestTheKeyGoesWhereTheDefinitionSays(t *testing.T) {
 		t.Fatal(err)
 	}
 	host := strings.TrimPrefix(f.srv.URL, "http://")
-	var dialed []string
+	var (
+		mu     sync.Mutex
+		dialed []string
+	)
 	dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		mu.Lock()
 		dialed = append(dialed, addr)
+		mu.Unlock()
 		var d net.Dialer
 		return d.DialContext(ctx, network, addr)
 	}
@@ -64,6 +70,8 @@ func TestTheKeyGoesWhereTheDefinitionSays(t *testing.T) {
 	if !toolbox {
 		t.Error("no request reached the toolbox")
 	}
+	mu.Lock()
+	defer mu.Unlock()
 	for _, addr := range dialed {
 		if addr != host {
 			t.Errorf("dialed %s, want only %s", addr, host)
