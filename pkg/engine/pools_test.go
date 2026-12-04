@@ -14,6 +14,7 @@ import (
 	"github.com/discobox-ai/vm/pkg/engine"
 	"github.com/discobox-ai/vm/pkg/guest"
 	"github.com/discobox-ai/vm/pkg/machine"
+	"github.com/discobox-ai/vm/pkg/machine/local"
 )
 
 // The embedder makes a pool's VMs from a committed VM of a scope of its own
@@ -123,7 +124,9 @@ func TestAPoolsRequestNamesNoForwardAndNoPool(t *testing.T) {
 }
 
 // noAcrossPools is a driver that reaches no other pool, over one that would.
-type noAcrossPools struct{ machine.Driver }
+// It embeds the local driver, not machine.Driver, so it keeps the
+// optional interfaces (machine.Installer) the engine finds by assertion.
+type noAcrossPools struct{ *local.Driver }
 
 func (n noAcrossPools) Capabilities() machine.Capabilities {
 	caps := n.Driver.Capabilities()
@@ -144,7 +147,7 @@ func TestAcrossPoolsNeedsADriverThatReachesThem(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pool, err := engine.Open(noAcrossPools{fakeDriver(t, root, "pool-a")}, "pool-a")
+	pool, err := engine.Open(noAcrossPools{fakeDriver(t, root, "pool-a").(*local.Driver)}, "pool-a")
 	if err != nil {
 		t.Fatal(err)
 	}

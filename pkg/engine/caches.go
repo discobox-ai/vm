@@ -34,9 +34,24 @@ func (e *Engine) checkVolumes(data *machine.DataVolume, cache *machine.CacheVolu
 	return nil
 }
 
-// Caches lists the pool's cache keys.
+// Caches lists the pool's cache keys. A driver with no cache volumes has
+// none.
 func (e *Engine) Caches(ctx context.Context) ([]machine.Cache, error) {
-	return e.Driver.Caches(ctx)
+	cacher, ok := e.Driver.(machine.Cacher)
+	if !ok {
+		return nil, nil
+	}
+	return cacher.Caches(ctx)
+}
+
+// cacher is the driver's cache volumes, or ErrUnsupported for a driver with
+// none.
+func (e *Engine) cacher() (machine.Cacher, error) {
+	cacher, ok := e.Driver.(machine.Cacher)
+	if !ok {
+		return nil, fmt.Errorf("driver %s keeps no cache volumes: %w", e.Driver.Name(), machine.ErrUnsupported)
+	}
+	return cacher, nil
 }
 
 // SaveOptions is how SaveCache publishes an instance's cache volume.
@@ -69,7 +84,11 @@ func (e *Engine) SaveCache(ctx context.Context, inst Instance, opts SaveOptions)
 	if state := e.State(ctx, inst); state != Stopped {
 		return machine.Cache{}, fmt.Errorf("instance %s is %s; stop it first", inst.Name, state)
 	}
-	c, err := e.Driver.SaveCache(ctx, inst, save)
+	cacher, err := e.cacher()
+	if err != nil {
+		return machine.Cache{}, err
+	}
+	c, err := cacher.SaveCache(ctx, inst, save)
 	if err != nil {
 		return machine.Cache{}, fmt.Errorf("save the cache of %s as %s: %w", inst.Name, save.Key, err)
 	}
@@ -82,5 +101,9 @@ func (e *Engine) DeleteCache(ctx context.Context, key string) error {
 	if err := machine.ValidateCacheKey(key); err != nil {
 		return err
 	}
-	return e.Driver.DeleteCache(ctx, key)
+	cacher, err := e.cacher()
+	if err != nil {
+		return err
+	}
+	return cacher.DeleteCache(ctx, key)
 }

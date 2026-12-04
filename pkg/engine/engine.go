@@ -513,7 +513,8 @@ func (e *Engine) GUI(ctx context.Context, inst Instance) error {
 	if err := e.CheckGUI(true); err != nil {
 		return err
 	}
-	if !e.Driver.Capabilities().View {
+	viewer, ok := e.Driver.(machine.Viewer)
+	if !ok || !e.Driver.Capabilities().View {
 		return fmt.Errorf("driver %s opens no window on a running instance: %w", e.Driver.Name(), machine.ErrUnsupported)
 	}
 	switch e.State(ctx, inst) {
@@ -523,7 +524,7 @@ func (e *Engine) GUI(ctx context.Context, inst Instance) error {
 	default:
 		return fmt.Errorf("instance %s is not running", inst.Name)
 	}
-	if err := e.Driver.View(ctx, inst, "disco-vm: "+inst.Name); err != nil {
+	if err := viewer.View(ctx, inst, "disco-vm: "+inst.Name); err != nil {
 		return fmt.Errorf("instance %s: %w", inst.Name, err)
 	}
 	return nil
@@ -538,10 +539,11 @@ func (e *Engine) GUIInstall(ctx context.Context, name string, log io.Writer) err
 	if err := e.CheckGUI(true); err != nil {
 		return err
 	}
-	if !e.Driver.Capabilities().View {
+	viewer, ok := e.Driver.(machine.Viewer)
+	if !ok || !e.Driver.Capabilities().View {
 		return fmt.Errorf("driver %s opens no window on an install: %w", e.Driver.Name(), machine.ErrUnsupported)
 	}
-	return e.Driver.ViewInstall(ctx, name, "disco-vm: install", log)
+	return viewer.ViewInstall(ctx, name, "disco-vm: install", log)
 }
 
 // Dial opens a stream to a guest port of a running instance, through the
@@ -716,7 +718,8 @@ type InstallOptions struct {
 // guest, it is this binary, so the guest's OS must be this host's.
 func (e *Engine) Install(ctx context.Context, name string, opts InstallOptions) (Instance, error) {
 	caps := e.Driver.Capabilities()
-	if len(caps.Install) == 0 {
+	installer, ok := e.Driver.(machine.Installer)
+	if !ok || len(caps.Install) == 0 {
 		return Instance{}, fmt.Errorf("driver %s installs nothing from media; create a fresh VM of its base instead: %w", e.Driver.Name(), machine.ErrUnsupported)
 	}
 	if opts.GuestOS == "" && len(caps.Install) == 1 {
@@ -753,7 +756,7 @@ func (e *Engine) Install(ctx context.Context, name string, opts InstallOptions) 
 		}
 		media = abs
 	}
-	inst, err := e.Driver.Install(ctx, machine.InstallSpec{
+	inst, err := installer.Install(ctx, machine.InstallSpec{
 		GuestOS: opts.GuestOS, Media: media, Edition: opts.Edition,
 		DiskBytes: opts.DiskBytes, CPUs: opts.CPUs, Memory: opts.Memory,
 		Agent: agent, Options: opts.Options, GUI: opts.GUI, Log: opts.Log,

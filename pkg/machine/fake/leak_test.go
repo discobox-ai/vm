@@ -60,12 +60,23 @@ func (d *failingDestroy) Destroy(ctx context.Context, inst machine.Instance) err
 	return d.Driver.Destroy(ctx, inst)
 }
 
+// The cache methods are the wrapped driver's: machine.Cacher is optional,
+// so embedding machine.Driver alone would hide them.
+
+func (d *failingDestroy) Caches(ctx context.Context) ([]machine.Cache, error) {
+	return d.Driver.(machine.Cacher).Caches(ctx)
+}
+
+func (d *failingDestroy) SaveCache(ctx context.Context, inst machine.Instance, save machine.CacheSave) (machine.Cache, error) {
+	return d.Driver.(machine.Cacher).SaveCache(ctx, inst, save)
+}
+
 func (d *failingDestroy) DeleteCache(ctx context.Context, key string) error {
 	caches, err := d.Caches(ctx)
 	if err == nil && slices.ContainsFunc(caches, func(c machine.Cache) bool { return c.Key == key }) && d.refuse("cache "+key) {
 		return errHeldOpen
 	}
-	return d.Driver.DeleteCache(ctx, key)
+	return d.Driver.(machine.Cacher).DeleteCache(ctx, key)
 }
 
 // TestConformanceFailsWhenItLeavesAVMBehind runs the suite, in a process of

@@ -113,11 +113,6 @@ func (d *Driver) Check(ctx context.Context) error {
 	return err
 }
 
-// Install is not offered: a fresh VM runs the driver's base instead.
-func (*Driver) Install(context.Context, machine.InstallSpec, string) (machine.Instance, error) {
-	return machine.Instance{}, fmt.Errorf("archil: a fresh VM runs an OCI image instead: %w", machine.ErrUnsupported)
-}
-
 // waitFor polls a sandbox until it is in one of states. A failed sandbox, or
 // one gone, is an error.
 func (a *api) waitFor(ctx context.Context, id string, states ...string) (sandbox, error) {
@@ -888,15 +883,4 @@ func (*Driver) IssuedKeys(context.Context, string) ([]machine.Key, error) { retu
 // RevokeKey has issued nothing to revoke.
 func (*Driver) RevokeKey(context.Context, machine.Key) error {
 	return fmt.Errorf("archil: it issues no keys: %w", machine.ErrCannotIssue)
-}
-
-// Caches lists none: the cache volume is deferred (ADR 26-11-02-180).
-func (*Driver) Caches(context.Context) ([]machine.Cache, error) { return nil, nil }
-
-func (*Driver) SaveCache(context.Context, machine.Instance, machine.CacheSave) (machine.Cache, error) {
-	return machine.Cache{}, fmt.Errorf("archil: a cache volume: %w", machine.ErrUnsupported)
-}
-
-func (*Driver) DeleteCache(context.Context, string) error {
-	return fmt.Errorf("archil: a cache volume: %w", machine.ErrUnsupported)
 }

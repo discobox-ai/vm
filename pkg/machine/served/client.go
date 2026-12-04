@@ -89,11 +89,6 @@ func (d *Driver) Check(ctx context.Context) error {
 	return nil
 }
 
-// Install is never served.
-func (d *Driver) Install(context.Context, machine.InstallSpec, string) (machine.Instance, error) {
-	return machine.Instance{}, fmt.Errorf("served: install is never served: %w", machine.ErrUnsupported)
-}
-
 // Create makes a VM on the server, which finds its From by name in its
 // pool, and starts it there where spec.Start asks, as Start does. A cache
 // volume is refused: caches are not served; and a window, as Start refuses
@@ -251,19 +246,6 @@ func (d *Driver) Listen(ctx context.Context, inst machine.Instance) (string, err
 func (d *Driver) Service(ctx context.Context, inst machine.Instance) (machine.Service, error) {
 	var service machine.Service
 	return service, d.call(ctx, http.MethodGet, vmPath(inst.Name, "/service"), nil, &service)
-}
-
-// Caches lists none: caches are never served.
-func (d *Driver) Caches(context.Context) ([]machine.Cache, error) { return nil, nil }
-
-// SaveCache is never served.
-func (d *Driver) SaveCache(context.Context, machine.Instance, machine.CacheSave) (machine.Cache, error) {
-	return machine.Cache{}, fmt.Errorf("served: caches are never served: %w", machine.ErrUnsupported)
-}
-
-// DeleteCache is never served.
-func (d *Driver) DeleteCache(context.Context, string) error {
-	return fmt.Errorf("served: caches are never served: %w", machine.ErrUnsupported)
 }
 
 // IssueKey is never served: the channel is the client's credential.

@@ -187,11 +187,6 @@ func (d *Driver) prefix() string { return machine.ResourcePrefix(namePrefix, d.p
 // machineName is a VM's machine, and a committed VM's snapshot.
 func (d *Driver) machineName(name string) string { return d.prefix() + name }
 
-// Install is not offered: a fresh VM starts from boxd's image instead.
-func (*Driver) Install(context.Context, machine.InstallSpec, string) (machine.Instance, error) {
-	return machine.Instance{}, fmt.Errorf("boxd: installs nothing from media; create a fresh VM from its image: %w", machine.ErrUnsupported)
-}
-
 // baseImage is the image a fresh VM is made from: the driver's configured
 // one, or boxd's default.
 func (d *Driver) baseImage(ctx context.Context, api boxdapi.BoxdApiClient) (string, error) {

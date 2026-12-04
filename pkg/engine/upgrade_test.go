@@ -47,7 +47,7 @@ func TestUpgrade(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bare, err := engine.Open(noVolumes{driver}, "")
+	bare, err := engine.Open(noVolumes{driver.(*local.Driver)}, "")
 	if err != nil {
 		t.Fatal(err)
 	}

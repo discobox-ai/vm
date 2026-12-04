@@ -932,12 +932,6 @@ type Driver interface {
 	// fix.
 	Check(ctx context.Context) error
 
-	// Install makes the VM name from installation media, committed (the
-	// caller records it), and returns it as the provider keeps it. A name the pool already has is
-	// ErrExists. A driver that does not list Capabilities.Install returns
-	// ErrUnsupported.
-	Install(ctx context.Context, spec InstallSpec, name string) (Instance, error)
-
 	// Create makes a VM: a copy-on-write copy of the committed VM
 	// spec.From, or a fresh one from the driver's base, that boots from
 	// power-off with a machine identity of its own. It is stopped when
@@ -1033,20 +1027,6 @@ type Driver interface {
 	// data volume: Upgrade again with the same from finishes it, Destroy
 	// removes it, and Boot and Start refuse it until one of them has.
 	Upgrade(ctx context.Context, inst Instance, from *Instance) (Instance, error)
-	// View opens a window in this process on running inst's desktop,
-	// titled title, and returns once someone closes it, ctx is done, or the
-	// instance stops: from any process, not only the one that booted it
-	// with BootOptions.GUI. A driver that does not report Capabilities.View
-	// returns ErrUnsupported.
-	View(ctx context.Context, inst Instance, title string) error
-	// ViewInstall opens a window in this process on an install in progress
-	// in another (Install), from its first logon on: the install of the VM
-	// name, or, when name is empty, the only one. It returns once someone
-	// closes it, ctx is done, or the install stops booting its guest. None
-	// in progress is ErrNotFound; one not booted yet, or done booting, is
-	// ErrNotRunning. Waiting for a desktop to show is reported to log. A
-	// driver that does not report Capabilities.View returns ErrUnsupported.
-	ViewInstall(ctx context.Context, name, title string, log io.Writer) error
 	// Listen is the address a program in the instance's guest listens on
 	// for its service, in guest.Listen's form: vsock:PORT (AF_VSOCK on vz,
 	// the hvsocket service ID of the port on hcs), tcp:ADDR. It is the same
@@ -1062,21 +1042,6 @@ type Driver interface {
 	// URLCapabilities.Credential mints a credential at each call, so only a
 	// caller that means to reach the service calls it.
 	Service(ctx context.Context, inst Instance) (Service, error)
-
-	// Caches lists the pool's cache keys, each with its current
-	// generation. A driver that does not list VolumeCache lists none.
-	Caches(ctx context.Context) ([]Cache, error)
-	// SaveCache snapshots stopped inst's cache volume as a new generation
-	// and points save.Key at it, keeping the instance and its volume. A
-	// guarded save whose key does not hold the generation it expects is
-	// ErrCacheMoved, and saves nothing. The key's old generation is removed
-	// once nothing needs it. A driver that does not list VolumeCache returns
-	// ErrUnsupported.
-	SaveCache(ctx context.Context, inst Instance, save CacheSave) (Cache, error)
-	// DeleteCache drops a cache key and the generations nothing else needs.
-	// A key already gone is not an error. A driver that does not list
-	// VolumeCache returns ErrUnsupported.
-	DeleteCache(ctx context.Context, key string) error
 
 	// IssueKey makes the narrowest key the driver can for another host to
 	// run this pool's machines with. An issued key expires, and cannot
@@ -1094,6 +1059,61 @@ type Driver interface {
 	// driver did not issue for this pool is refused. A driver with no
 	// keys returns ErrNoKey.
 	RevokeKey(ctx context.Context, key Key) error
+}
+
+// The interfaces below are a Driver's optional parts, which only a driver
+// that runs VMs on this host has. A driver that can never do one leaves it
+// out, rather than stubbing it with ErrUnsupported, and a caller finds it
+// with a type assertion. Capabilities still says what a driver does: one
+// that implements an interface refuses, with ErrUnsupported, what its
+// Capabilities does not list, as local's driver does on a hypervisor
+// without it. A type that wraps a Driver hides these unless it implements
+// them too.
+
+// Installer is a Driver that can install a guest from media.
+type Installer interface {
+	// Install makes the VM name from installation media, committed (the
+	// caller records it), and returns it as the provider keeps it. A name the pool already has is
+	// ErrExists. A driver that does not list Capabilities.Install for the
+	// guest OS returns ErrUnsupported.
+	Install(ctx context.Context, spec InstallSpec, name string) (Instance, error)
+}
+
+// Viewer is a Driver that can open a window on a guest's desktop.
+type Viewer interface {
+	// View opens a window in this process on running inst's desktop,
+	// titled title, and returns once someone closes it, ctx is done, or the
+	// instance stops: from any process, not only the one that booted it
+	// with BootOptions.GUI. A driver that does not report Capabilities.View
+	// returns ErrUnsupported.
+	View(ctx context.Context, inst Instance, title string) error
+	// ViewInstall opens a window in this process on an install in progress
+	// in another (Install), from its first logon on: the install of the VM
+	// name, or, when name is empty, the only one. It returns once someone
+	// closes it, ctx is done, or the install stops booting its guest. None
+	// in progress is ErrNotFound; one not booted yet, or done booting, is
+	// ErrNotRunning. Waiting for a desktop to show is reported to log. A
+	// driver that does not report Capabilities.View returns ErrUnsupported.
+	ViewInstall(ctx context.Context, name, title string, log io.Writer) error
+}
+
+// Cacher is a Driver that can keep cache volumes. A driver that is not one
+// has no caches.
+type Cacher interface {
+	// Caches lists the pool's cache keys, each with its current
+	// generation. A driver that does not list VolumeCache lists none.
+	Caches(ctx context.Context) ([]Cache, error)
+	// SaveCache snapshots stopped inst's cache volume as a new generation
+	// and points save.Key at it, keeping the instance and its volume. A
+	// guarded save whose key does not hold the generation it expects is
+	// ErrCacheMoved, and saves nothing. The key's old generation is removed
+	// once nothing needs it. A driver that does not list VolumeCache returns
+	// ErrUnsupported.
+	SaveCache(ctx context.Context, inst Instance, save CacheSave) (Cache, error)
+	// DeleteCache drops a cache key and the generations nothing else needs.
+	// A key already gone is not an error. A driver that does not list
+	// VolumeCache returns ErrUnsupported.
+	DeleteCache(ctx context.Context, key string) error
 }
 
 // HostListener is a running machine whose guest processes can connect out to

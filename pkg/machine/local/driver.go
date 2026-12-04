@@ -33,6 +33,13 @@ type Driver struct {
 }
 
 var (
+	_ machine.Driver    = (*Driver)(nil)
+	_ machine.Installer = (*Driver)(nil)
+	_ machine.Viewer    = (*Driver)(nil)
+	_ machine.Cacher    = (*Driver)(nil)
+)
+
+var (
 	_ machine.Driver = (*Driver)(nil)
 )
 

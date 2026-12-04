@@ -7,10 +7,13 @@ import (
 
 	"github.com/discobox-ai/vm/pkg/engine"
 	"github.com/discobox-ai/vm/pkg/machine"
+	"github.com/discobox-ai/vm/pkg/machine/local"
 )
 
 // noVolumes is a driver that attaches no volume.
-type noVolumes struct{ machine.Driver }
+// It embeds the local driver, not machine.Driver, so it keeps the
+// optional interfaces (machine.Installer) the engine finds by assertion.
+type noVolumes struct{ *local.Driver }
 
 func (n noVolumes) Capabilities() machine.Capabilities {
 	caps := n.Driver.Capabilities()
@@ -86,7 +89,7 @@ func TestSaveCacheGuards(t *testing.T) {
 // on the root disk instead.
 func TestVolumesRefused(t *testing.T) {
 	ctx := context.Background()
-	e, err := engine.Open(noVolumes{fakeDriver(t, t.TempDir(), "")}, "")
+	e, err := engine.Open(noVolumes{fakeDriver(t, t.TempDir(), "").(*local.Driver)}, "")
 	if err != nil {
 		t.Fatal(err)
 	}

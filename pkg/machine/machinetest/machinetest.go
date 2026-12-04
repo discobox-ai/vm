@@ -210,7 +210,11 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 		}
 		start.From = &from
 	case cfg.Install.GuestOS != "" && caps.Installs(cfg.Install.GuestOS):
-		installed, err := driver.Install(ctx, cfg.Install, newName())
+		installer, ok := driver.(machine.Installer)
+		if !ok {
+			t.Fatalf("the driver lists Capabilities.Install %v but is no machine.Installer", caps.Install)
+		}
+		installed, err := installer.Install(ctx, cfg.Install, newName())
 		if err != nil {
 			t.Fatalf("install: %v", err)
 		}
@@ -1785,13 +1789,19 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 				}
 				t.Fatalf("a driver that attaches no cache volume made an instance with one: %v, want ErrUnsupported", err)
 			}
-			if caches, err := driver.Caches(ctx); err != nil || len(caches) != 0 {
-				t.Fatalf("a driver that attaches no cache volume lists caches %+v: %v", caches, err)
-			}
-			if err := driver.DeleteCache(ctx, key); !errors.Is(err, machine.ErrUnsupported) {
-				t.Fatalf("a driver that attaches no cache volume deletes one: %v, want ErrUnsupported", err)
+			if cacher, ok := driver.(machine.Cacher); ok {
+				if caches, err := cacher.Caches(ctx); err != nil || len(caches) != 0 {
+					t.Fatalf("a driver that attaches no cache volume lists caches %+v: %v", caches, err)
+				}
+				if err := cacher.DeleteCache(ctx, key); !errors.Is(err, machine.ErrUnsupported) {
+					t.Fatalf("a driver that attaches no cache volume deletes one: %v, want ErrUnsupported", err)
+				}
 			}
 			t.Skip("the driver attaches no cache volume")
+		}
+		cacher, ok := driver.(machine.Cacher)
+		if !ok {
+			t.Fatal("the driver lists VolumeCache but is no machine.Cacher")
 		}
 		t.Cleanup(func() {
 			deleteCache(t, driver, key)
@@ -1820,17 +1830,17 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 		absent(t, peer, dir+"/cache.txt", "a live peer's cache volume")
 		shutdown(t, peer)
 		shutdown(t, m)
-		if _, err := driver.SaveCache(ctx, first, machine.CacheSave{Key: key, Guarded: true, IfGeneration: "x"}); !errors.Is(err, machine.ErrCacheMoved) {
+		if _, err := cacher.SaveCache(ctx, first, machine.CacheSave{Key: key, Guarded: true, IfGeneration: "x"}); !errors.Is(err, machine.ErrCacheMoved) {
 			t.Fatalf("a save guarded on a generation the key never held: %v, want ErrCacheMoved", err)
 		}
-		saved, err := driver.SaveCache(ctx, first, machine.CacheSave{Key: key, Guarded: true})
+		saved, err := cacher.SaveCache(ctx, first, machine.CacheSave{Key: key, Guarded: true})
 		if err != nil || saved.Key != key || saved.Generation == "" {
 			t.Fatalf("save the first instance's cache: %+v, %v", saved, err)
 		}
-		if _, err := driver.SaveCache(ctx, first, machine.CacheSave{Key: key, Guarded: true}); !errors.Is(err, machine.ErrCacheMoved) {
+		if _, err := cacher.SaveCache(ctx, first, machine.CacheSave{Key: key, Guarded: true}); !errors.Is(err, machine.ErrCacheMoved) {
 			t.Fatalf("a save guarded on no generation once the key holds one: %v, want ErrCacheMoved", err)
 		}
-		caches, err := driver.Caches(ctx)
+		caches, err := cacher.Caches(ctx)
 		if err != nil || !slices.ContainsFunc(caches, func(c machine.Cache) bool { return c.Key == key && c.Generation == saved.Generation }) {
 			t.Fatalf("caches %+v do not list %s at %s: %v", caches, key, saved.Generation, err)
 		}
@@ -1851,13 +1861,13 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 		absent(t, m, dir+"/cache.txt", "another key's cache volume")
 		shutdown(t, m)
 
-		if err := driver.DeleteCache(ctx, key); err != nil {
+		if err := cacher.DeleteCache(ctx, key); err != nil {
 			t.Fatalf("delete cache %s: %v", key, err)
 		}
-		if err := driver.DeleteCache(ctx, key); err != nil {
+		if err := cacher.DeleteCache(ctx, key); err != nil {
 			t.Fatalf("delete cache %s again: %v", key, err)
 		}
-		caches, err = driver.Caches(ctx)
+		caches, err = cacher.Caches(ctx)
 		if err != nil || slices.ContainsFunc(caches, func(c machine.Cache) bool { return c.Key == key }) {
 			t.Fatalf("caches %+v still list %s once it is deleted: %v", caches, key, err)
 		}
@@ -1866,7 +1876,7 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 			t.Fatalf("an instance's cache volume reads %q once its key is deleted", got)
 		}
 		shutdown(t, m)
-		saved, err = driver.SaveCache(ctx, second, machine.CacheSave{Key: other})
+		saved, err = cacher.SaveCache(ctx, second, machine.CacheSave{Key: other})
 		if err != nil || saved.Key != other {
 			t.Fatalf("save an instance's cache to another key: %+v, %v", saved, err)
 		}
@@ -2177,7 +2187,11 @@ func remove(t *testing.T, d machine.Driver, inst machine.Instance) {
 // driver could not.
 func deleteCache(t *testing.T, d machine.Driver, key string) {
 	t.Helper()
-	if err := d.DeleteCache(context.Background(), key); err != nil && !errors.Is(err, machine.ErrNotFound) {
+	cacher, ok := d.(machine.Cacher)
+	if !ok {
+		return
+	}
+	if err := cacher.DeleteCache(context.Background(), key); err != nil && !errors.Is(err, machine.ErrNotFound) {
 		t.Errorf("delete cache %s: %v", key, err)
 	}
 }
@@ -2242,7 +2256,11 @@ func sweep(t *testing.T, pools []sweptPool) {
 // deletes it.
 func sweepCaches(t *testing.T, d machine.Driver, ours func(key string) bool) {
 	t.Helper()
-	caches, err := d.Caches(context.Background())
+	cacher, ok := d.(machine.Cacher)
+	if !ok {
+		return
+	}
+	caches, err := cacher.Caches(context.Background())
 	if err != nil {
 		t.Errorf("list the pool for caches the suite left behind: %v", err)
 		return

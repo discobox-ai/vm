@@ -131,7 +131,10 @@ type Driver struct {
 	remote bool
 }
 
-var _ machine.Driver = (*Driver)(nil)
+var (
+	_ machine.Driver = (*Driver)(nil)
+	_ machine.Cacher = (*Driver)(nil)
+)
 
 // New returns a driver for the daemon its configuration (cfg.DriverConfig)
 // names (HostDaemon), reached through cfg.Dial, as NewWithDaemon does.
@@ -226,11 +229,6 @@ func (d *Driver) Check(ctx context.Context) error {
 type containerRef struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
-}
-
-// Install is not offered: a fresh VM is readied from the configured base.
-func (*Driver) Install(context.Context, machine.InstallSpec, string) (machine.Instance, error) {
-	return machine.Instance{}, fmt.Errorf("docker: create a fresh VM from the configured base (%s, such as debian:sid) instead: %w", machine.BaseEnv, machine.ErrUnsupported)
 }
 
 // ready makes the image a fresh VM runs: it pulls the base's image, installs

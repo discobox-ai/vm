@@ -227,8 +227,8 @@ func TestAllowListRefuses(t *testing.T) {
 	if state, err := c.State(ctx, inst); err != nil || state != machine.StateRunning {
 		t.Fatalf("a VM refused a pause: %q, %v; want running", state, err)
 	}
-	if _, err := c.Install(ctx, machine.InstallSpec{}, "x"); !errors.Is(err, machine.ErrUnsupported) {
-		t.Fatalf("install: %v, want it never served", err)
+	if _, ok := machine.Driver(c).(machine.Installer); ok {
+		t.Fatal("the client installs, which is never served")
 	}
 	if _, err := c.IssueKey(ctx, machine.IssueRequest{Name: "k"}); !errors.Is(err, machine.ErrNoKey) {
 		t.Fatalf("issue a key: %v, want it never served", err)
