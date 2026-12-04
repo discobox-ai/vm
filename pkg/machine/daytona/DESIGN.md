@@ -56,7 +56,11 @@ reach).
   the command's full logs whatever the stream did not give. Daytona's
   toolbox closes the stream about a second after a command ends, but not
   always (two readers share its end-of-log signal), so the stream alone is
-  never trusted to be whole (`TestAStalledStreamLosesNothing`).
+  never trusted to be whole (`TestAStalledStreamLosesNothing`). The logs are
+  JSON strings, which carry a byte that isn't UTF-8 only as U+FFFD, so they
+  make text whole and nothing else: binary output comes through the stream
+  byte for byte, and a stream that stops early in it fails the exec rather
+  than end it with replacements (`REVIEW.md`).
 - **Stdin is staged, and a command starts once it is closed.** What a
   caller writes is uploaded to `/var/tmp/dvm-stdin-*` as it is written;
   `CloseStdin` starts the command reading it (or `/dev/null` where nothing
