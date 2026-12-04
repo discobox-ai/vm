@@ -28,11 +28,17 @@ embeds the driver passes the same values in `machine.Config` instead (ADR
 |---|---|---|---|
 | `DAYTONA_API_KEY` | | yes | A Daytona API key, sent as a bearer token. Never commit it. |
 | `DAYTONA_REGION` | `--daytona-region` | yes | Where sandboxes are made: `us` or `eu`. |
-| `DISCO_VM_BASE` | | for a fresh VM | A Daytona snapshot of a Linux VM with systemd. With none, a fresh VM is refused. |
+| `DISCO_VM_BASE` | | for a fresh VM | A Daytona snapshot of a Linux VM with systemd, available in `DAYTONA_REGION`. With none, a fresh VM is refused. |
 | `DAYTONA_BASE_URL` | `--daytona-base-url` | no | Another API in place of Daytona's, for a test. It is sent the key. |
 
 `test:daytona` checks the first three before it runs, and `TestConformance`
 skips unless all three are set.
+
+Make the base yourself: a snapshot of class `linux-vm`, available in the
+driver's region (`POST /api/snapshots` with `sandboxClass: linux-vm` and
+`regionId`, which needs a key that may write snapshots). Daytona's shared VM
+snapshots (`daytona-vm` and its sizes) were refused as "not available in
+region" in every region tried on Dec 4, 2026.
 
 ## What Daytona is
 
