@@ -36,6 +36,9 @@ func init() {
 const (
 	// waitLimit bounds each wait for a sandbox to change state.
 	waitLimit = 10 * time.Minute
+	// commitLimit bounds a commit's wait for its snapshot, which copies
+	// the sandbox's filesystem.
+	commitLimit = 30 * time.Minute
 	// pollEvery is how often a wait reads the sandbox again.
 	pollEvery = time.Second
 )
@@ -78,12 +81,15 @@ func New(cfg machine.Config) (*Driver, error) {
 
 func (*Driver) Name() string { return "daytona" }
 
-// Capabilities are this first version's: a container sandbox made, listed, started,
-// stopped, and destroyed, and reached through its toolbox. Commit, pause,
-// the egress fence, and the service's URLs are not done yet (DESIGN.md).
+// Capabilities are this first version's: a container sandbox made (fresh,
+// or from a committed VM), listed, started,
+// stopped, committed, and destroyed, and reached through its toolbox.
+// Pause, the egress fence, and the service's URLs are not done yet
+// (DESIGN.md).
 func (*Driver) Capabilities() machine.Capabilities {
 	return machine.Capabilities{
 		GuestOS: []machine.OS{machine.Linux},
+		Commit:  true,
 		Keys:    machine.KeyCapabilities{Mode: machine.KeysNone},
 	}
 }
@@ -111,10 +117,19 @@ func (d *Driver) Create(ctx context.Context, spec machine.InstanceSpec) (machine
 	} else if !errors.Is(err, machine.ErrNotFound) {
 		return machine.Instance{}, err
 	}
+	base, labels := d.base, d.labels(spec.Name)
+	if spec.From != nil {
+		// A VM from a committed one is a sandbox of its snapshot.
+		snap, err := d.findCommitted(ctx, spec.From.Name)
+		if err != nil {
+			return machine.Instance{}, err
+		}
+		base, labels[labelFrom] = snap.Name, spec.From.Name
+	}
 	sb, err := d.api.createSandbox(ctx, createSandbox{
 		Name:               d.sandboxName(spec.Name),
-		Snapshot:           d.base,
-		Labels:             d.labels(spec.Name),
+		Snapshot:           base,
+		Labels:             labels,
 		Target:             d.region,
 		AutoStopInterval:   0,
 		AutoPauseInterval:  0,
@@ -145,7 +160,7 @@ func (d *Driver) Create(ctx context.Context, spec machine.InstanceSpec) (machine
 		// The base is a snapshot of a Linux VM or of Windows, or Daytona
 		// didn't say: a VM is a container sandbox, whose capabilities are
 		// the driver's (ADR 26-12-03-271 §1).
-		return undo(fmt.Errorf("daytona: create %s: base %q makes a sandbox of class %q, not %s: %w", spec.Name, d.base, sb.Class, classContainer, machine.ErrUnsupported))
+		return undo(fmt.Errorf("daytona: create %s: base %q makes a sandbox of class %q, not %s: %w", spec.Name, base, sb.Class, classContainer, machine.ErrUnsupported))
 	}
 	if spec.Start == nil {
 		if err := d.api.stop(ctx, sb.ID, false); err != nil {
@@ -166,8 +181,8 @@ func (d *Driver) refuse(spec machine.InstanceSpec) error {
 	}
 	caps := d.Capabilities()
 	switch {
-	case spec.From != nil:
-		return fmt.Errorf("daytona: a VM from a committed one: %w", machine.ErrUnsupported)
+	case spec.From != nil && machine.OtherPool(spec.From.Pool, d.pool):
+		return fmt.Errorf("daytona: a VM from another pool's (%s): %w", spec.From.Pool, machine.ErrUnsupported)
 	case len(spec.Forwards) > 0:
 		return fmt.Errorf("daytona: forwards: %w", machine.ErrUnsupported)
 	case spec.Bare:
@@ -193,10 +208,45 @@ func (d *Driver) refuse(spec machine.InstanceSpec) error {
 // the pool's.
 func (d *Driver) Instance(ctx context.Context, name string) (machine.Instance, error) {
 	sb, err := d.find(ctx, name)
+	if errors.Is(err, machine.ErrNotFound) {
+		snap, cerr := d.findCommitted(ctx, name)
+		if cerr != nil {
+			return machine.Instance{}, cerr
+		}
+		return d.committed(snap), nil
+	}
 	if err != nil {
 		return machine.Instance{}, err
 	}
 	return d.instance(sb), nil
+}
+
+// findCommitted is the active snapshot of a committed VM, or
+// machine.ErrNotFound.
+func (d *Driver) findCommitted(ctx context.Context, name string) (snapshot, error) {
+	if machine.ValidateName(name) != nil {
+		return snapshot{}, fmt.Errorf("daytona: VM %s: %w", name, machine.ErrNotFound)
+	}
+	snap, ok, err := d.api.snapshotNamed(ctx, d.sandboxName(name))
+	switch {
+	case err != nil:
+		return snapshot{}, err
+	case !ok || snap.State != snapshotActive:
+		return snapshot{}, fmt.Errorf("daytona: VM %s: %w", name, machine.ErrNotFound)
+	}
+	return snap, nil
+}
+
+// refuseCommitted is machine.ErrCommitted where inst is a committed VM,
+// which has no sandbox to run, and err otherwise.
+func (d *Driver) refuseCommitted(ctx context.Context, inst machine.Instance, err error) error {
+	if !errors.Is(err, machine.ErrNotFound) {
+		return err
+	}
+	if snap, cerr := d.findCommitted(ctx, inst.Name); cerr == nil && (inst.ID == "" || snap.ID == inst.ID) {
+		return fmt.Errorf("daytona: VM %s is a snapshot: %w", inst.Name, machine.ErrCommitted)
+	}
+	return err
 }
 
 // find is the sandbox of a VM, or machine.ErrNotFound.
@@ -225,6 +275,21 @@ func (d *Driver) Instances(ctx context.Context) ([]machine.Instance, error) {
 		}
 		out = append(out, d.instance(sb))
 	}
+	// The pool's committed VMs: its active snapshots. One that shares its
+	// name with a sandbox is a commit in flight, which only its sandbox
+	// stands for.
+	snaps, err := d.api.snapshots(ctx, d.sandboxName(""))
+	if err != nil {
+		return nil, err
+	}
+	for _, snap := range snaps {
+		name := strings.TrimPrefix(snap.Name, d.sandboxName(""))
+		if snap.State != snapshotActive || machine.ValidateName(name) != nil ||
+			slices.ContainsFunc(out, func(i machine.Instance) bool { return i.Name == name }) {
+			continue
+		}
+		out = append(out, d.committed(snap))
+	}
 	slices.SortFunc(out, func(a, b machine.Instance) int { return strings.Compare(a.Name, b.Name) })
 	return out, nil
 }
@@ -234,7 +299,7 @@ func (d *Driver) Instances(ctx context.Context) ([]machine.Instance, error) {
 func (d *Driver) Destroy(ctx context.Context, inst machine.Instance) error {
 	sb, err := d.find(ctx, inst.Name)
 	if errors.Is(err, machine.ErrNotFound) {
-		return nil
+		return d.destroyCommitted(ctx, inst)
 	}
 	if err != nil {
 		return err
@@ -242,7 +307,54 @@ func (d *Driver) Destroy(ctx context.Context, inst machine.Instance) error {
 	if err := d.api.deleteSandbox(ctx, sb.ID); err != nil && !isNotFound(err) {
 		return fmt.Errorf("daytona: destroy %s: %w", inst.Name, err)
 	}
-	return d.waitGone(ctx, sb.ID)
+	if err := d.waitGone(ctx, sb.ID); err != nil {
+		return err
+	}
+	// A snapshot of the name that isn't active is the sandbox's own Commit
+	// in flight, which nothing lists: it goes with the sandbox. An active
+	// one is a Commit that finished, the committed VM, which stays.
+	snap, ok, err := d.api.snapshotNamed(ctx, d.sandboxName(inst.Name))
+	if err != nil || !ok || snap.State == snapshotActive {
+		return err
+	}
+	return d.deleteSnapshot(ctx, inst.Name, snap.ID)
+}
+
+// destroyCommitted deletes a committed VM's snapshot, and returns once
+// Daytona no longer lists it; one already gone is not an error. A VM made
+// from it keeps a filesystem of its own (a sandbox is made from a snapshot,
+// not over it; not seen on Daytona).
+func (d *Driver) destroyCommitted(ctx context.Context, inst machine.Instance) error {
+	// A name no VM can have has no snapshot to delete.
+	if valid := machine.ValidateName(inst.Name) == nil; !valid {
+		return nil
+	}
+	snap, ok, err := d.api.snapshotNamed(ctx, d.sandboxName(inst.Name))
+	if err != nil || !ok || inst.ID != "" && snap.ID != inst.ID {
+		return err
+	}
+	return d.deleteSnapshot(ctx, inst.Name, snap.ID)
+}
+
+// deleteSnapshot deletes a snapshot and waits, up to waitLimit, until the
+// listing no longer has it.
+func (d *Driver) deleteSnapshot(ctx context.Context, name, id string) error {
+	if err := d.api.deleteSnapshot(ctx, id); err != nil && !isNotFound(err) {
+		return fmt.Errorf("daytona: destroy %s: delete its snapshot: %w", name, err)
+	}
+	ctx, cancel := context.WithTimeout(ctx, waitLimit)
+	defer cancel()
+	for {
+		_, ok, err := d.api.snapshotNamed(ctx, d.sandboxName(name))
+		if err != nil || !ok {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("daytona: destroy %s: its snapshot is still listed: %w", name, ctx.Err())
+		case <-time.After(d.poll):
+		}
+	}
 }
 
 // Boot starts a stopped VM and returns once Daytona says it runs. A paused
@@ -250,7 +362,7 @@ func (d *Driver) Destroy(ctx context.Context, inst machine.Instance) error {
 func (d *Driver) Boot(ctx context.Context, inst machine.Instance, opts machine.BootOptions) (machine.Machine, error) {
 	sb, err := d.find(ctx, inst.Name)
 	if err != nil {
-		return nil, err
+		return nil, d.refuseCommitted(ctx, inst, err)
 	}
 	if paused(sb.State) {
 		return nil, fmt.Errorf("daytona: VM %s: %w", inst.Name, machine.ErrPaused)
@@ -267,7 +379,7 @@ func (d *Driver) Start(ctx context.Context, inst machine.Instance, opts machine.
 	}
 	sb, err := d.find(ctx, inst.Name)
 	if err != nil {
-		return nil, err
+		return nil, d.refuseCommitted(ctx, inst, err)
 	}
 	if sb.State != stateStarted {
 		// A start or resume already under way is waited for, not asked
@@ -285,10 +397,15 @@ func (d *Driver) Start(ctx context.Context, inst machine.Instance, opts machine.
 }
 
 // State is the sandbox's power state as Daytona has it: started is running,
-// paused or pausing is paused, and anything else is stopped.
+// paused or pausing is paused, and anything else is stopped, as a committed
+// VM is.
 func (d *Driver) State(ctx context.Context, inst machine.Instance) (machine.State, error) {
 	sb, err := d.find(ctx, inst.Name)
 	if err != nil {
+		// A committed VM reads stopped: it never runs.
+		if errors.Is(d.refuseCommitted(ctx, inst, err), machine.ErrCommitted) {
+			return machine.StateStopped, nil
+		}
 		return "", err
 	}
 	switch {
@@ -300,11 +417,15 @@ func (d *Driver) State(ctx context.Context, inst machine.Instance) (machine.Stat
 	return machine.StateStopped, nil
 }
 
-// Attach is the VM's running machine, machine.ErrNotRunning, or
-// machine.ErrPaused.
+// Attach is the VM's running machine, machine.ErrNotRunning (a committed
+// VM's too), or machine.ErrPaused.
 func (d *Driver) Attach(ctx context.Context, inst machine.Instance) (machine.Machine, error) {
 	sb, err := d.find(ctx, inst.Name)
 	if err != nil {
+		// A committed VM is not running, and never will be.
+		if err := d.refuseCommitted(ctx, inst, err); errors.Is(err, machine.ErrCommitted) {
+			return nil, fmt.Errorf("%w: %w", machine.ErrNotRunning, err)
+		}
 		return nil, err
 	}
 	switch {
@@ -324,9 +445,56 @@ var starting = map[string]bool{
 
 func paused(state string) bool { return state == statePaused || state == statePausing }
 
-// Commit is not done yet: Capabilities does not report it (DESIGN.md).
-func (*Driver) Commit(context.Context, machine.Instance) (machine.Instance, error) {
-	return machine.Instance{}, fmt.Errorf("daytona: commit: %w", machine.ErrUnsupported)
+// Commit snapshots the stopped VM's sandbox under its own name
+// (dvm-<pool>--<name>), waits for the snapshot to be active, and deletes the
+// sandbox: the snapshot is the committed VM, listed, found by its name, and
+// what VMs created from it are made of (ADR 26-12-03-271 §3). A running VM
+// is refused, and so is a committed one, which has no sandbox.
+func (d *Driver) Commit(ctx context.Context, inst machine.Instance) (machine.Instance, error) {
+	sb, err := d.find(ctx, inst.Name)
+	if err != nil {
+		return machine.Instance{}, d.refuseCommitted(ctx, inst, err)
+	}
+	if sb.State != stateStopped {
+		return machine.Instance{}, fmt.Errorf("daytona: commit needs a stopped VM; %s is %s", inst.Name, sb.State)
+	}
+	name := d.sandboxName(inst.Name)
+	if err := d.api.snapshotSandbox(ctx, sb.ID, name); err != nil {
+		return machine.Instance{}, fmt.Errorf("daytona: commit %s: %w", inst.Name, err)
+	}
+	snap, err := d.waitSnapshot(ctx, name)
+	if err != nil {
+		return machine.Instance{}, fmt.Errorf("daytona: commit %s: %w", inst.Name, err)
+	}
+	// The snapshot is the VM now. A sandbox a delete that fails leaves is
+	// removed with it (Destroy).
+	if err := d.api.deleteSandbox(ctx, sb.ID); err == nil || isNotFound(err) {
+		_ = d.waitGone(ctx, sb.ID)
+	}
+	return d.committed(snap), nil
+}
+
+// waitSnapshot reads the snapshot of name until it is active, and fails on
+// an error state or after commitLimit.
+func (d *Driver) waitSnapshot(ctx context.Context, name string) (snapshot, error) {
+	ctx, cancel := context.WithTimeout(ctx, commitLimit)
+	defer cancel()
+	for {
+		snap, ok, err := d.api.snapshotNamed(ctx, name)
+		switch {
+		case err != nil:
+			return snap, err
+		case ok && snap.State == snapshotActive:
+			return snap, nil
+		case ok && (snap.State == "error" || snap.State == "build_failed"):
+			return snap, fmt.Errorf("snapshot %s is %s: %s", name, snap.State, snap.ErrorReason)
+		}
+		select {
+		case <-ctx.Done():
+			return snap, fmt.Errorf("snapshot %s is still %q, not active: %w", name, snap.State, ctx.Err())
+		case <-time.After(d.poll):
+		}
+	}
 }
 
 // Upgrade is refused: the driver lists no data volume to keep across one.
@@ -353,7 +521,7 @@ func (*Driver) Listen(context.Context, machine.Instance) (string, error) {
 // (DESIGN.md).
 func (d *Driver) Service(ctx context.Context, inst machine.Instance) (machine.Service, error) {
 	if _, err := d.find(ctx, inst.Name); err != nil {
-		return machine.Service{}, err
+		return machine.Service{}, d.refuseCommitted(ctx, inst, err)
 	}
 	return machine.Service{}, nil
 }
@@ -391,10 +559,24 @@ func (d *Driver) instance(sb sandbox) machine.Instance {
 		ID:      sb.ID,
 		Name:    sb.Labels[labelInstance],
 		Pool:    d.pool,
+		From:    sb.Labels[labelFrom],
 		GuestOS: machine.Linux,
 		CPUs:    sb.CPU,
 		Memory:  sb.MemoryGiB << 30,
 		Created: sb.CreatedAt,
+	}
+}
+
+// committed is a committed VM as its snapshot reports it.
+func (d *Driver) committed(snap snapshot) machine.Instance {
+	return machine.Instance{
+		ID:      snap.ID,
+		Name:    strings.TrimPrefix(snap.Name, d.sandboxName("")),
+		Pool:    d.pool,
+		GuestOS: machine.Linux,
+		CPUs:    snap.CPU,
+		Memory:  snap.MemoryGiB << 30,
+		Created: snap.CreatedAt,
 	}
 }
 

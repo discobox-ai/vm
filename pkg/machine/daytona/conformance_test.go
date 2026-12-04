@@ -52,6 +52,9 @@ func TestConformanceFakeAPI(t *testing.T) {
 		for _, sb := range f.sandboxes {
 			t.Errorf("sandbox %s (%s) was left behind", sb.Name, sb.State)
 		}
+		for _, s := range f.snaps {
+			t.Errorf("snapshot %s (%s) was left behind", s.Name, s.State)
+		}
 	})
 	d := f.driver(t)
 	d.pool = machine.DefaultPool
