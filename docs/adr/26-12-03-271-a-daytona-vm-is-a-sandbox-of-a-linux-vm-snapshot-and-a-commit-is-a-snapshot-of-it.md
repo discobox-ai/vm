@@ -11,7 +11,8 @@ driver's base, reached through Daytona's toolbox, with commit, pause, URLs,
 the egress fence and issued keys left off. It passes `machinetest` against
 a fake API (`TestConformanceFakeAPI`), and has not run against Daytona.
 The owner ruled on Dec 3, 2026 for Daytona's VM sandboxes, not its
-containers (§1).
+containers (§1), and confirmed it on Dec 4, 2026: microVMs only, unless a
+customer pays for containers.
 
 The triage on #262 asks for a design before the driver goes further. What
 follows is read from Daytona's two OpenAPI documents (the control plane,
@@ -101,7 +102,8 @@ settled it for archil, whose guests did not).
   not systemd: the driver would need archil's supervisor route
   (26-11-20-447) to meet the engine and discobox. A pool that wants
   containers can still be served later by a second class in the
-  configuration, once §1 is proven.
+  configuration, once §1 is proven, and only if a customer pays for it
+  (the owner, Dec 4, 2026).
 - **Take whatever class the base has.** A VM's capabilities would then
   depend on its base, and `Capabilities` is the driver's, not the VM's.
 - **Commit as a fork.** A fork is a running sandbox, not a committed VM
@@ -120,8 +122,11 @@ settled it for archil, whose guests did not).
 ## Consequences
 
 - A daytona pool needs a `linux-vm` snapshot of its own as its base,
-  with systemd for discobox, and an organization allowed `linux-vm`
-  sandboxes.
+  with systemd for discobox, made available in the driver's region
+  (`CreateSnapshot.regionId`), and an organization allowed `linux-vm`
+  sandboxes. Daytona's shared VM snapshots (`daytona-vm` and its sizes)
+  were refused as "not available in region" in every region an
+  organization was offered (Dec 4, 2026), so they can't be relied on.
 - The conformance suite against Daytona (`go tool task test:daytona`)
   needs an account's key, so it runs where one is set (the owner's nightly
   provider runs), not in GitHub's CI; `TestConformanceFakeAPI` runs
@@ -147,4 +152,5 @@ settled it for archil, whose guests did not).
 - **Streamed stdin.** Revisit if the toolbox's input call gains an end of
   input. Output streams already (§7), and exec has no terminal on any
   driver (26-12-03-648).
-- **Container sandboxes** as a second class, if a pool asks for them.
+- **Container sandboxes** as a second class, only if a customer pays for
+  them (the owner, Dec 4, 2026).
