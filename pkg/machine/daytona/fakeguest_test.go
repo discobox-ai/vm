@@ -35,6 +35,9 @@ type fakeGuests struct {
 	// holds it open, never closed: Daytona's toolbox may leave a stream
 	// open after its command has ended.
 	stall int
+	// refuse, when set, answers 500 to starting a command whose line it
+	// matches, as a toolbox that fails or a session deleted meanwhile does.
+	refuse func(line string) bool
 
 	mu       sync.Mutex
 	commands map[string]*fakeCommand         // by ID
@@ -166,6 +169,10 @@ func (g *fakeGuests) serve(f *fakeAPI, w http.ResponseWriter, r *http.Request, i
 		}
 		if err := decodeJSON(r, &body); err != nil {
 			http.Error(w, `{"error":"bad body"}`, http.StatusBadRequest)
+			return
+		}
+		if g.refuse != nil && g.refuse(body.Command) {
+			http.Error(w, `{"error":"refused"}`, http.StatusInternalServerError)
 			return
 		}
 		session := strings.TrimSuffix(strings.TrimPrefix(op, "/process/session/"), "/exec")

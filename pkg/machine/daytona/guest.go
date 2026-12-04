@@ -391,6 +391,9 @@ func (m *vm) CopyTo(ctx context.Context, dir string, tarStream io.Reader) error 
 		return fmt.Errorf("daytona: copy into %s: %w", dir, err)
 	}
 	if err := m.run(ctx, script(copyInScript, dir, tmp), io.Discard); err != nil {
+		// The script removes the tar itself, unless it never ran to its end:
+		// a cancel deletes its session, or the toolbox failed.
+		m.remove(tmp)
 		return fmt.Errorf("daytona: copy into %s: %w", dir, err)
 	}
 	return nil
@@ -401,6 +404,7 @@ func (m *vm) CopyTo(ctx context.Context, dir string, tarStream io.Reader) error 
 func (m *vm) CopyFrom(ctx context.Context, path string) (io.ReadCloser, error) {
 	tmp := "/var/tmp/dvm-copy-" + fsutil.RandomHex(8) + ".tar"
 	if err := m.run(ctx, script(copyOutScript, path, tmp), io.Discard); err != nil {
+		m.remove(tmp) // as CopyTo: the script may have made it and not ended
 		return nil, fmt.Errorf("daytona: copy from %s: %w", path, err)
 	}
 	body, err := m.d.api.download(ctx, m.sb, tmp)
@@ -411,9 +415,13 @@ func (m *vm) CopyFrom(ctx context.Context, path string) (io.ReadCloser, error) {
 	return &copyStream{ReadCloser: body, close: func() { m.remove(tmp) }}, nil
 }
 
-// remove deletes a guest file the driver made, ignoring a failure.
+// remove deletes a guest file the driver made, ignoring a failure. It
+// outlives the caller's context, which a cancel has ended, but not
+// callTimeout: a cleanup never holds its caller up for longer.
 func (m *vm) remove(path string) {
-	_ = m.run(context.Background(), machine.ExecRequest{Argv: []string{"rm", "-f", "--", path}}, io.Discard)
+	ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
+	defer cancel()
+	_ = m.run(ctx, machine.ExecRequest{Argv: []string{"rm", "-f", "--", path}}, io.Discard)
 }
 
 // copyStream is CopyFrom's tar, whose Close removes the guest's copy.
