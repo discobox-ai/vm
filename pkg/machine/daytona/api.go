@@ -12,6 +12,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -372,6 +373,77 @@ func (a *api) sandboxes(ctx context.Context, labels map[string]string) ([]sandbo
 		seen[page.NextCursor] = true
 		cursor = page.NextCursor
 	}
+}
+
+// snapshot is a Daytona snapshot (SnapshotDto): a committed VM's, named
+// dvm-<pool>--<name> as its sandbox was.
+type snapshot struct {
+	ID          string    `json:"id"`
+	Name        string    `json:"name"`
+	State       string    `json:"state"`
+	Class       string    `json:"sandboxClass"`
+	CPU         int       `json:"cpu"`
+	MemoryGiB   uint64    `json:"mem"`
+	CreatedAt   time.Time `json:"createdAt"`
+	ErrorReason string    `json:"errorReason"`
+}
+
+// The states of a snapshot the driver reads (SnapshotState).
+const (
+	snapshotActive   = "active"
+	snapshotRemoving = "removing"
+)
+
+// snapshotSandbox asks Daytona to snapshot the sandbox under name
+// (POST /api/sandbox/{id}/snapshot), which it does in the background.
+func (a *api) snapshotSandbox(ctx context.Context, id, name string) error {
+	return a.call(ctx, http.MethodPost, "/sandbox/"+url.PathEscape(id)+"/snapshot", nil, map[string]any{"name": name, "includeMemory": false}, nil)
+}
+
+// snapshots lists the organization's snapshots whose name starts with
+// prefix (GET /api/snapshots, every page). Daytona's name filter matches
+// anywhere in the name, so the prefix is checked here.
+func (a *api) snapshots(ctx context.Context, prefix string) ([]snapshot, error) {
+	var all []snapshot
+	for page := 1; ; page++ {
+		var answer struct {
+			Items      []snapshot `json:"items"`
+			TotalPages int        `json:"totalPages"`
+		}
+		query := url.Values{"name": {prefix}, "limit": {"100"}, "page": {strconv.Itoa(page)}}
+		if err := a.call(ctx, http.MethodGet, "/snapshots", query, nil, &answer); err != nil {
+			return nil, err
+		}
+		for _, s := range answer.Items {
+			if strings.HasPrefix(s.Name, prefix) {
+				all = append(all, s)
+			}
+		}
+		if page >= answer.TotalPages || len(answer.Items) == 0 {
+			return all, nil
+		}
+		if page >= 1000 {
+			return nil, fmt.Errorf("daytona: listing snapshots: more than %d pages", page)
+		}
+	}
+}
+
+// snapshotNamed is the snapshot of exactly name, or found false.
+func (a *api) snapshotNamed(ctx context.Context, name string) (snapshot, bool, error) {
+	all, err := a.snapshots(ctx, name)
+	if err != nil {
+		return snapshot{}, false, err
+	}
+	for _, s := range all {
+		if s.Name == name {
+			return s, true, nil
+		}
+	}
+	return snapshot{}, false, nil
+}
+
+func (a *api) deleteSnapshot(ctx context.Context, id string) error {
+	return a.call(ctx, http.MethodDelete, "/snapshots/"+url.PathEscape(id), nil, nil, nil)
 }
 
 // listed reports whether the listing still has the sandbox of id, other

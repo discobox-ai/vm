@@ -13,6 +13,9 @@ const (
 	// are.
 	labelPool     = "ai.discobox.vm.pool"
 	labelInstance = "ai.discobox.vm.instance"
+	// labelFrom names the committed VM a VM was created from
+	// (Instance.From).
+	labelFrom = "ai.discobox.vm.from"
 	// maxSandboxName keeps a sandbox's name a DNS label. Daytona's documents
 	// give no limit; this is an assumption until one is seen.
 	maxSandboxName = 63

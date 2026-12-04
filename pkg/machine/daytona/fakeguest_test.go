@@ -138,6 +138,9 @@ func (g *fakeGuests) bin() string { return filepath.Join(g.dir, ".bin") }
 
 func (g *fakeGuests) root(id string) string { return filepath.Join(g.dir, id) }
 
+// snapRoot is where a snapshot keeps the root it copied.
+func (g *fakeGuests) snapRoot(id string) string { return filepath.Join(g.dir, ".snapshots", id) }
+
 // made gives a new sandbox its root.
 func (g *fakeGuests) made(id string) error {
 	for _, dir := range []string{"var/tmp", "var/lib"} {
