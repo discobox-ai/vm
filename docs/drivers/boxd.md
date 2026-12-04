@@ -468,8 +468,7 @@ its listener on it.
   these show up only when something else suspends one.
 - A guest reboot (`Shutdown(reboot=true)`), which the driver turns into a stop
   and a start. Nothing in disco-vm sends one today.
-- That cancelling an Exec kills what sudo started in the guest, and a TTY
-  resize (`window_change`), which the CLI does not send yet.
+- That cancelling an Exec kills what sudo started in the guest.
 - Load. Each guest operation is one Exec call, waiting for a guest makes one
   a second, and a watched machine (one being stopped) makes one
   Exec and one `GetVm` call every 2s. Every engine call on an instance

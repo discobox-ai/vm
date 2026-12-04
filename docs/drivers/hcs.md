@@ -98,10 +98,7 @@ What building it found, beyond the recipes below:
   nowhere, so running as its account is unsupported, and the error says so
   (ADR 26-11-14-593). The process gets the linked elevated token and the
   profile loaded, and the account is granted the agent's window station and desktop (without which anything that loads
-  user32 fails with 0xC0000142). A TTY session as the account gets a console
-  of the account's own (`disco-vm console-host`): one the SYSTEM agent made
-  could be written to but not read back, which broke every PowerShell
-  progress bar.
+  user32 fails with 0xC0000142).
 - **Nested virtualization is on** for every VM (`Processor.ExposeVirtualizationExtensions`),
   so a guest runs WSL 2, Hyper-V, Windows Sandbox, or Docker Desktop. Memory
   stays `Virtual`-backed, committed as the guest touches it: nesting rules out
@@ -147,10 +144,6 @@ What building it found, beyond the recipes below:
   on a Home host (2026-11-02): the Remote Desktop window signs in with no
   prompt at the host's size, and the stream's window shows the desktop and
   takes the mouse and keyboard.
-- **A TTY session ignores end of input.** The client closes stdin when it has
-  none, and for a terminal that closed the whole pseudo console before the
-  process started (0xC0000142 again). This was a neutral server bug; on Unix it
-  hung up the pty.
 
 `pkg/machine/hcs/hcs_windows_test.go` is gated on an env var naming a
 committed VM that an install made (so CI skips it), and calls
@@ -307,10 +300,6 @@ restore) did **not** work on image VMs: HCS cold-booted instead.
 
 ## Guest-side work (`pkg/guest`, Windows files)
 
-- **ConPTY** in `pty_windows.go`: `CreatePseudoConsole`, then `CreateProcess`
-  with `PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE`. Close the pseudo console after the
-  process exits, or the output pipe never reaches EOF. guestexec's `OP_CONSOLE`
-  is the proven Rust version.
 - **runAs** in `user_windows.go`: use `WTSQueryUserToken` for a logged-on user,
   or `LogonUser` with credentials the unattend created.
 - **hvsocket listen** in `listen_windows.go`: this has to be verified inside a
