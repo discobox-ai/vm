@@ -262,6 +262,12 @@ func (f *fakeAPI) toolbox(w http.ResponseWriter, r *http.Request, id, op string)
 	case strings.Contains(op, "/command/"):
 		_, rest, _ := strings.Cut(op, "/command/")
 		n, logs := strings.CutSuffix(rest, "/logs")
+		if logs && r.URL.Query().Get("follow") == "true" {
+			// A scripted command has no stream: the driver makes its
+			// output whole from the logs, as when a stream never opens.
+			http.Error(w, `{"error":"no stream"}`, http.StatusNotFound)
+			return
+		}
 		i, _ := strconv.Atoi(n)
 		out, errOut, code := "", "", 0
 		if f.exec != nil {
@@ -575,5 +581,29 @@ func TestListingReadsEveryPage(t *testing.T) {
 	f.repeatCursor = true
 	if listed, err := d.Instances(ctx); err == nil {
 		t.Fatalf("a cursor that came back listed %d VMs and no error", len(listed))
+	}
+}
+
+// TestOutputOverTheAnswerCapIsWhole: a command's logs are not held to the
+// cap on Daytona's other answers (maxBody), so output past it is made whole
+// rather than fail once it was all given.
+func TestOutputOverTheAnswerCapIsWhole(t *testing.T) {
+	f := newFake(t)
+	d := f.driver(t)
+	ctx := context.Background()
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "a", Start: &machine.BootOptions{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := d.Attach(ctx, inst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	big := strings.Repeat("0123456789abcdef", (maxBody+1<<20)/16)
+	f.exec = func(string) (string, string, int) { return big, "", 0 }
+	var stdout bytes.Buffer
+	code, err := machine.Run(ctx, m, machine.ExecRequest{Argv: []string{"cat", "big.log"}}, nil, &stdout, io.Discard)
+	if err != nil || code != 0 || stdout.Len() != len(big) || stdout.String() != big {
+		t.Fatalf("exit %d %v, %d bytes of stdout, want %d", code, err, stdout.Len(), len(big))
 	}
 }
