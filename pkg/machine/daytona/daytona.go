@@ -157,6 +157,10 @@ func (d *Driver) refuse(spec machine.InstanceSpec) error {
 	switch {
 	case spec.From != nil:
 		return fmt.Errorf("daytona: a VM from a committed one: %w", machine.ErrUnsupported)
+	case d.base == "":
+		// Daytona's default snapshot is a container, with no systemd: a
+		// VM is a sandbox of a Linux VM snapshot (ADR 26-12-03-271 §1).
+		return fmt.Errorf("daytona: a fresh VM needs a base: set the driver's base (%s) to a Daytona snapshot of a Linux VM with systemd: %w", machine.BaseEnv, machine.ErrUnsupported)
 	case len(spec.Forwards) > 0:
 		return fmt.Errorf("daytona: forwards: %w", machine.ErrUnsupported)
 	case spec.Bare:
