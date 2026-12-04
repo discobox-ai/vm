@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -35,6 +37,9 @@ type fakeAPI struct {
 	toolboxURL string
 	// calls are every request's host, path and Authorization header.
 	calls []string
+	// plainLogs answers every command's logs in plain text, as Daytona's
+	// toolbox does to a client older than 0.167.0.
+	plainLogs bool
 	// guests, when set, run every toolbox command on this host
 	// (realGuests), and exec is not asked.
 	guests *fakeGuests
@@ -51,6 +56,20 @@ func (f *fakeAPI) name(id string) string {
 }
 
 func decodeJSON(r *http.Request, v any) error { return json.NewDecoder(r.Body).Decode(v) }
+
+// writeLogs answers a command's logs as Daytona's toolbox does
+// (GetSessionCommandLogs, v0.190.0): JSON with stdout and stderr apart to a
+// client whose X-Daytona-SDK-Version is 0.167.0 or later, else plain text
+// with the two merged.
+func (f *fakeAPI) writeLogs(w http.ResponseWriter, r *http.Request, stdout, stderr string) {
+	var major, minor, patch int
+	if _, err := fmt.Sscanf(r.Header.Get("X-Daytona-SDK-Version"), "%d.%d.%d", &major, &minor, &patch); err == nil && (major > 0 || minor >= 167) && !f.plainLogs {
+		f.json(w, commandLogs{Stdout: stdout, Stderr: stderr})
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	_, _ = io.WriteString(w, stdout+stderr)
+}
 
 func newFake(t *testing.T) *fakeAPI {
 	t.Helper()
@@ -219,7 +238,7 @@ func (f *fakeAPI) toolbox(w http.ResponseWriter, r *http.Request, id, op string)
 			out, errOut, code = f.exec(f.commands[i])
 		}
 		if logs {
-			f.json(w, commandLogs{Stdout: out, Stderr: errOut})
+			f.writeLogs(w, r, out, errOut)
 			return
 		}
 		f.json(w, map[string]any{"id": n, "exitCode": code})
@@ -460,5 +479,34 @@ func TestASandboxInErrorIsTheMachinesError(t *testing.T) {
 	}
 	if err := m.Err(); err == nil || !strings.Contains(err.Error(), "disk full") {
 		t.Fatalf("Err() = %v, want the error reason", err)
+	}
+}
+
+// TestLogsInPlainTextFail: the driver names its toolbox version, so the
+// fake answers its logs as JSON; a toolbox that answers plain text anyway,
+// as Daytona's does to a client that names none, fails the exec rather
+// than give merged output as stdout.
+func TestLogsInPlainTextFail(t *testing.T) {
+	f := newFake(t)
+	f.exec = func(string) (string, string, int) { return "out", "err", 0 }
+	d := f.driver(t)
+	ctx := context.Background()
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "a", Start: &machine.BootOptions{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := d.Attach(ctx, inst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	if code, err := machine.Run(ctx, m, machine.ExecRequest{Argv: []string{"true"}}, nil, &stdout, &stderr); err != nil || code != 0 || stdout.String() != "out" || stderr.String() != "err" {
+		t.Fatalf("exec: %d %q %q %v", code, stdout.String(), stderr.String(), err)
+	}
+	f.mu.Lock()
+	f.plainLogs = true
+	f.mu.Unlock()
+	if _, err := machine.Run(ctx, m, machine.ExecRequest{Argv: []string{"true"}}, nil, nil, nil); err == nil || !strings.Contains(err.Error(), "not JSON") {
+		t.Fatalf("logs in plain text: %v", err)
 	}
 }

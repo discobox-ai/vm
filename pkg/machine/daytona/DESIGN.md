@@ -37,10 +37,26 @@ reach).
   watch reads the sandbox until it is no longer running, and gives it up
   after a minute of Daytona not answering.
 - **The guest's operations are toolbox sessions** (`guest.go`): one session
-  per process, the command started with `runAsync` and read until it has an
-  exit code, then its output. The command line is boxd's: `sudo -n -H -u
-  USER -- env -C DIR -- K=V... ARGV...`, every word quoted, reading its
-  stdin from a guest file.
+  per process, the command started with `runAsync`. The command line is
+  boxd's: `sudo -n -H -u USER -- env -C DIR -- K=V... ARGV...`, every word
+  quoted, reading its stdin from a guest file.
+- **Every toolbox call names the toolbox release the client is written
+  against** (`X-Daytona-SDK-Version: 0.190.0`, `toolboxVersion`). To a
+  client that names none, the toolbox records a command's output with
+  stdout and stderr merged, and answers its logs as plain text; from
+  0.167.0 it answers JSON with the two apart. Logs in plain text fail the
+  exec (`TestLogsInPlainTextFail`) rather than pass merged output off as
+  stdout.
+- **Output streams, and is made whole at the end.** While the command
+  runs, `Wait` follows its log over a WebSocket (`.../logs?follow=true`):
+  binary messages of the log as written, each run of stdout or stderr after
+  a marker (`01 01 01`, `02 02 02`) that may be split across messages
+  (`demux`). Meanwhile it reads the command until it has an exit code, then
+  gives the stream `followGrace` (3 s) to end, closes it, and writes from
+  the command's full logs whatever the stream did not give. Daytona's
+  toolbox closes the stream about a second after a command ends, but not
+  always (two readers share its end-of-log signal), so the stream alone is
+  never trusted to be whole (`TestAStalledStreamLosesNothing`).
 - **Stdin is staged, and a command starts once it is closed.** What a
   caller writes is uploaded to `/var/tmp/dvm-stdin-*` as it is written;
   `CloseStdin` starts the command reading it (or `/dev/null` where nothing
@@ -48,7 +64,8 @@ reach).
   so every caller through it gets its input, but a command sees none of it
   until all of it has come, which an interactive program fed a line at a
   time can't use. The toolbox's own input call (`.../command/{id}/input`)
-  takes text, and its documents give no end of input. Copies are a tar file in the guest's `/var/tmp`, uploaded and
+  takes text, and gives no end of input.
+- **Copies are a tar file in the guest's `/var/tmp`,** uploaded and
   extracted, or made and downloaded, since the toolbox takes no binary
   stdin. Info is `uname -m` and `hostname`.
 - **The key goes only where the definition's sends say**: the API below
@@ -69,27 +86,37 @@ Each is refused or left off in `Capabilities` rather than faked. ADR
   sandbox named for the VM (`POST /api/sandbox/{id}/snapshot`), and VMs
   created from it. On Linux VM sandboxes, `fork` is the alternative.
 - **Pause.** Daytona pauses only Linux VM sandboxes (`POST .../pause`).
-- **Streamed stdin and output, and a terminal.** Output streams over a
-  WebSocket (`.../logs?follow=true`) whose framing the OpenAPI document does
-  not give; a terminal is the PTY API, also a WebSocket. Both wait on
-  reading Daytona's SDK for the framing.
-- **The service's URLs.** A preview URL (`https://{port}-{id}.{domain}`) with
-  a token in `x-daytona-preview-token`; the token is one per sandbox and
-  can't be revoked, which `Service.Credential` does not describe.
+- **A terminal, which Daytona's API can't give as `Exec` asks.** The PTY API
+  (`POST /process/pty`, then a WebSocket at `.../connect`) always runs the
+  sandbox's login shell, `$SHELL -i -l`; its request has no command. Running
+  `ExecRequest.Argv` in one would mean typing the command line into that
+  shell, which echoes it into the terminal's output: a fake, so `TTY` is
+  `ErrNotImplemented`. Revisit if Daytona's PTY takes a command.
+- **The service's URLs.** A preview URL (`https://{port}-{id}.{domain}`)
+  answers a token in `x-daytona-preview-token` that is one per sandbox and
+  never expires, which 26-11-17-311 §4 refuses. A signed preview URL
+  expires and can be expired early, but its secret is in its hostname,
+  which `Service.Credential` does not describe (ADR 26-12-03-271 §4).
 - **The egress fence.** `networkBlockAll`, `domainAllowList`, or
   `networkAllowList`, one at a time; per-sandbox rules need Daytona's Tier 3
   or 4, and Daytona's "essential services" are always reachable.
 
 ## Not checked against Daytona
 
-Each is read from Daytona's OpenAPI documents, or assumed, and only the
-conformance suite against Daytona itself (`go tool task test:daytona`)
-will settle it:
+Each is read from Daytona's OpenAPI documents or from its last public
+source (v0.190.0, June 2026, after which its development went private), or
+assumed. Only the conformance suite against Daytona itself (`go tool task
+test:daytona`) will settle it:
 
 - `GET /api/sandbox/{idOrName}` finds a sandbox by its name, and a 404 is
   a name with none; `POST /api/sandbox` answers 409 to a name taken.
 - A sandbox's name is at most 63 characters (`maxSandboxName`).
-- A command's `exitCode` is absent while it runs.
+- A command's `exitCode` is absent while it runs (in v0.190.0's source,
+  `*int` with `omitempty`).
+- The toolbox still behaves as v0.190.0's source does: the logs' JSON from
+  `X-Daytona-SDK-Version` 0.167.0, the stream's markers, and its close.
+- Daytona's toolbox proxy passes `X-Daytona-SDK-Version` and the WebSocket
+  upgrade through to the toolbox.
 - The snapshot's user has `sudo` without a password, and its coreutils
   `env -C`: every command runs through them.
 - `POST .../start` resumes a paused sandbox.
