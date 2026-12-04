@@ -23,3 +23,14 @@
   listing, since each page has a timeout but the loop didn't, as archil's
   does. The fake pages two at a time under the conformance suite, and hides
   errored sandboxes as Daytona does (`TestListingReadsEveryPage`).
+- **The fake reads command lines with sh, and runs the driver's scripts.**
+  The first fake split each line with a Go parser and acted the info and
+  copy scripts out in Go, so none of the three scripts the driver sends had
+  run in a test, and a quoting mistake would have been agreed with (the root
+  `REVIEW.md`, from boxd's fake). `parseCommand` now gives the line to `sh`
+  (`TestCommandLinesAreWhatShRuns` round-trips words that need quoting),
+  and `runScript` runs each script with `sh`, its paths resolved below the
+  guest's root and a `hostname` stub first on `PATH`; breaking any of the
+  three scripts fails `TestConformanceFakeAPI`. `sudo -n` and `env -C`,
+  which wrap every line, are read but not run, since the test's host has no
+  root to give: DESIGN.md lists them as not checked against Daytona.
