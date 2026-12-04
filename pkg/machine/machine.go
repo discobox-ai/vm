@@ -31,12 +31,15 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
 	"time"
+
+	"golang.org/x/net/http/httpguts"
 )
 
 // ErrUnsupported reports that a driver does not offer a capability at all, on
@@ -869,18 +872,66 @@ func (s Service) URL(scope URLScope) string {
 
 // Credential is what a request to a service's URL carries, on a driver
 // whose URLs answer only one (URLCapabilities.Credential): Token, in the
-// header Header names. A holder keeps it until Expires, and asks Service
-// for a new one before then, rather than one per request.
+// header Header names, or, where Header is empty, in the URL itself (a
+// signed URL), so a request carries nothing more (ADR 26-12-04-945). A
+// holder keeps it until Expires, and asks Service for a new one before
+// then, rather than one per request.
 type Credential struct {
 	// Header is the HTTP header that carries Token (X-Archil-Token on
 	// archil). A caller sends it under this name and hard-codes none.
+	// Empty, Token is part of every URL it came with: the caller sends no
+	// header, and holds each URL as the secret it is (it reaches the
+	// provider's DNS and the TLS SNI in the clear where it is in the
+	// hostname, and its logs where it is in the query).
 	Header string `json:"header"`
-	// Token is the secret. It reaches one service of one machine, never the
-	// driver's API.
+	// Token is the secret, as it is written in the URL where Header is
+	// empty. It reaches one service of one machine, never the driver's
+	// API.
 	Token string `json:"token"`
 	// Expires is when Token stops opening connections. A connection
 	// already open is not cut.
 	Expires time.Time `json:"expires"`
+}
+
+// InURL reports that the token is part of the URL: a request sends no
+// header.
+func (c Credential) InURL() bool { return c.Header == "" }
+
+// Check refuses a credential a request can't carry to urls, the URLs it came
+// with: one with no token, a token that is no single header value where it
+// goes in a header, a header that is no header's name, or a token in the
+// URL that some URL of urls does not hold. Header empty by mistake is
+// caught here, since its token is then in no URL.
+func (c Credential) Check(urls ...string) error {
+	switch {
+	case c.Token == "":
+		return errors.New("machine: a credential with no token")
+	case c.InURL():
+		for _, u := range urls {
+			if u != "" && !strings.Contains(u, c.Token) {
+				return fmt.Errorf("machine: a credential with no header, whose token is not in its URL %s", redact(u))
+			}
+		}
+	case !httpguts.ValidHeaderFieldName(c.Header):
+		return fmt.Errorf("machine: a credential in header %q, which is no header's name", c.Header)
+	case !httpguts.ValidHeaderFieldValue(c.Token):
+		return fmt.Errorf("machine: a credential in header %s whose token is no single header value", c.Header)
+	}
+	return nil
+}
+
+// redact is u with its query, path, and every host label but the last two
+// left out, for an error that must not carry a token.
+func redact(u string) string {
+	parsed, err := url.Parse(u)
+	if err != nil || parsed.Host == "" {
+		return "(a URL that does not parse)"
+	}
+	labels := strings.Split(parsed.Hostname(), ".")
+	if len(labels) > 2 {
+		labels = append([]string{"..."}, labels[len(labels)-2:]...)
+	}
+	return parsed.Scheme + "://" + strings.Join(labels, ".") + "/..."
 }
 
 // Endpoint is one of a service's URLs, with the credential it answers, if
