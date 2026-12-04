@@ -1296,17 +1296,10 @@ type ExecChunk struct {
 	state    protoimpl.MessageState `protogen:"open.v1"`
 	Data     []byte                 `protobuf:"bytes,1,opt,name=data,proto3" json:"data,omitempty"`
 	Stdin    bool                   `protobuf:"varint,2,opt,name=stdin,proto3" json:"stdin,omitempty"`
-	Tty      bool                   `protobuf:"varint,3,opt,name=tty,proto3" json:"tty,omitempty"`
 	Command  string                 `protobuf:"bytes,4,opt,name=command,proto3" json:"command,omitempty"`
 	VmId     string                 `protobuf:"bytes,5,opt,name=vm_id,json=vmId,proto3" json:"vm_id,omitempty"`
 	ExitCode int32                  `protobuf:"varint,6,opt,name=exit_code,json=exitCode,proto3" json:"exit_code,omitempty"`
-	// The PTY's size: on the first chunk with tty, its initial geometry; on a
-	// later chunk with window_change, a resize. Zero is 80x24.
-	Cols         uint32 `protobuf:"varint,7,opt,name=cols,proto3" json:"cols,omitempty"`
-	Rows         uint32 `protobuf:"varint,8,opt,name=rows,proto3" json:"rows,omitempty"`
-	WindowChange bool   `protobuf:"varint,9,opt,name=window_change,json=windowChange,proto3" json:"window_change,omitempty"`
-	// Server to client: data is the command's stderr. A PTY merges stderr into
-	// stdout.
+	// Server to client: data is the command's stderr.
 	IsStderr      bool `protobuf:"varint,10,opt,name=is_stderr,json=isStderr,proto3" json:"is_stderr,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -1356,13 +1349,6 @@ func (x *ExecChunk) GetStdin() bool {
 	return false
 }
 
-func (x *ExecChunk) GetTty() bool {
-	if x != nil {
-		return x.Tty
-	}
-	return false
-}
-
 func (x *ExecChunk) GetCommand() string {
 	if x != nil {
 		return x.Command
@@ -1382,27 +1368,6 @@ func (x *ExecChunk) GetExitCode() int32 {
 		return x.ExitCode
 	}
 	return 0
-}
-
-func (x *ExecChunk) GetCols() uint32 {
-	if x != nil {
-		return x.Cols
-	}
-	return 0
-}
-
-func (x *ExecChunk) GetRows() uint32 {
-	if x != nil {
-		return x.Rows
-	}
-	return 0
-}
-
-func (x *ExecChunk) GetWindowChange() bool {
-	if x != nil {
-		return x.WindowChange
-	}
-	return false
 }
 
 func (x *ExecChunk) GetIsStderr() bool {
@@ -3863,17 +3828,13 @@ const file_discobox_vm_boxd_proto_rawDesc = "" +
 	"\x0eListVmsRequest\x12\x10\n" +
 	"\x03org\x18\x01 \x01(\tR\x03org\"?\n" +
 	"\x0fListVmsResponse\x12,\n" +
-	"\x03vms\x18\x01 \x03(\v2\x1a.boxd.api.v1.GetVmResponseR\x03vms\"\xfd\x01\n" +
+	"\x03vms\x18\x01 \x03(\v2\x1a.boxd.api.v1.GetVmResponseR\x03vms\"\x9e\x01\n" +
 	"\tExecChunk\x12\x12\n" +
 	"\x04data\x18\x01 \x01(\fR\x04data\x12\x14\n" +
-	"\x05stdin\x18\x02 \x01(\bR\x05stdin\x12\x10\n" +
-	"\x03tty\x18\x03 \x01(\bR\x03tty\x12\x18\n" +
+	"\x05stdin\x18\x02 \x01(\bR\x05stdin\x12\x18\n" +
 	"\acommand\x18\x04 \x01(\tR\acommand\x12\x13\n" +
 	"\x05vm_id\x18\x05 \x01(\tR\x04vmId\x12\x1b\n" +
-	"\texit_code\x18\x06 \x01(\x05R\bexitCode\x12\x12\n" +
-	"\x04cols\x18\a \x01(\rR\x04cols\x12\x12\n" +
-	"\x04rows\x18\b \x01(\rR\x04rows\x12#\n" +
-	"\rwindow_change\x18\t \x01(\bR\fwindowChange\x12\x1b\n" +
+	"\texit_code\x18\x06 \x01(\x05R\bexitCode\x12\x1b\n" +
 	"\tis_stderr\x18\n" +
 	" \x01(\bR\bisStderr\"\x12\n" +
 	"\x10GetConfigRequest\"8\n" +

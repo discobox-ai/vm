@@ -215,18 +215,11 @@ message ListVmsResponse { repeated GetVmResponse vms = 1; }
 message ExecChunk {
   bytes  data      = 1;
   bool   stdin     = 2;
-  bool   tty       = 3;
   string command   = 4;
   string vm_id     = 5;
   int32  exit_code = 6;
-  // The PTY's size: on the first chunk with tty, its initial geometry; on a
-  // later chunk with window_change, a resize. Zero is 80x24.
-  uint32 cols          = 7;
-  uint32 rows          = 8;
-  bool   window_change = 9;
-  // Server to client: data is the command's stderr. A PTY merges stderr into
-  // stdout.
-  bool   is_stderr     = 10;
+  // Server to client: data is the command's stderr.
+  bool   is_stderr = 10;
 }
 
 message GetConfigRequest {}
