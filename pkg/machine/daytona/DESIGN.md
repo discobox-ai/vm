@@ -36,6 +36,17 @@ capabilities not reported), and against the fake in `daytona_test.go` and
   (`autoStopInterval: 0`, against Daytona's default of 15 minutes),
   auto-pause off (`autoPauseInterval: 0`, against the 60 minutes a Linux VM
   gets when neither is given), auto-delete off (`-1`), and `public: false`.
+- **A commit is a snapshot, as boxd's is.** `Commit` snapshots the stopped
+  sandbox under the VM's own name (`POST /api/sandbox/{id}/snapshot`,
+  `dvm-<pool>--<name>`), waits for it to be active (`commitLimit`, 30
+  minutes), and deletes the sandbox: the snapshot is the committed VM.
+  Snapshots have no labels, so a pool's committed VMs are its active
+  snapshots of that prefix. A VM from one is a sandbox of the snapshot,
+  labeled with its source (`ai.discobox.vm.from`, `Instance.From`). A
+  committed VM reads stopped, attaches as `ErrNotRunning`, and refuses a
+  start (`ErrCommitted`). `Destroy` deletes its snapshot, and a sandbox's
+  `Destroy` deletes a snapshot of its name that isn't active yet, its own
+  commit in flight. A VM from another pool's committed VM is refused.
 - **Only a container.** A sandbox whose class (`sandboxClass`) isn't
   `container` (a Linux VM, Windows), or that reports none, is deleted and
   refused, naming its class, since the driver's capabilities are a
@@ -113,9 +124,6 @@ Each is refused or left off in `Capabilities` rather than faked. ADR
 [26-12-03-271](../../../docs/adr/26-12-03-271-a-daytona-vm-is-a-container-sandbox-and-a-commit-is-a-snapshot-of-it.md)
 (Proposed) decides which come next and how:
 
-- **Commit and copies.** Planned as boxd's model: a snapshot of the stopped
-  sandbox named for the VM (`POST /api/sandbox/{id}/snapshot`), and VMs
-  created from it. On Linux VM sandboxes, `fork` is the alternative.
 - **Pause.** Daytona pauses only Linux VM sandboxes (`POST .../pause`), so
   a container VM never pauses: it comes with Linux VM sandboxes, once the
   organization has runners for them (ADR 26-12-03-271, Deferred).
@@ -136,7 +144,11 @@ On Dec 4, 2026, by hand and then by the conformance suite
 - The suite's runs: create, find by name (and a missing name not found),
   list, start, stop, kill, destroy, exec as root and as another user, in a
   directory, with variables, stdin, stdout and stderr apart, and exit
-  codes, and copies in and out, isolated and concurrent.
+  codes, and copies in and out, isolated and concurrent; and commit: a
+  write seen in VMs made from the committed VM, a copy of a copy, and the
+  committed VM listed and its name taken (17 subtests passed).
+- A commit is slow: the suite's first took about 7½ minutes to an active
+  snapshot and its VMs, a later one about 1½.
 - `sudo -n` and `env -C` work in Daytona's default snapshot, and the
   toolbox proxy passes the driver's requests through.
 - Any OCI image makes a container snapshot (`POST /api/snapshots` with

@@ -64,3 +64,11 @@
   (`TestDestroyWaitsForTheListing`, whose fake keeps a deleted sandbox in
   its listings). A path that deletes a sandbox and returns at the 404
   brings the leftover back.
+- **A committed VM is found by its snapshot's name, nothing else.**
+  Daytona's snapshots take no labels, so `Instances` and `findCommitted`
+  read the pool's prefix (`dvm-<pool>--`), and only active snapshots: a
+  pending one is a commit in flight, which its sandbox still stands for,
+  and which that sandbox's `Destroy` deletes. Daytona's name filter matches
+  anywhere in a name, so `api.snapshots` checks the prefix itself. A change
+  that lists a snapshot not yet active, or trusts the filter, lists a VM
+  twice or another pool's.
