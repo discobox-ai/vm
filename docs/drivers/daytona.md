@@ -7,8 +7,8 @@ toolbox sessions.
 **Done means:**
 
 1. `machinetest.Run` passes against Daytona itself: `TestConformance` with
-   `DAYTONA_API_KEY` and `DAYTONA_REGION` set (`go tool task test:daytona`),
-   and against a fake API everywhere.
+   `DAYTONA_API_KEY`, `DAYTONA_REGION` and `DISCO_VM_BASE` set (`go tool
+   task test:daytona`), and against a fake API everywhere.
 2. `internal/e2e` passes with `DISCO_VM_DRIVER=daytona`.
 3. A fresh VM is shaped through `exec`, stopped, and committed, and a VM
    created from it runs.
@@ -17,6 +17,22 @@ Status: a first version, not yet run against Daytona. See
 [pkg/machine/daytona/DESIGN.md](../../pkg/machine/daytona/DESIGN.md) for what
 it does and what is not done yet, and the root
 [DESIGN.md](../../DESIGN.md#what-is-proven-and-where)'s proof table.
+
+## Environment
+
+The command line and `go tool task test:daytona` read these. A program that
+embeds the driver passes the same values in `machine.Config` instead (ADR
+26-11-11-215).
+
+| Variable | Flag | Required | What it is |
+|---|---|---|---|
+| `DAYTONA_API_KEY` | | yes | A Daytona API key, sent as a bearer token. Never commit it. |
+| `DAYTONA_REGION` | `--daytona-region` | yes | Where sandboxes are made: `us` or `eu`. |
+| `DISCO_VM_BASE` | | for a fresh VM | A Daytona snapshot of a Linux VM with systemd. With none, a fresh VM is refused. |
+| `DAYTONA_BASE_URL` | `--daytona-base-url` | no | Another API in place of Daytona's, for a test. It is sent the key. |
+
+`test:daytona` checks the first three before it runs, and `TestConformance`
+skips unless all three are set.
 
 ## What Daytona is
 

@@ -442,7 +442,7 @@ tasks:
   # refuses). It makes billable sandboxes, and removes them.
   # internal/e2e does not run the daytona driver yet.
   test:daytona:
-    desc: Run the daytona conformance suite against Daytona itself (needs DAYTONA_API_KEY and DAYTONA_REGION)
+    desc: Run the daytona conformance suite against Daytona itself (needs DAYTONA_API_KEY, DAYTONA_REGION and DISCO_VM_BASE)
     preconditions:
       - sh: '[ -n "${DAYTONA_API_KEY}" ]'
         msg: set DAYTONA_API_KEY to a key of the Daytona account to run VMs in
