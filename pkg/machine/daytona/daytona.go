@@ -4,8 +4,8 @@
 //
 // A VM is the sandbox labeled with its pool and its name, and named
 // dvm-<pool>--<name> (names.go). A fresh VM is a sandbox of the driver's
-// base, a Daytona snapshot (machine.Config.Base), or of Daytona's default
-// snapshot. The guest's operations are command lines over the toolbox's
+// base, a Daytona snapshot of a Linux VM (machine.Config.Base); with no base
+// it is refused, since Daytona's default snapshot is a container. The guest's operations are command lines over the toolbox's
 // sessions, Daytona's in-guest API (guest.go). See DESIGN.md for what this
 // first version does not do yet.
 package daytona
@@ -44,8 +44,8 @@ type Driver struct {
 	api    *api
 	pool   string
 	region string
-	// base is the Daytona snapshot a fresh VM is made from; empty is
-	// Daytona's default.
+	// base is the Daytona snapshot a fresh VM is made from; with none, a
+	// fresh VM is refused.
 	base string
 	// poll is pollEvery, shorter in a test.
 	poll time.Duration
@@ -126,10 +126,15 @@ func (d *Driver) Create(ctx context.Context, spec machine.InstanceSpec) (machine
 	if err != nil {
 		return machine.Instance{}, fmt.Errorf("daytona: create %s: %w", spec.Name, err)
 	}
+	// undo deletes the sandbox and waits for it to go: Daytona deletes in
+	// the background, and a create that fails leaves nothing listed.
 	undo := func(cause error) (machine.Instance, error) {
 		ctx := context.WithoutCancel(ctx)
 		if err := d.api.deleteSandbox(ctx, sb.ID); err != nil && !isNotFound(err) {
 			return machine.Instance{}, fmt.Errorf("%w (and its sandbox %s is left: %w)", cause, sb.ID, err)
+		}
+		if err := d.waitGone(ctx, sb.ID); err != nil {
+			return machine.Instance{}, fmt.Errorf("%w (and its sandbox %s may be left: %w)", cause, sb.ID, err)
 		}
 		return machine.Instance{}, cause
 	}
@@ -268,8 +273,12 @@ func (d *Driver) Start(ctx context.Context, inst machine.Instance, opts machine.
 		return nil, err
 	}
 	if sb.State != stateStarted {
-		if err := d.api.start(ctx, sb.ID); err != nil {
-			return nil, fmt.Errorf("daytona: start %s: %w", inst.Name, err)
+		// A start or resume already under way is waited for, not asked
+		// again.
+		if !starting[sb.State] {
+			if err := d.api.start(ctx, sb.ID); err != nil {
+				return nil, fmt.Errorf("daytona: start %s: %w", inst.Name, err)
+			}
 		}
 		if sb, err = d.waitFor(ctx, sb.ID, stateStarted); err != nil {
 			return nil, fmt.Errorf("daytona: start %s: %w", inst.Name, err)
@@ -309,6 +318,9 @@ func (d *Driver) Attach(ctx context.Context, inst machine.Instance) (machine.Mac
 	}
 	return nil, fmt.Errorf("daytona: VM %s: %w", inst.Name, machine.ErrNotRunning)
 }
+
+// starting are the states of a sandbox on its way to started of its own.
+var starting = map[string]bool{"creating": true, "restoring": true, "starting": true, "resuming": true, "pulling_snapshot": true}
 
 func paused(state string) bool { return state == statePaused || state == statePausing }
 
