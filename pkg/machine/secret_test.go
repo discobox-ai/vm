@@ -30,6 +30,7 @@ func TestSecrets(t *testing.T) {
 	}{
 		"archil":  {"apiKey", []string{"ARCHIL_API_KEY"}, true, true},
 		"boxd":    {"apiKey", []string{"BOXD_API_KEY", "BOXD_TOKEN"}, true, true},
+		"daytona": {"apiKey", []string{"DAYTONA_API_KEY"}, true, true},
 		"docker":  {base: true},
 		"fake":    {"key", []string{"DISCO_VM_FAKE_KEY"}, false, true},
 		"hcs":     {},
