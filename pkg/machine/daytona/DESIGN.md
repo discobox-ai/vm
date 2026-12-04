@@ -24,13 +24,16 @@ reach).
   (`ai.discobox.vm.pool`, `ai.discobox.vm.instance`; `names.go`), named
   `dvm-<pool>--<name>` when it is made, so a second create of the name is
   refused (409, `machine.ErrExists`). Listing filters by the pool's label.
-- **A fresh VM** is a sandbox of `Config.Base`, a Daytona snapshot named in
-  Daytona, or of Daytona's default snapshot, at the spec's CPUs and memory
+- **A fresh VM** is a sandbox of `Config.Base`, a Daytona snapshot of a
+  Linux VM with systemd, named in Daytona, at the spec's CPUs and memory
   (whole GiB, rounded up). Daytona starts what it makes, so a create not
   asked to start stops the sandbox again; one that fails after the sandbox
   is made deletes it. Every sandbox is made with auto-stop off
   (`autoStopInterval: 0`, against Daytona's default of 15 minutes),
   auto-delete off (`-1`), and `public: false`.
+- **No base, no fresh VM.** Daytona's default snapshot is a container, with
+  no systemd, so a create with no base is refused (`machine.ErrUnsupported`,
+  naming the fix) rather than made from it (ADR 26-12-03-271 §1).
 - **Power is Daytona's.** `started` reads running, `paused` and `pausing`
   read paused, which Start resumes; anything else reads stopped. Kill is a
   forced stop (SIGKILL); Shutdown runs `sync` and then a stop. A machine's

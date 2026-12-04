@@ -42,7 +42,7 @@ func Definition() machine.Definition {
 		// Create sizes the sandbox (cpu, memory in whole GiB).
 		Sizes: true,
 		Base: &machine.ConfigField{Label: "Base", Type: machine.ConfigString, Env: machine.BaseEnv,
-			Description: "The Daytona snapshot a fresh VM is made from, by name; empty is Daytona's default snapshot."},
+			Description: "The Daytona snapshot a fresh VM is made from, by name: one of a Linux VM with systemd. Required to make a fresh VM: Daytona's default snapshot is a container."},
 		ConfigFields: []machine.ConfigField{
 			{Key: "region", Label: "Region", Type: machine.ConfigString, Env: RegionEnv, Required: true, Placeholder: "us",
 				Description: "The Daytona region (target) the driver's sandboxes are made in, such as us or eu."},
