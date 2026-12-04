@@ -437,19 +437,17 @@ tasks:
       - DISCO_VM_DRIVER=archil go test -count=1 -timeout 90m -v ./internal/e2e
 
   # Daytona itself, from any host: machinetest (TestConformance, in pool
-  # conformance), from a fresh VM of DISCO_VM_BASE, a Daytona snapshot of a
-  # Linux VM (Daytona's default snapshot is a container, which the driver
-  # refuses). It makes billable sandboxes, and removes them.
+  # conformance), from fresh VMs of DISCO_VM_BASE, a Daytona snapshot of a
+  # container, or of Daytona's default snapshot where it is empty. It makes
+  # billable sandboxes, and removes them.
   # internal/e2e does not run the daytona driver yet.
   test:daytona:
-    desc: Run the daytona conformance suite against Daytona itself (needs DAYTONA_API_KEY, DAYTONA_REGION and DISCO_VM_BASE)
+    desc: Run the daytona conformance suite against Daytona itself (needs DAYTONA_API_KEY and DAYTONA_REGION)
     preconditions:
       - sh: '[ -n "${DAYTONA_API_KEY}" ]'
         msg: set DAYTONA_API_KEY to a key of the Daytona account to run VMs in
       - sh: '[ -n "${DAYTONA_REGION}" ]'
         msg: set DAYTONA_REGION to the Daytona region to run VMs in, such as us
-      - sh: '[ -n "${DISCO_VM_BASE}" ]'
-        msg: set DISCO_VM_BASE to a Daytona snapshot of a Linux VM with systemd to make fresh VMs from
     cmds:
       - go test -count=1 -timeout 60m -v -run '^TestConformance$' ./pkg/machine/daytona
 

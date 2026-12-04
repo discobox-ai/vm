@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"mime/multipart"
 	"net/http"
@@ -183,14 +184,23 @@ func (a *api) send(ctx context.Context, method, u string, query url.Values, body
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	ae := &apiError{Status: resp.StatusCode, Message: errorMessage(raw, resp.Status)}
+	return nil, statusError(&apiError{Status: resp.StatusCode, Message: errorMessage(raw, resp.Status)})
+}
+
+// statusError is the error an answer of 300 or over is: a 401 or 403 is
+// machine.ErrUnauthorized, but a 403 the toolbox gives a guest file it
+// can't open ("...: permission denied", seen on Daytona), which is
+// fs.ErrPermission; a 502, 503 or 504 is machine.ErrUnavailable.
+func statusError(ae *apiError) error {
 	switch {
-	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
-		return nil, fmt.Errorf("%w: %w", machine.ErrUnauthorized, ae)
-	case unavailable(resp.StatusCode):
-		return nil, fmt.Errorf("%w: %w", machine.ErrUnavailable, ae)
+	case ae.Status == http.StatusForbidden && strings.HasSuffix(ae.Message, "permission denied"):
+		return fmt.Errorf("%w: %w", fs.ErrPermission, ae)
+	case ae.Status == http.StatusUnauthorized || ae.Status == http.StatusForbidden:
+		return fmt.Errorf("%w: %w", machine.ErrUnauthorized, ae)
+	case unavailable(ae.Status):
+		return fmt.Errorf("%w: %w", machine.ErrUnavailable, ae)
 	}
-	return nil, ae
+	return ae
 }
 
 // bearer is the Authorization header's value: the key keys answers now.
@@ -276,12 +286,14 @@ type sandbox struct {
 
 // createSandbox is the body of POST /api/sandbox (CreateSandbox).
 type createSandbox struct {
-	Name      string            `json:"name"`
-	Snapshot  string            `json:"snapshot,omitempty"`
-	Labels    map[string]string `json:"labels"`
-	Target    string            `json:"target"`
-	CPU       int               `json:"cpu,omitempty"`
-	MemoryGiB uint64            `json:"memory,omitempty"`
+	Name     string            `json:"name"`
+	Snapshot string            `json:"snapshot,omitempty"`
+	Labels   map[string]string `json:"labels"`
+	Target   string            `json:"target"`
+	// No cpu, memory, or disk: Daytona refuses resources on a create from
+	// a snapshot ("Cannot specify Sandbox resources when using a
+	// snapshot", seen Dec 4, 2026), and every create is from one. The
+	// snapshot fixes the size.
 	// AutoStopInterval is always sent, 0: Daytona stops a sandbox idle for
 	// 15 minutes by default, and a VM's power is its caller's.
 	AutoStopInterval int `json:"autoStopInterval"`
@@ -307,9 +319,9 @@ const (
 	stateError     = "error"
 )
 
-// classLinuxVM is the one sandbox class a VM is (SandboxClass; ADR
+// classContainer is the one sandbox class a VM is (SandboxClass; ADR
 // 26-12-03-271 §1).
-const classLinuxVM = "linux-vm"
+const classContainer = "container"
 
 func (a *api) createSandbox(ctx context.Context, body createSandbox) (sandbox, error) {
 	var sb sandbox
