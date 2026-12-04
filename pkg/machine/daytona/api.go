@@ -233,14 +233,21 @@ func errorMessage(raw []byte, status string) string {
 	return status
 }
 
+// maxBody is the most of an answer decodeBody reads. A command's logs are
+// not held to it (logs).
+const maxBody = 16 << 20
+
 func decodeBody(resp *http.Response, out any) error {
 	if out == nil {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
 		return nil
 	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
 	if err != nil {
 		return err
+	}
+	if len(raw) > maxBody {
+		return fmt.Errorf("daytona: %s %s answered more than %d MiB", resp.Request.Method, resp.Request.URL.Path, maxBody>>20)
 	}
 	if len(bytes.TrimSpace(raw)) == 0 {
 		return nil
@@ -419,8 +426,11 @@ func (a *api) logs(ctx context.Context, sb sandbox, session, id string) (command
 	if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
 		return commandLogs{}, fmt.Errorf("daytona: sandbox %s: the toolbox answered a command's logs as %q, not JSON: stdout and stderr can't be told apart", sb.ID, ct)
 	}
+	// Not held to maxBody: the logs are the command's whole output, which
+	// its caller asked for, and a cap would fail an exec whose output was
+	// all streamed already.
 	var out commandLogs
-	err = decodeBody(resp, &out)
+	err = json.NewDecoder(resp.Body).Decode(&out)
 	return out, err
 }
 
