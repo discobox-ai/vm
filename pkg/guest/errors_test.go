@@ -138,3 +138,19 @@ func TestFrameErrorCompatibility(t *testing.T) {
 		t.Errorf("a message with a NUL crossed as %q, %v", err, errors.Unwrap(err))
 	}
 }
+
+// TestExecWithATerminalIsRefused: a host built before ADR 26-12-03-648 may
+// still ask for a terminal, and is told it is unsupported rather than given
+// pipes it did not ask for. A request without one decodes as it always has.
+func TestExecWithATerminalIsRefused(t *testing.T) {
+	if _, err := decodeExec(strings.NewReader(`{"argv":["sh"],"tty":true,"rows":24,"cols":80}`)); !errors.Is(err, machine.ErrUnsupported) {
+		t.Fatalf("a terminal: %v, want machine.ErrUnsupported", err)
+	}
+	req, err := decodeExec(strings.NewReader(`{"argv":["true"],"env":["A=1"],"dir":"/tmp","user":"u","tty":false}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(req.Argv) != 1 || req.Argv[0] != "true" || len(req.Env) != 1 || req.Dir != "/tmp" || req.User != "u" {
+		t.Fatalf("decoded %+v", req)
+	}
+}

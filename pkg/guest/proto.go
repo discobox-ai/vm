@@ -25,9 +25,12 @@ package guest
 
 import (
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+
+	"github.com/discobox-ai/vm/pkg/machine"
 )
 
 // Protocol is the version of this protocol, which the agent reports in its
@@ -118,4 +121,21 @@ func exitPayload(code int) []byte {
 	var b [4]byte
 	binary.BigEndian.PutUint32(b[:], uint32(int32(code)))
 	return b[:]
+}
+
+// decodeExec reads an exec request. One that asks for a terminal, as a host
+// built before ADR 26-12-03-648 may, is refused with machine.ErrUnsupported
+// rather than run with pipes the caller did not ask for.
+func decodeExec(r io.Reader) (machine.ExecRequest, error) {
+	var req struct {
+		machine.ExecRequest
+		TTY bool `json:"tty"`
+	}
+	if err := json.NewDecoder(r).Decode(&req); err != nil {
+		return machine.ExecRequest{}, err
+	}
+	if req.TTY {
+		return machine.ExecRequest{}, fmt.Errorf("guest: exec with a terminal: %w", machine.ErrUnsupported)
+	}
+	return req.ExecRequest, nil
 }
