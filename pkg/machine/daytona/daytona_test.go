@@ -57,6 +57,17 @@ type fakeAPI struct {
 	asyncDelete bool
 	// creates are the bodies of the creates the fake was sent, as JSON.
 	creates []map[string]any
+	// listLag makes a deleted sandbox stay in listings, as it was, for
+	// that many more listings, though it reads 404 by its ID at once, as
+	// Daytona's listing lags (ghosts).
+	listLag int
+	ghosts  map[string]*ghost
+}
+
+// ghost is a deleted sandbox the fake's listing still shows.
+type ghost struct {
+	sb   sandbox
+	left int
 }
 
 // name is a sandbox's name, for the fake's info script.
@@ -196,8 +207,20 @@ func (f *fakeAPI) serve(w http.ResponseWriter, r *http.Request) {
 		var want map[string]string
 		_ = json.Unmarshal([]byte(q.Get("labels")), &want)
 		items := []sandbox{}
+		listed := []*sandbox{}
 		for _, sb := range f.sandboxes {
+			listed = append(listed, sb)
+		}
+		for id, g := range f.ghosts {
+			if g.left--; g.left < 0 {
+				delete(f.ghosts, id)
+				continue
+			}
+			listed = append(listed, &g.sb)
+		}
+		for _, sb := range listed {
 			match := q.Get("includeErroredDeleted") == "true" || sb.State != stateError
+			match = match && strings.HasPrefix(sb.ID, q.Get("id"))
 			for k, v := range want {
 				match = match && sb.Labels[k] == v
 			}
@@ -252,6 +275,12 @@ func (f *fakeAPI) serve(w http.ResponseWriter, r *http.Request) {
 			}
 			f.settle[sb.ID] = []string{"destroying", ""}
 		case op == "" && r.Method == http.MethodDelete:
+			if f.listLag > 0 {
+				if f.ghosts == nil {
+					f.ghosts = map[string]*ghost{}
+				}
+				f.ghosts[sb.ID] = &ghost{sb: *sb, left: f.listLag}
+			}
 			delete(f.sandboxes, sb.ID)
 			if f.guests != nil {
 				f.guests.gone(sb.ID)
@@ -751,5 +780,25 @@ func TestStatusErrors(t *testing.T) {
 		if errors.Is(c.want, fs.ErrPermission) && errors.Is(err, machine.ErrUnauthorized) {
 			t.Errorf("%d %q reads as a refused key: %v", c.status, c.msg, err)
 		}
+	}
+}
+
+// TestDestroyWaitsForTheListing: Daytona's listing still showed a deleted
+// sandbox half a second after it read 404 by its ID, so Destroy returns
+// only once the listing no longer shows it, and no VM is listed after.
+func TestDestroyWaitsForTheListing(t *testing.T) {
+	f := newFake(t)
+	f.listLag = 3
+	d := f.driver(t)
+	ctx := context.Background()
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Destroy(ctx, inst); err != nil {
+		t.Fatal(err)
+	}
+	if listed, err := d.Instances(ctx); err != nil || len(listed) != 0 {
+		t.Fatalf("listed after Destroy: %+v, %v", listed, err)
 	}
 }

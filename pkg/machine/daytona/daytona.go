@@ -422,19 +422,27 @@ func (d *Driver) waitFor(ctx context.Context, id, state string) (sandbox, error)
 }
 
 // waitGone reads the sandbox until Daytona no longer has it, or reports it
-// destroyed, for up to waitLimit.
+// destroyed, and its listing no longer shows it (api.listed), for up to
+// waitLimit: a sandbox read gone may still be listed, and a VM destroyed
+// is not listed after.
 func (d *Driver) waitGone(ctx context.Context, id string) error {
 	ctx, cancel := context.WithTimeout(ctx, waitLimit)
 	defer cancel()
 	for {
 		sb, err := d.api.sandbox(ctx, id)
+		gone := isNotFound(err) || err == nil && sb.State == stateDestroyed
 		switch {
-		case isNotFound(err):
-			return nil
-		case err != nil:
+		case err != nil && !isNotFound(err):
 			return err
-		case sb.State == stateDestroyed:
-			return nil
+		case gone:
+			listed, err := d.api.listed(ctx, id)
+			if err != nil {
+				return err
+			}
+			if !listed {
+				return nil
+			}
+			sb.State = "still listed"
 		}
 		select {
 		case <-ctx.Done():

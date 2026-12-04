@@ -374,6 +374,26 @@ func (a *api) sandboxes(ctx context.Context, labels map[string]string) ([]sandbo
 	}
 }
 
+// listed reports whether the listing still has the sandbox of id, other
+// than as destroyed. Daytona's listing lags its reads: a deleted sandbox
+// read 404 by its ID, and was listed half a second later (seen Dec 4,
+// 2026). The id filter matches a prefix, so the ID is compared whole.
+func (a *api) listed(ctx context.Context, id string) (bool, error) {
+	query := url.Values{"id": {id}, "limit": {"200"}, "includeErroredDeleted": {"true"}}
+	var page struct {
+		Items []sandbox `json:"items"`
+	}
+	if err := a.call(ctx, http.MethodGet, "/sandbox", query, nil, &page); err != nil {
+		return false, err
+	}
+	for _, sb := range page.Items {
+		if sb.ID == id && sb.State != stateDestroyed {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func (a *api) start(ctx context.Context, id string) error {
 	return a.call(ctx, http.MethodPost, "/sandbox/"+url.PathEscape(id)+"/start", nil, nil, nil)
 }
