@@ -285,6 +285,10 @@ type createSandbox struct {
 	// AutoStopInterval is always sent, 0: Daytona stops a sandbox idle for
 	// 15 minutes by default, and a VM's power is its caller's.
 	AutoStopInterval int `json:"autoStopInterval"`
+	// AutoPauseInterval is always sent, 0: Daytona pauses a Linux VM idle
+	// for 60 minutes when neither interval is given (CreateSandbox in its
+	// OpenAPI document), and a VM's power is its caller's.
+	AutoPauseInterval int `json:"autoPauseInterval"`
 	// AutoDeleteInterval is always sent, -1: a stopped VM is never deleted
 	// behind its caller's back.
 	AutoDeleteInterval int `json:"autoDeleteInterval"`
