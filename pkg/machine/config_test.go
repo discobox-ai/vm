@@ -80,6 +80,7 @@ func TestPrivileged(t *testing.T) {
 	want := map[string][]string{
 		"archil":  {"baseUrl"},
 		"boxd":    {"addr", "inMachine", "tokenUrl"},
+		"daytona": {"baseUrl"},
 		"docker":  {"agent", "host", "root"},
 		"fake":    {"agent"},
 		"hcs":     nil,

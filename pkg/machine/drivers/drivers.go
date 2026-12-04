@@ -7,6 +7,8 @@ import (
 	_ "github.com/discobox-ai/vm/pkg/machine/archil"
 	// boxd's hypervisor is in the cloud too.
 	_ "github.com/discobox-ai/vm/pkg/machine/boxd"
+	// daytona's sandboxes are in the cloud too.
+	_ "github.com/discobox-ai/vm/pkg/machine/daytona"
 	// docker's daemon may be on another host, or in Docker Desktop's VM, so
 	// every host can drive it too.
 	_ "github.com/discobox-ai/vm/pkg/machine/docker"
