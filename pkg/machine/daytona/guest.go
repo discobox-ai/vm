@@ -1,0 +1,326 @@
+package daytona
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/discobox-ai/vm/internal/fsutil"
+	"github.com/discobox-ai/vm/pkg/machine"
+)
+
+// The guest's operations are command lines run in toolbox sessions
+// (POST /process/session/{id}/exec, runAsync), one session per process,
+// waited out by reading the command until it has an exit code, then its
+// output. This first version has no stdin (the command reads /dev/null), no
+// terminal, and no output until the command ends: the toolbox gives stdin
+// only as text, and streams output over a WebSocket its OpenAPI document
+// does not describe (DESIGN.md).
+
+const (
+	infoScript = `uname -m; hostname`
+	// copyInScript extracts the tar at $2 into $1, creating it, and removes
+	// the tar.
+	copyInScript = `mkdir -p -- "$1" && tar -x -f "$2" -C "$1"; s=$?; rm -f -- "$2"; exit $s`
+	// copyOutScript writes $1 as a tar rooted at its base name to $2; a
+	// missing path fails.
+	copyOutScript = `test -e "$1" || { echo "$1: no such file or directory" >&2; exit 2; }; tar -c -f "$2" -C "$(dirname -- "$1")" -- "$(basename -- "$1")"`
+	// watchGrace is how long a machine's watch reads errors before it gives
+	// the machine up.
+	watchGrace = time.Minute
+)
+
+// vm is a running sandbox.
+type vm struct {
+	d  *Driver
+	sb sandbox
+
+	once sync.Once
+	done chan struct{}
+	err  error
+}
+
+var _ machine.Machine = (*vm)(nil)
+
+func (d *Driver) machine(sb sandbox) *vm { return &vm{d: d, sb: sb, done: make(chan struct{})} }
+
+// command is the line a session runs for req, as boxd's: run as root unless
+// req names a user, in req's directory, with its variables, reading nothing.
+func command(req machine.ExecRequest) string {
+	user, dir := req.User, req.Dir
+	if user == "" {
+		user = "root"
+	}
+	if dir == "" {
+		dir = "/"
+	}
+	// env's options end at "--", before the variables.
+	words := append([]string{"sudo", "-n", "-H", "-u", user, "--", "env", "-C", dir, "--"}, req.Env...)
+	words = append(words, req.Argv...)
+	quoted := make([]string, len(words))
+	for i, w := range words {
+		quoted[i] = quote(w)
+	}
+	return strings.Join(quoted, " ") + " </dev/null"
+}
+
+// quote makes s one shell word.
+func quote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+
+// script is the request that runs a script with sh, as root, with args after
+// it as $1 and on.
+func script(text string, args ...string) machine.ExecRequest {
+	return machine.ExecRequest{Argv: append([]string{"sh", "-c", text, "sh"}, args...)}
+}
+
+func (m *vm) Exec(ctx context.Context, req machine.ExecRequest) (machine.Process, error) {
+	if req.TTY {
+		return nil, fmt.Errorf("daytona: a terminal: %w", machine.ErrNotImplemented)
+	}
+	if len(req.Argv) == 0 {
+		return nil, errors.New("daytona: exec: no command")
+	}
+	session := "dvm-" + fsutil.RandomHex(8)
+	if err := m.d.api.createSession(ctx, m.sb, session); err != nil {
+		return nil, execError(err)
+	}
+	id, err := m.d.api.execAsync(ctx, m.sb, session, command(req))
+	if err != nil {
+		_ = m.d.api.deleteSession(context.WithoutCancel(ctx), m.sb, session)
+		return nil, execError(err)
+	}
+	return &process{m: m, session: session, id: id}, nil
+}
+
+// execError is an exec's error: machine.ErrUnreachable where the toolbox
+// did not answer for now, since nothing ran.
+func execError(err error) error {
+	if errors.Is(err, machine.ErrUnavailable) {
+		return fmt.Errorf("daytona: exec: %w: %w", machine.ErrUnreachable, err)
+	}
+	return fmt.Errorf("daytona: exec: %w", err)
+}
+
+// process is a command running in its own session.
+type process struct {
+	m           *vm
+	session, id string
+	closeOnce   sync.Once
+}
+
+var _ machine.Process = (*process)(nil)
+
+// Write is not done yet: the command reads /dev/null.
+func (*process) Write([]byte) (int, error) {
+	return 0, fmt.Errorf("daytona: stdin: %w", machine.ErrNotImplemented)
+}
+
+// CloseStdin is nothing: the command reads /dev/null.
+func (*process) CloseStdin() error { return nil }
+
+// Resize is not done yet: there is no terminal.
+func (*process) Resize(uint16, uint16) error {
+	return fmt.Errorf("daytona: a terminal: %w", machine.ErrNotImplemented)
+}
+
+// Wait reads the command until it has an exit code, then writes its output.
+func (p *process) Wait(stdout, stderr io.Writer) (int, error) {
+	ctx := context.Background()
+	for {
+		cmd, err := p.m.d.api.command(ctx, p.m.sb, p.session, p.id)
+		if err != nil {
+			return -1, fmt.Errorf("daytona: exec: %w", err)
+		}
+		if cmd.ExitCode != nil {
+			logs, err := p.m.d.api.logs(ctx, p.m.sb, p.session, p.id)
+			if err != nil {
+				return -1, fmt.Errorf("daytona: exec: output: %w", err)
+			}
+			if _, err := io.WriteString(stdout, logs.Stdout); err != nil {
+				return -1, err
+			}
+			if _, err := io.WriteString(stderr, logs.Stderr); err != nil {
+				return -1, err
+			}
+			return *cmd.ExitCode, nil
+		}
+		time.Sleep(p.m.d.poll)
+	}
+}
+
+// Close deletes the process's session, which ends a command still running.
+func (p *process) Close() error {
+	var err error
+	p.closeOnce.Do(func() {
+		err = p.m.d.api.deleteSession(context.Background(), p.m.sb, p.session)
+		if isNotFound(err) {
+			err = nil
+		}
+	})
+	return err
+}
+
+// run runs req to completion and fails on any exit but 0, with what the
+// command printed to stderr.
+func (m *vm) run(ctx context.Context, req machine.ExecRequest, stdout io.Writer) error {
+	var stderr bytes.Buffer
+	code, err := machine.Run(ctx, m, req, nil, stdout, &stderr)
+	if err == nil && code != 0 {
+		err = fmt.Errorf("exit %d: %s", code, bytes.TrimSpace(stderr.Bytes()))
+	}
+	return err
+}
+
+// CopyTo uploads the tar to a file in the guest's /var/tmp, then extracts
+// it, since the toolbox takes no stdin a tar could stream through.
+func (m *vm) CopyTo(ctx context.Context, dir string, tarStream io.Reader) error {
+	tmp := "/var/tmp/dvm-copy-" + fsutil.RandomHex(8) + ".tar"
+	if err := m.d.api.upload(ctx, m.sb, tmp, tarStream); err != nil {
+		return fmt.Errorf("daytona: copy into %s: %w", dir, err)
+	}
+	if err := m.run(ctx, script(copyInScript, dir, tmp), io.Discard); err != nil {
+		return fmt.Errorf("daytona: copy into %s: %w", dir, err)
+	}
+	return nil
+}
+
+// CopyFrom writes path as a tar to a file in the guest's /var/tmp, then
+// downloads it; closing the stream removes the file.
+func (m *vm) CopyFrom(ctx context.Context, path string) (io.ReadCloser, error) {
+	tmp := "/var/tmp/dvm-copy-" + fsutil.RandomHex(8) + ".tar"
+	if err := m.run(ctx, script(copyOutScript, path, tmp), io.Discard); err != nil {
+		return nil, fmt.Errorf("daytona: copy from %s: %w", path, err)
+	}
+	body, err := m.d.api.download(ctx, m.sb, tmp)
+	if err != nil {
+		m.remove(tmp)
+		return nil, fmt.Errorf("daytona: copy from %s: %w", path, err)
+	}
+	return &copyStream{ReadCloser: body, close: func() { m.remove(tmp) }}, nil
+}
+
+// remove deletes a guest file the driver made, ignoring a failure.
+func (m *vm) remove(path string) {
+	_ = m.run(context.Background(), machine.ExecRequest{Argv: []string{"rm", "-f", "--", path}}, io.Discard)
+}
+
+// copyStream is CopyFrom's tar, whose Close removes the guest's copy.
+type copyStream struct {
+	io.ReadCloser
+	close func()
+	once  sync.Once
+}
+
+func (s *copyStream) Close() error {
+	err := s.ReadCloser.Close()
+	s.once.Do(s.close)
+	return err
+}
+
+func (m *vm) Info(ctx context.Context) (machine.GuestInfo, error) {
+	var out bytes.Buffer
+	if err := m.run(ctx, script(infoScript), &out); err != nil {
+		return machine.GuestInfo{}, fmt.Errorf("daytona: info: %w", err)
+	}
+	lines := strings.Fields(out.String())
+	if len(lines) != 2 {
+		return machine.GuestInfo{}, fmt.Errorf("daytona: info: the guest answered %q", out.String())
+	}
+	arch := map[string]string{"x86_64": "amd64", "aarch64": "arm64"}[lines[0]]
+	if arch == "" {
+		arch = lines[0]
+	}
+	return machine.GuestInfo{OS: string(machine.Linux), Arch: arch, Hostname: lines[1]}, nil
+}
+
+// Shutdown flushes the guest's writes and asks Daytona to stop the sandbox,
+// returning once Daytona has accepted; Done closes when it has stopped. A
+// flush that fails is an error, and no stop is asked: the caller's fallback
+// is Kill. A reboot is unsupported.
+func (m *vm) Shutdown(ctx context.Context, reboot bool) error {
+	if reboot {
+		return fmt.Errorf("daytona: a reboot: %w", machine.ErrUnsupported)
+	}
+	if err := m.run(ctx, machine.ExecRequest{Argv: []string{"sync"}}, io.Discard); err != nil {
+		return fmt.Errorf("daytona: shutdown %s: flush: %w", m.sb.Name, err)
+	}
+	if err := m.d.api.stop(ctx, m.sb.ID, false); err != nil && !isNotFound(err) {
+		return fmt.Errorf("daytona: shutdown %s: %w", m.sb.Name, err)
+	}
+	return nil
+}
+
+// Kill force-stops the sandbox and waits until it has stopped.
+func (m *vm) Kill(ctx context.Context) error {
+	if err := m.d.api.stop(ctx, m.sb.ID, true); err != nil && !isNotFound(err) {
+		return fmt.Errorf("daytona: kill %s: %w", m.sb.Name, err)
+	}
+	m.watch()
+	select {
+	case <-m.done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(waitLimit):
+		return fmt.Errorf("daytona: kill %s: still running after %s; it may still be running", m.sb.Name, waitLimit)
+	}
+}
+
+// Pause is not done yet: Capabilities does not report it.
+func (*vm) Pause(context.Context) error {
+	return fmt.Errorf("daytona: pause: %w", machine.ErrUnsupported)
+}
+
+func (m *vm) Done() <-chan struct{} { m.watch(); return m.done }
+
+func (m *vm) Err() error {
+	m.watch()
+	select {
+	case <-m.done:
+		return m.err
+	default:
+		return nil
+	}
+}
+
+// Dial is unsupported: the driver lists no ports.
+func (*vm) Dial(context.Context, uint32) (net.Conn, error) {
+	return nil, fmt.Errorf("daytona: a guest port: %w", machine.ErrUnsupported)
+}
+
+// watch starts, once, reading the sandbox until it is no longer running or
+// paused, or Daytona has not answered for watchGrace, which gives the
+// machine up with an error.
+func (m *vm) watch() {
+	m.once.Do(func() {
+		go func() {
+			defer close(m.done)
+			var failing time.Time
+			for {
+				sb, err := m.d.api.sandbox(context.Background(), m.sb.ID)
+				switch {
+				case isNotFound(err):
+					return
+				case err != nil:
+					if failing.IsZero() {
+						failing = time.Now()
+					} else if time.Since(failing) > watchGrace {
+						m.err = fmt.Errorf("daytona: gave %s up: Daytona has not answered for %s, and it may still be running: %w", m.sb.Name, watchGrace, err)
+						return
+					}
+				case sb.State != stateStarted && !paused(sb.State) && sb.State != "stopping" && sb.State != "starting":
+					return
+				default:
+					failing = time.Time{}
+				}
+				time.Sleep(m.d.poll)
+			}
+		}()
+	})
+}
