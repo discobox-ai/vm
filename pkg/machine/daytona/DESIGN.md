@@ -12,8 +12,11 @@ no agent in the guest and nothing on the host.
 This is a first version. It has not run against Daytona: only against the
 fake in `daytona_test.go`.
 
-- **A driver is one region's**, its configuration's `region`, Daytona's
-  `target` (`us`, `eu`), which is required, as archil's and boxd's are.
+- **A driver makes its sandboxes in one region**, its configuration's
+  `region`, Daytona's `target` (`us`, `eu`), which is required, as archil's
+  and boxd's are. The region does not scope a pool: Daytona's API and its
+  sandbox names are the organization's, so a pool lists its VMs wherever
+  they are.
 - **A VM is the sandbox labeled with its pool and its name**
   (`ai.discobox.vm.pool`, `ai.discobox.vm.instance`; `names.go`), named
   `dvm-<pool>--<name>` when it is made, so a second create of the name is
@@ -37,10 +40,11 @@ fake in `daytona_test.go`.
   `/dev/null`. Copies are a tar file in the guest's `/var/tmp`, uploaded and
   extracted, or made and downloaded, since the toolbox takes no binary
   stdin. Info is `uname -m` and `hostname`.
-- **The key goes only to Daytona.** Every call's bearer is the key; a
-  toolbox URL is used only where its host is Daytona's toolbox proxy
-  (`proxy.app.daytona.io`) or `baseUrl`'s host, never one an answer names
-  otherwise.
+- **The key goes only where the definition's sends say**: the API below
+  `/api/`, and the toolbox below `https://proxy.app.daytona.io/toolbox/`, or
+  below `baseUrl`'s `/api/` and `/toolbox/` for a test. A sandbox that
+  reports any other toolbox URL is refused, not called
+  (`TestTheKeyGoesWhereTheDefinitionSays`).
 - **A 502, 503, or 504 is `machine.ErrUnavailable`,** and a 401 or 403
   `machine.ErrUnauthorized`.
 

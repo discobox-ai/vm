@@ -129,14 +129,34 @@ func (*process) Resize(uint16, uint16) error {
 	return fmt.Errorf("daytona: a terminal: %w", machine.ErrNotImplemented)
 }
 
-// Wait reads the command until it has an exit code, then writes its output.
+// Wait reads the command until it has an exit code, then writes its output
+// (a nil writer discards it, as archil's).
+// A toolbox that does not answer for now (machine.ErrUnavailable) is read
+// again for up to watchGrace: the command still runs.
 func (p *process) Wait(stdout, stderr io.Writer) (int, error) {
+	if stdout == nil {
+		stdout = io.Discard
+	}
+	if stderr == nil {
+		stderr = io.Discard
+	}
 	ctx := context.Background()
+	var failing time.Time
 	for {
 		cmd, err := p.m.d.api.command(ctx, p.m.sb, p.session, p.id)
+		if errors.Is(err, machine.ErrUnavailable) {
+			if failing.IsZero() {
+				failing = time.Now()
+			}
+			if time.Since(failing) <= watchGrace {
+				time.Sleep(p.m.d.poll)
+				continue
+			}
+		}
 		if err != nil {
 			return -1, fmt.Errorf("daytona: exec: %w", err)
 		}
+		failing = time.Time{}
 		if cmd.ExitCode != nil {
 			logs, err := p.m.d.api.logs(ctx, p.m.sb, p.session, p.id)
 			if err != nil {
@@ -256,10 +276,13 @@ func (m *vm) Shutdown(ctx context.Context, reboot bool) error {
 	return nil
 }
 
-// Kill force-stops the sandbox and waits until it has stopped.
+// Kill force-stops the sandbox and waits until it has stopped. A stop
+// Daytona refuses because the sandbox has already stopped is no error.
 func (m *vm) Kill(ctx context.Context) error {
 	if err := m.d.api.stop(ctx, m.sb.ID, true); err != nil && !isNotFound(err) {
-		return fmt.Errorf("daytona: kill %s: %w", m.sb.Name, err)
+		if sb, readErr := m.d.api.sandbox(ctx, m.sb.ID); readErr != nil || sb.State != stateStopped {
+			return fmt.Errorf("daytona: kill %s: %w", m.sb.Name, err)
+		}
 	}
 	m.watch()
 	select {
