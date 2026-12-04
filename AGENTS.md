@@ -5,8 +5,9 @@ brief is [docs/drivers/hcs.md](docs/drivers/hcs.md),
 [docs/drivers/vz.md](docs/drivers/vz.md),
 [docs/drivers/libkrun.md](docs/drivers/libkrun.md),
 [docs/drivers/boxd.md](docs/drivers/boxd.md),
-[docs/drivers/docker.md](docs/drivers/docker.md), or
-[docs/drivers/archil.md](docs/drivers/archil.md).
+[docs/drivers/docker.md](docs/drivers/docker.md),
+[docs/drivers/archil.md](docs/drivers/archil.md), or
+[docs/drivers/daytona.md](docs/drivers/daytona.md).
 
 ## Rules
 
@@ -83,6 +84,7 @@ go tool task test:libkrun  # libkrun conformance and e2e on Linux amd64 with KVM
 go tool task test:boxd     # boxd conformance and e2e against boxd itself (BOXD_API_KEY, BOXD_REGION)
 go tool task test:archil   # archil conformance and e2e against Archil itself (ARCHIL_API_KEY, ARCHIL_REGION, DISCO_VM_ARCHIL_IMAGE with systemd)
 go tool task test:archil:container  # archil's systemd guest against its fake, in Docker containers
+go tool task test:daytona    # daytona conformance against Daytona itself (DAYTONA_API_KEY, DAYTONA_REGION)
 go tool task test:e2e:vz
 RELEASE_TAG=v0.0.0-alpha.0 go tool task release:build  # this platform's release binaries
 ```
