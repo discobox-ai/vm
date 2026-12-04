@@ -514,10 +514,12 @@ func (*vm) Dial(context.Context, uint32) (net.Conn, error) {
 
 // live are the states of a sandbox that runs, or is moving between running
 // states (a resize, a snapshot, a fork, a pause or resume, a stop not yet
-// done): the watch keeps reading while it is in one.
+// done), or whose state Daytona doesn't know for now (unknown): the watch
+// keeps reading while it is in one, so a VM is not given up as gone while
+// Daytona has lost sight of it.
 var live = map[string]bool{
 	stateStarted: true, "starting": true, "stopping": true, statePausing: true, statePaused: true,
-	"resuming": true, "resizing": true, "snapshotting": true, "forking": true,
+	"resuming": true, "resizing": true, "snapshotting": true, "forking": true, "unknown": true,
 }
 
 // watch starts, once, reading the sandbox until it is no longer live, or
