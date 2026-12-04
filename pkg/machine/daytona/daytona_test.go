@@ -156,7 +156,11 @@ func (f *fakeAPI) serve(w http.ResponseWriter, r *http.Request) {
 			toolbox = f.srv.URL + "/toolbox"
 		}
 		sb := &sandbox{ID: "sb" + strconv.Itoa(f.next), Name: body.Name, State: stateStarted, Labels: body.Labels,
-			CPU: body.CPU, MemoryGiB: body.MemoryGiB, Target: body.Target, ToolboxProxyURL: toolbox}
+			CPU: body.CPU, MemoryGiB: body.MemoryGiB, Target: body.Target, ToolboxProxyURL: toolbox,
+			Snapshot: body.Snapshot, Class: classLinuxVM}
+		if strings.HasPrefix(body.Snapshot, "container") {
+			sb.Class = "container" // as Daytona's default snapshot is
+		}
 		if f.guests != nil {
 			if err := f.guests.made(sb.ID); err != nil {
 				http.Error(w, `{"message":"no root"}`, http.StatusInternalServerError)
@@ -383,10 +387,15 @@ func TestCreateRefusesWhatItDoesNotDo(t *testing.T) {
 	if _, err := d.Create(context.Background(), machine.InstanceSpec{Name: "a"}); !errors.Is(err, machine.ErrUnsupported) || !strings.Contains(err.Error(), machine.BaseEnv) {
 		t.Errorf("a fresh VM with no base: %v, want ErrUnsupported naming %s", err, machine.BaseEnv)
 	}
+	// A base of another class: the sandbox Daytona made is deleted.
+	d.base = "container-snapshot"
+	if _, err := d.Create(context.Background(), machine.InstanceSpec{Name: "a"}); !errors.Is(err, machine.ErrUnsupported) || !strings.Contains(err.Error(), `"container"`) {
+		t.Errorf("a fresh VM of a container snapshot: %v, want ErrUnsupported naming the class", err)
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if len(f.sandboxes) != 0 {
-		t.Errorf("a refused create made %d sandboxes", len(f.sandboxes))
+		t.Errorf("refused creates left %d sandboxes", len(f.sandboxes))
 	}
 }
 

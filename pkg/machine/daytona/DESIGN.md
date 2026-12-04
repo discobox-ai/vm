@@ -31,9 +31,12 @@ reach).
   is made deletes it. Every sandbox is made with auto-stop off
   (`autoStopInterval: 0`, against Daytona's default of 15 minutes),
   auto-delete off (`-1`), and `public: false`.
-- **No base, no fresh VM.** Daytona's default snapshot is a container, with
-  no systemd, so a create with no base is refused (`machine.ErrUnsupported`,
-  naming the fix) rather than made from it (ADR 26-12-03-271 §1).
+- **No base, no fresh VM, and only a Linux VM.** Daytona's default
+  snapshot is a container, with no systemd, so a create with no base is
+  refused (`machine.ErrUnsupported`, naming the fix) rather than made from
+  it. A sandbox whose class (`sandboxClass`) isn't `linux-vm`, or that
+  reports none, is deleted and refused, naming its class (ADR 26-12-03-271
+  §1).
 - **Power is Daytona's.** `started` reads running, `paused` and `pausing`
   read paused, which Start resumes; anything else reads stopped. Kill is a
   forced stop (SIGKILL); Shutdown runs `sync` and then a stop. A machine's
@@ -113,6 +116,8 @@ test:daytona`) will settle it:
 - `GET /api/sandbox/{idOrName}` finds a sandbox by its name, and a 404 is
   a name with none; `POST /api/sandbox` answers 409 to a name taken.
 - A sandbox's name is at most 63 characters (`maxSandboxName`).
+- A sandbox reports its `sandboxClass` (optional in the OpenAPI
+  document), and a snapshot of a Linux VM makes a `linux-vm` one.
 - `GET /api/sandbox` answers `{items, nextCursor}`, pages by `cursor` and
   `limit` (at most 200), and leaves out a sandbox in `error` unless asked
   with `includeErroredDeleted` (OpenAPI `listSandboxes`, read Dec 4, 2026).
