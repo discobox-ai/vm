@@ -136,6 +136,11 @@ func (d *Driver) Create(ctx context.Context, spec machine.InstanceSpec) (machine
 	if sb, err = d.waitFor(ctx, sb.ID, stateStarted); err != nil {
 		return undo(fmt.Errorf("daytona: create %s: %w", spec.Name, err))
 	}
+	if sb.Class != classLinuxVM {
+		// The base is a snapshot of a container (or of Windows), or Daytona
+		// didn't say: a VM is a Linux VM sandbox, with systemd.
+		return undo(fmt.Errorf("daytona: create %s: base %q makes a sandbox of class %q, not %s: %w", spec.Name, d.base, sb.Class, classLinuxVM, machine.ErrUnsupported))
+	}
 	if spec.Start == nil {
 		if err := d.api.stop(ctx, sb.ID, false); err != nil {
 			return undo(fmt.Errorf("daytona: create %s: stop: %w", spec.Name, err))

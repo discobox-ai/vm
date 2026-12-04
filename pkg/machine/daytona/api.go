@@ -264,6 +264,7 @@ type sandbox struct {
 	Name            string            `json:"name"`
 	State           string            `json:"state"`
 	Snapshot        string            `json:"snapshot"`
+	Class           string            `json:"sandboxClass"`
 	Target          string            `json:"target"`
 	CPU             int               `json:"cpu"`
 	MemoryGiB       uint64            `json:"memory"`
@@ -301,6 +302,10 @@ const (
 	stateDestroyed = "destroyed"
 	stateError     = "error"
 )
+
+// classLinuxVM is the one sandbox class a VM is (SandboxClass; ADR
+// 26-12-03-271 §1).
+const classLinuxVM = "linux-vm"
 
 func (a *api) createSandbox(ctx context.Context, body createSandbox) (sandbox, error) {
 	var sb sandbox
