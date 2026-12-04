@@ -41,5 +41,10 @@ A test points the driver at another API with the configuration's `baseUrl`
 (`--daytona-base-url`, `$DAYTONA_BASE_URL`), which is sent the key, so it is
 `https`, or `http` to a loopback address.
 
+Exec's output is for text. Daytona's toolbox marks stdout and stderr in its
+output stream with the bytes `01 01 01` and `02 02 02`, so binary output
+that holds either run is cut wrongly. Copy files out with `disco-vm cp`,
+which carries any bytes, not with `exec ... cat`.
+
 These facts are from Daytona's documents, read 2026-12-03, and are not yet
 seen on Daytona itself.
