@@ -3,9 +3,10 @@
 // the hypervisor is not on the host (ADR 26-11-03-676).
 //
 // A VM is the sandbox labeled with its pool and its name, and named
-// dvm-<pool>--<name> (names.go). A fresh VM is a sandbox of the driver's
-// base, a Daytona snapshot of a Linux VM (machine.Config.Base); with no base
-// it is refused, since Daytona's default snapshot is a container. The guest's operations are command lines over the toolbox's
+// dvm-<pool>--<name> (names.go). A fresh VM is a container sandbox of the
+// driver's base, a Daytona snapshot (machine.Config.Base), or of Daytona's
+// default snapshot, which is one (ADR 26-12-03-271 §1). The guest's
+// operations are command lines over the toolbox's
 // sessions, Daytona's in-guest API (guest.go). See DESIGN.md for what this
 // first version does not do yet.
 package daytona
@@ -44,8 +45,8 @@ type Driver struct {
 	api    *api
 	pool   string
 	region string
-	// base is the Daytona snapshot a fresh VM is made from; with none, a
-	// fresh VM is refused.
+	// base is the Daytona snapshot a fresh VM is made from; empty is
+	// Daytona's default, a container.
 	base string
 	// poll is pollEvery, shorter in a test.
 	poll time.Duration
@@ -77,7 +78,7 @@ func New(cfg machine.Config) (*Driver, error) {
 
 func (*Driver) Name() string { return "daytona" }
 
-// Capabilities are this first version's: a Linux VM made, listed, started,
+// Capabilities are this first version's: a container sandbox made, listed, started,
 // stopped, and destroyed, and reached through its toolbox. Commit, pause,
 // the egress fence, and the service's URLs are not done yet (DESIGN.md).
 func (*Driver) Capabilities() machine.Capabilities {
@@ -115,8 +116,6 @@ func (d *Driver) Create(ctx context.Context, spec machine.InstanceSpec) (machine
 		Snapshot:           d.base,
 		Labels:             d.labels(spec.Name),
 		Target:             d.region,
-		CPU:                spec.CPUs,
-		MemoryGiB:          gib(spec.Memory),
 		AutoStopInterval:   0,
 		AutoPauseInterval:  0,
 		AutoDeleteInterval: -1,
@@ -142,10 +141,11 @@ func (d *Driver) Create(ctx context.Context, spec machine.InstanceSpec) (machine
 	if sb, err = d.waitFor(ctx, sb.ID, stateStarted); err != nil {
 		return undo(fmt.Errorf("daytona: create %s: %w", spec.Name, err))
 	}
-	if sb.Class != classLinuxVM {
-		// The base is a snapshot of a container (or of Windows), or Daytona
-		// didn't say: a VM is a Linux VM sandbox, with systemd.
-		return undo(fmt.Errorf("daytona: create %s: base %q makes a sandbox of class %q, not %s: %w", spec.Name, d.base, sb.Class, classLinuxVM, machine.ErrUnsupported))
+	if sb.Class != classContainer {
+		// The base is a snapshot of a Linux VM or of Windows, or Daytona
+		// didn't say: a VM is a container sandbox, whose capabilities are
+		// the driver's (ADR 26-12-03-271 §1).
+		return undo(fmt.Errorf("daytona: create %s: base %q makes a sandbox of class %q, not %s: %w", spec.Name, d.base, sb.Class, classContainer, machine.ErrUnsupported))
 	}
 	if spec.Start == nil {
 		if err := d.api.stop(ctx, sb.ID, false); err != nil {
@@ -168,10 +168,6 @@ func (d *Driver) refuse(spec machine.InstanceSpec) error {
 	switch {
 	case spec.From != nil:
 		return fmt.Errorf("daytona: a VM from a committed one: %w", machine.ErrUnsupported)
-	case d.base == "":
-		// Daytona's default snapshot is a container, with no systemd: a
-		// VM is a sandbox of a Linux VM snapshot (ADR 26-12-03-271 §1).
-		return fmt.Errorf("daytona: a fresh VM needs a base: set the driver's base (%s) to a Daytona snapshot of a Linux VM with systemd: %w", machine.BaseEnv, machine.ErrUnsupported)
 	case len(spec.Forwards) > 0:
 		return fmt.Errorf("daytona: forwards: %w", machine.ErrUnsupported)
 	case spec.Bare:
@@ -401,10 +397,6 @@ func (d *Driver) instance(sb sandbox) machine.Instance {
 		Created: sb.CreatedAt,
 	}
 }
-
-// gib is memory in whole GiB, rounded up, as Daytona takes it; 0 is
-// Daytona's default.
-func gib(memory uint64) uint64 { return (memory + 1<<30 - 1) >> 30 }
 
 // waitFor reads the sandbox until it is in state, and fails on an error
 // state, on its going, or after waitLimit.

@@ -38,7 +38,7 @@ func TestTheKeyGoesWhereTheDefinitionSays(t *testing.T) {
 		var d net.Dialer
 		return d.DialContext(ctx, network, addr)
 	}
-	d, err := New(machine.Config{Pool: "p", Base: "linux-vm-test", DriverConfig: config, Keys: machine.StaticKey(machine.Key{Secret: "dtn-test"}), Dial: dial})
+	d, err := New(machine.Config{Pool: "p", DriverConfig: config, Keys: machine.StaticKey(machine.Key{Secret: "dtn-test"}), Dial: dial})
 	if err != nil {
 		t.Fatal(err)
 	}

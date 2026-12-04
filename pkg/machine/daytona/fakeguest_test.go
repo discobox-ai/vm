@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -394,5 +395,44 @@ func TestCommandLinesAreWhatShRuns(t *testing.T) {
 	}
 	if !slices.Equal(got.Argv, req.Argv) || !slices.Equal(got.Env, req.Env) || got.Dir != req.Dir || got.User != req.User || input != "/var/tmp/dvm-stdin-ab" {
 		t.Fatalf("sh read %+v <%q, want %+v", got, input, req)
+	}
+}
+
+// TestCopyOutGivesTheTarToTheToolbox runs copyOutScript with sh: the tar is
+// its owner's alone, and given to SUDO_USER, the toolbox's user, who
+// downloads it; one that can't be given is removed, and the copy fails.
+func TestCopyOutGivesTheTarToTheToolbox(t *testing.T) {
+	me, err := user.Current()
+	if err != nil {
+		t.Skip(err)
+	}
+	dir := t.TempDir()
+	src := filepath.Join(dir, "proof.txt")
+	if err := os.WriteFile(src, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run := func(sudoUser, tar string) error {
+		cmd := exec.CommandContext(context.Background(), "sh", "-c", copyOutScript, "sh", src, tar) //nolint:gosec // G204: the driver's own script
+		cmd.Env = append(os.Environ(), "SUDO_USER="+sudoUser)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			return fmt.Errorf("%w: %s", err, out)
+		}
+		return nil
+	}
+	tar := filepath.Join(dir, "out.tar")
+	if err := run(me.Username, tar); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(tar)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("the tar: %v, %v: want mode 0600", info, err)
+	}
+	gone := filepath.Join(dir, "gone.tar")
+	if err := run("no-such-user-dvm", gone); err == nil {
+		t.Fatal("a tar that can't be given: the copy passed")
+	}
+	if _, err := os.Stat(gone); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a tar that can't be given is left: %v", err)
 	}
 }
