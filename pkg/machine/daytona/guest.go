@@ -30,9 +30,10 @@ const (
 	// copyInScript extracts the tar at $2 into $1, creating it, and removes
 	// the tar.
 	copyInScript = `mkdir -p -- "$1" && tar -x -f "$2" -C "$1"; s=$?; rm -f -- "$2"; exit $s`
-	// copyOutScript writes $1 as a tar rooted at its base name to $2; a
+	// copyOutScript writes $1 as a tar rooted at its base name to $2, which
+	// only its owner reads (a copy out of a root-only path stays so); a
 	// missing path fails, and a tar that fails is removed.
-	copyOutScript = `test -e "$1" || { echo "$1: no such file or directory" >&2; exit 2; }; tar -c -f "$2" -C "$(dirname -- "$1")" -- "$(basename -- "$1")" || { s=$?; rm -f -- "$2"; exit $s; }`
+	copyOutScript = `umask 077; test -e "$1" || { echo "$1: no such file or directory" >&2; exit 2; }; tar -c -f "$2" -C "$(dirname -- "$1")" -- "$(basename -- "$1")" || { s=$?; rm -f -- "$2"; exit $s; }`
 	// watchGrace is how long a machine's watch reads errors before it gives
 	// the machine up.
 	watchGrace = time.Minute

@@ -78,6 +78,13 @@ reach).
 - **Copies are a tar file in the guest's `/var/tmp`,** uploaded and
   extracted, or made and downloaded, since the toolbox takes no binary
   stdin. Info is `uname -m` and `hostname`.
+- **What is staged touches the guest's disk.** Stdin and a copy's tar sit
+  in `/var/tmp` until the command or the copy is done. A copy out's tar is
+  made with `umask 077`, so only its owner reads it. Staged stdin and a
+  copy in's tar are written by the toolbox's upload, with whatever mode it
+  gives them, so another user of the guest may read them meanwhile. A
+  directory of the driver's own (mode 0700) would close that, at the cost of
+  one more command before each upload; it isn't done.
 - **The key goes only where the definition's sends say**: the API below
   `/api/`, and the toolbox below `https://proxy.app.daytona.io/toolbox/`, or
   below `baseUrl`'s `/api/` and `/toolbox/` wherever `baseUrl` is set, even
@@ -118,6 +125,7 @@ test:daytona`) will settle it:
 - A sandbox's name is at most 63 characters (`maxSandboxName`).
 - A sandbox reports its `sandboxClass` (optional in the OpenAPI
   document), and a snapshot of a Linux VM makes a `linux-vm` one.
+- The mode the toolbox's upload gives a file (`POST /files/upload-v2`).
 - `GET /api/sandbox` answers `{items, nextCursor}`, pages by `cursor` and
   `limit` (at most 200), and leaves out a sandbox in `error` unless asked
   with `includeErroredDeleted` (OpenAPI `listSandboxes`, read Dec 4, 2026).
