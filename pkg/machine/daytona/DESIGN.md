@@ -86,12 +86,6 @@ Each is refused or left off in `Capabilities` rather than faked. ADR
   sandbox named for the VM (`POST /api/sandbox/{id}/snapshot`), and VMs
   created from it. On Linux VM sandboxes, `fork` is the alternative.
 - **Pause.** Daytona pauses only Linux VM sandboxes (`POST .../pause`).
-- **A terminal, which Daytona's API can't give as `Exec` asks.** The PTY API
-  (`POST /process/pty`, then a WebSocket at `.../connect`) always runs the
-  sandbox's login shell, `$SHELL -i -l`; its request has no command. Running
-  `ExecRequest.Argv` in one would mean typing the command line into that
-  shell, which echoes it into the terminal's output: a fake, so `TTY` is
-  `ErrNotImplemented`. Revisit if Daytona's PTY takes a command.
 - **The service's URLs.** A preview URL (`https://{port}-{id}.{domain}`)
   answers a token in `x-daytona-preview-token` that is one per sandbox and
   never expires, which 26-11-17-311 §4 refuses. A signed preview URL
