@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"net"
+	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -79,5 +81,56 @@ func TestTheKeyGoesWhereTheDefinitionSays(t *testing.T) {
 	}
 	if len(dialed) == 0 {
 		t.Error("the embedder's dialer made no connection")
+	}
+}
+
+// TestTheToolboxKeyGoesWhereTheDefinitionSays: for every configuration, a
+// toolbox URL the driver accepts, and so sends the key to, is one the
+// definition's toolbox send names. An explicit baseUrl of Daytona's own URL
+// is a baseUrl like any other: its toolbox is below it, not Daytona's
+// toolbox proxy, which the definition then doesn't name.
+func TestTheToolboxKeyGoesWhereTheDefinitionSays(t *testing.T) {
+	proxies := []string{
+		"https://" + toolboxHost + "/toolbox",
+		defaultBaseURL + "/toolbox",
+		"https://api.example/toolbox",
+		"https://elsewhere.example/toolbox",
+	}
+	for _, base := range []string{"", defaultBaseURL, defaultBaseURL + "/", "https://api.example"} {
+		config := json.RawMessage(`{"region":"us"}`)
+		if base != "" {
+			config = json.RawMessage(`{"region":"us","baseUrl":"` + base + `"}`)
+		}
+		sends, err := machine.SecretSends("daytona", config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := decode(config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		a := newAPI(cfg, nil, nil)
+		accepted := 0
+		for _, proxy := range proxies {
+			got, err := a.toolboxBase(sandbox{ID: "sb", ToolboxProxyURL: proxy})
+			if err != nil {
+				continue
+			}
+			accepted++
+			u, err := url.Parse(got)
+			if err != nil {
+				t.Fatal(err)
+			}
+			declared := false
+			for _, s := range sends["apiKey"] {
+				declared = declared || slices.Contains(s.Hosts, u.Host+":443") && strings.HasPrefix(u.Path+"/", s.Path)
+			}
+			if !declared {
+				t.Errorf("baseUrl %q: the key would go to %s, which the definition doesn't name (%+v)", base, got, sends["apiKey"])
+			}
+		}
+		if accepted != 1 {
+			t.Errorf("baseUrl %q: %d of the toolbox URLs accepted, want exactly 1", base, accepted)
+		}
 	}
 }
