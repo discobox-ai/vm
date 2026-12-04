@@ -112,7 +112,7 @@ export BOXD_REGION=fra                                  # or nyc: required, wher
 ./disco-vm ls -a                                        # stock, committed
 ./disco-vm run --from stock dev
 ./disco-vm exec dev tree --version
-./disco-vm exec -it dev bash
+echo hello | ./disco-vm exec -i dev cat                 # stdin, piped
 ./disco-vm cp ./README.md dev:/tmp
 ./disco-vm url dev                                      # https://<machine>.boxd.sh
 ./disco-vm stop dev && ./disco-vm start dev

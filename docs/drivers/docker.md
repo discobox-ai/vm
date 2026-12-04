@@ -182,7 +182,7 @@ export DISCO_VM_BASE=debian:sid
 ./disco-vm exec dev sh -c 'apt-get update && apt-get install -y tree'
 ./disco-vm stop dev && ./disco-vm commit dev               # dev is frozen
 ./disco-vm run --from dev dev2
-./disco-vm exec -it dev2 bash
+./disco-vm exec dev2 tree --version                        # dev2 has what dev had
 ./disco-vm stop dev2 && ./disco-vm start dev2
 ./disco-vm rm -f dev2 && ./disco-vm rm dev
 ```

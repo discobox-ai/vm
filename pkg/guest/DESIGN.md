@@ -13,7 +13,7 @@ protocol from its machine (`guest.Relay`) to other processes:
 | endpoint | purpose |
 |---|---|
 | `GET /v1/health`, `GET /v1/info` | readiness, OS/arch/hostname |
-| `POST /v1/exec` | upgrades to a framed stream: stdin, resize, stdout, stderr, exit |
+| `POST /v1/exec` | upgrades to a framed stream: stdin, stdout, stderr, exit; a request for a terminal is refused (ADR 26-12-03-648) |
 | `GET`/`PUT /v1/files` | tar out of and into the guest |
 | `POST /v1/shutdown` | orderly power-off or reboot |
 
