@@ -74,9 +74,10 @@ reach).
   stdin. Info is `uname -m` and `hostname`.
 - **The key goes only where the definition's sends say**: the API below
   `/api/`, and the toolbox below `https://proxy.app.daytona.io/toolbox/`, or
-  below `baseUrl`'s `/api/` and `/toolbox/` for a test. A sandbox that
-  reports any other toolbox URL is refused, not called
-  (`TestTheKeyGoesWhereTheDefinitionSays`).
+  below `baseUrl`'s `/api/` and `/toolbox/` wherever `baseUrl` is set, even
+  to Daytona's own URL. A sandbox that reports any other toolbox URL is
+  refused, not called (`TestTheKeyGoesWhereTheDefinitionSays`,
+  `TestTheToolboxKeyGoesWhereTheDefinitionSays`).
 - **A 502, 503, or 504 is `machine.ErrUnavailable`,** and a 401 or 403
   `machine.ErrUnauthorized`.
 

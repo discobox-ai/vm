@@ -27,19 +27,24 @@ var errNoKey = fmt.Errorf("daytona: no key: set %s to an API key from the Dayton
 // reports for it. It asks keys for the key on every call.
 type api struct {
 	base string
-	keys machine.KeySource
-	http *http.Client
+	// toolboxProxy is the one toolbox proxy URL the key is sent below: Daytona's
+	// where no baseUrl is configured, else baseUrl's /toolbox, whatever
+	// baseUrl names (the definition's toolbox send says the same).
+	toolboxProxy string
+	keys         machine.KeySource
+	http         *http.Client
 }
 
 func newAPI(cfg Config, keys machine.KeySource, transport *http.Transport) *api {
-	base := cfg.BaseURL
-	if base == "" {
-		base = defaultBaseURL
+	base, proxy := defaultBaseURL, "https://"+toolboxHost+"/toolbox"
+	if cfg.BaseURL != "" {
+		base = strings.TrimRight(cfg.BaseURL, "/")
+		proxy = base + "/toolbox"
 	}
 	// No client-wide Timeout: it would cut a long upload or download off.
 	// A JSON call is bounded by callTimeout instead, and a stream by its
 	// caller's context.
-	return &api{base: strings.TrimRight(base, "/"), keys: keys, http: &http.Client{Transport: transport}}
+	return &api{base: base, toolboxProxy: proxy, keys: keys, http: &http.Client{Transport: transport}}
 }
 
 // toolboxVersion is the release of Daytona's toolbox this client is written
@@ -133,13 +138,10 @@ func (a *api) toolboxJSON(ctx context.Context, sb sandbox, method, path string, 
 
 // toolboxBase is sb's toolbox URL, {toolboxProxyUrl}/{id}. The proxy URL
 // must be the one the definition's toolbox send names: Daytona's toolbox
-// proxy, or baseUrl's /toolbox for a test. Any other is refused, since the
-// key would go there.
+// proxy, or baseUrl's /toolbox wherever baseUrl is set, even to Daytona's
+// own URL. Any other is refused, since the key would go there.
 func (a *api) toolboxBase(sb sandbox) (string, error) {
-	want := a.base + "/toolbox"
-	if a.base == defaultBaseURL {
-		want = "https://" + toolboxHost + "/toolbox"
-	}
+	want := a.toolboxProxy
 	proxy := strings.TrimRight(sb.ToolboxProxyURL, "/")
 	if proxy == "" {
 		return "", fmt.Errorf("daytona: sandbox %s reports no toolbox URL", sb.ID)
