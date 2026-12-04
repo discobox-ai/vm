@@ -751,7 +751,7 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 		}
 		again, err := driver.Service(ctx, inst)
 		if err != nil || again.Credential == nil || again.Credential.Token == cred.Token {
-			t.Fatalf("a second Service gave a credential that is new %v, %v: want a credential of its own", again.Credential != nil && again.Credential.Token != cred.Token, err)
+			t.Fatalf("a second Service gave no credential of its own (one given: %v; error: %v)", again.Credential != nil, err)
 		}
 		reach := !cfg.UnreachedIngress
 		if reach {
@@ -759,11 +759,11 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 				if cred.InURL() {
 					// The token is the URL's: a request with a wrong one
 					// is refused, and so is the URL with it removed.
-					refused(ctx, t, cfg.URLClient, "with a wrong token in it", withToken(u, cred.Token, wrongToken(cred.Token)), nil)
-					refused(ctx, t, cfg.URLClient, "with its token removed", withToken(u, cred.Token, ""), nil)
+					refused(ctx, t, cfg.URLClient, true, "with a wrong token in it", withToken(u, cred.Token, wrongToken(cred.Token)), nil)
+					refused(ctx, t, cfg.URLClient, true, "with its token removed", withToken(u, cred.Token, ""), nil)
 				} else {
 					for _, c := range []*machine.Credential{nil, {Header: cred.Header, Token: "not-" + cred.Token}} {
-						refused(ctx, t, cfg.URLClient, fmt.Sprintf("with credential %v", c != nil), u, c)
+						refused(ctx, t, cfg.URLClient, false, fmt.Sprintf("with credential %v", c != nil), u, c)
 					}
 				}
 				if code, err := urlStatus(ctx, cfg.URLClient, u, cred); err != nil || code == http.StatusUnauthorized || cred.InURL() && code == http.StatusForbidden {
@@ -784,9 +784,9 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 		if reach {
 			for _, u := range urls {
 				if cred.InURL() {
-					refused(ctx, t, cfg.URLClient, "of a stopped instance, with a wrong token in it", withToken(u, cred.Token, wrongToken(cred.Token)), nil)
+					refused(ctx, t, cfg.URLClient, true, "of a stopped instance, with a wrong token in it", withToken(u, cred.Token, wrongToken(cred.Token)), nil)
 				} else {
-					refused(ctx, t, cfg.URLClient, "of a stopped instance with no credential", u, nil)
+					refused(ctx, t, cfg.URLClient, false, "of a stopped instance with no credential", u, nil)
 				}
 			}
 			time.Sleep(5 * time.Second)
@@ -810,7 +810,7 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 			none("once it is committed")
 			if reach {
 				for _, u := range urls {
-					refused(ctx, t, cfg.URLClient, "of a committed VM with a credential from before", u, cred)
+					refused(ctx, t, cfg.URLClient, cred.InURL(), "of a committed VM with a credential from before", u, cred)
 				}
 				time.Sleep(5 * time.Second)
 				stopped("once committed and asked for with an old credential")
@@ -2405,21 +2405,33 @@ func urlStatus(ctx context.Context, client *http.Client, url string, cred *machi
 	return resp.StatusCode, nil
 }
 
-// refused fails t unless GET url is refused before the guest: 401 with a
-// credential in a header, as archil's edge answers; and, where the token is
-// in the URL, 401 or 403, or no connection at all, since a URL with another
-// token in its hostname may name no host.
-func refused(ctx context.Context, t *testing.T, client *http.Client, what, url string, cred *machine.Credential) {
+// refused fails t unless GET url is refused before the guest: 401 where the
+// driver's credential goes in a header, as archil's edge answers, whatever
+// url carries; and, where its token is in the URL (inURL), 401 or 403, or
+// no connection at all, since a URL with another token in its hostname may
+// name no host.
+func refused(ctx context.Context, t *testing.T, client *http.Client, inURL bool, what, url string, cred *machine.Credential) {
 	t.Helper()
-	inURL := cred == nil || cred.InURL()
 	code, err := urlStatus(ctx, client, url, cred)
+	if refusal(inURL, code, err) {
+		return
+	}
+	// err names url, which may hold a token: only whether there was one.
+	t.Fatalf("GET a URL %s: %d (failed to connect: %v), want it refused before the guest", what, code, err != nil)
+}
+
+// refusal reports whether a GET's answer, code or err, is a refusal before
+// the guest, as refused says.
+func refusal(inURL bool, code int, err error) bool {
 	switch {
 	case err == nil && code == http.StatusUnauthorized:
+		return true
 	case inURL && err == nil && code == http.StatusForbidden:
+		return true
 	case inURL && err != nil && !errors.Is(err, context.Canceled):
-	default:
-		t.Fatalf("GET a URL %s: %d, %v, want it refused before the guest", what, code, err)
+		return true
 	}
+	return false
 }
 
 // withToken is u with token written as to in its place.

@@ -25,8 +25,12 @@ func TestCredentialCheck(t *testing.T) {
 		{"in the query", machine.Credential{Token: token, Expires: expires}, []string{"https://a.example/?sig=" + token}, true},
 		{"in every URL, an empty one skipped", machine.Credential{Token: token, Expires: expires}, []string{signed, "", signed + "/x"}, true},
 		{"no token", machine.Credential{Header: "X-Archil-Token", Expires: expires}, nil, false},
+		{"no header, and no URL", machine.Credential{Token: token, Expires: expires}, nil, false},
+		{"no header, and only empty URLs", machine.Credential{Token: token, Expires: expires}, []string{"", ""}, false},
+		{"no header, in a URL whose last labels hold it", machine.Credential{Token: token, Expires: expires}, []string{"https://x." + token + ".io"}, true},
 		{"no header, and in no URL", machine.Credential{Token: token, Expires: expires}, []string{"https://7302-other.proxy.example"}, false},
 		{"no header, in one URL of two", machine.Credential{Token: token, Expires: expires}, []string{signed, "https://pool.example/" + "x"}, false},
+		{"no header, missing from a URL whose last labels look like it", machine.Credential{Token: token, Expires: expires}, []string{signed, "https://x." + token[:5] + ".io"}, false},
 		{"a header that is no name", machine.Credential{Header: "X Token", Token: token, Expires: expires}, nil, false},
 		{"a token that is no header value", machine.Credential{Header: "X-Token", Token: "a\r\nb", Expires: expires}, nil, false},
 	} {

@@ -35,7 +35,8 @@ asked on Dec 4, 2026 for a PR with a possible model.
 2. **`Credential.Check(urls...)` says whether a request can carry a
    credential.** It refuses no token; for a header, a header name that isn't
    one or a token that isn't one header value; for no header, a token some
-   URL doesn't hold. An empty header that is a mistake, rather than a URL
+   URL doesn't hold, or no URL to hold it. Its errors never hold the token,
+   nor a URL that may. An empty header that is a mistake, rather than a URL
    credential, is caught here, since its token is then in no URL.
    `Credential.InURL()` reads the case.
 3. **311 §4 holds unchanged for a URL credential:** a new one per `Service`

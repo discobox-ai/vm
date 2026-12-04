@@ -31,7 +31,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -900,17 +899,26 @@ func (c Credential) InURL() bool { return c.Header == "" }
 // Check refuses a credential a request can't carry to urls, the URLs it came
 // with: one with no token, a token that is no single header value where it
 // goes in a header, a header that is no header's name, or a token in the
-// URL that some URL of urls does not hold. Header empty by mistake is
-// caught here, since its token is then in no URL.
+// URL that some URL of urls does not hold, or that comes with no URL. Header
+// empty by mistake is caught here, since its token is then in no URL. Its
+// errors never hold the token, nor a URL that may.
 func (c Credential) Check(urls ...string) error {
 	switch {
 	case c.Token == "":
 		return errors.New("machine: a credential with no token")
 	case c.InURL():
-		for _, u := range urls {
-			if u != "" && !strings.Contains(u, c.Token) {
-				return fmt.Errorf("machine: a credential with no header, whose token is not in its URL %s", redact(u))
+		held := false
+		for i, u := range urls {
+			if u == "" {
+				continue
 			}
+			if !strings.Contains(u, c.Token) {
+				return fmt.Errorf("machine: a credential with no header, whose token is not in URL %d of %d it came with", i+1, len(urls))
+			}
+			held = true
+		}
+		if !held {
+			return errors.New("machine: a credential with no header, and no URL to hold its token")
 		}
 	case !httpguts.ValidHeaderFieldName(c.Header):
 		return fmt.Errorf("machine: a credential in header %q, which is no header's name", c.Header)
@@ -918,20 +926,6 @@ func (c Credential) Check(urls ...string) error {
 		return fmt.Errorf("machine: a credential in header %s whose token is no single header value", c.Header)
 	}
 	return nil
-}
-
-// redact is u with its query, path, and every host label but the last two
-// left out, for an error that must not carry a token.
-func redact(u string) string {
-	parsed, err := url.Parse(u)
-	if err != nil || parsed.Host == "" {
-		return "(a URL that does not parse)"
-	}
-	labels := strings.Split(parsed.Hostname(), ".")
-	if len(labels) > 2 {
-		labels = append([]string{"..."}, labels[len(labels)-2:]...)
-	}
-	return parsed.Scheme + "://" + strings.Join(labels, ".") + "/..."
 }
 
 // Endpoint is one of a service's URLs, with the credential it answers, if
