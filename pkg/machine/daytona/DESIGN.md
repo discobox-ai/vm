@@ -1,0 +1,66 @@
+# pkg/machine/daytona
+
+A VM is the sandbox its labels name, and the guest is reached through the
+toolbox's sessions. See [docs/drivers/daytona.md](../../../docs/drivers/daytona.md).
+
+Daytona's sandboxes sit behind a REST API (`https://app.daytona.io/api`,
+its OpenAPI document), with an in-guest API per sandbox, the toolbox, at the
+proxy URL Daytona reports for it (`toolboxProxyUrl`). The driver calls both
+with a client written from the OpenAPI documents, not Daytona's SDK. It has
+no agent in the guest and nothing on the host.
+
+This is a first version. It has not run against Daytona: only against the
+fake in `daytona_test.go`.
+
+- **A driver is one region's**, its configuration's `region`, Daytona's
+  `target` (`us`, `eu`), which is required, as archil's and boxd's are.
+- **A VM is the sandbox labeled with its pool and its name**
+  (`ai.discobox.vm.pool`, `ai.discobox.vm.instance`; `names.go`), named
+  `dvm-<pool>--<name>` when it is made, so a second create of the name is
+  refused (409, `machine.ErrExists`). Listing filters by the pool's label.
+- **A fresh VM** is a sandbox of `Config.Base`, a Daytona snapshot named in
+  Daytona, or of Daytona's default snapshot, at the spec's CPUs and memory
+  (whole GiB, rounded up). Daytona starts what it makes, so a create not
+  asked to start stops the sandbox again; one that fails after the sandbox
+  is made deletes it. Every sandbox is made with auto-stop off
+  (`autoStopInterval: 0`, against Daytona's default of 15 minutes),
+  auto-delete off (`-1`), and `public: false`.
+- **Power is Daytona's.** `started` reads running, `paused` and `pausing`
+  read paused, which Start resumes; anything else reads stopped. Kill is a
+  forced stop (SIGKILL); Shutdown runs `sync` and then a stop. A machine's
+  watch reads the sandbox until it is no longer running, and gives it up
+  after a minute of Daytona not answering.
+- **The guest's operations are toolbox sessions** (`guest.go`): one session
+  per process, the command started with `runAsync` and read until it has an
+  exit code, then its output. The command line is boxd's: `sudo -n -H -u
+  USER -- env -C DIR -- K=V... ARGV...`, every word quoted, reading
+  `/dev/null`. Copies are a tar file in the guest's `/var/tmp`, uploaded and
+  extracted, or made and downloaded, since the toolbox takes no binary
+  stdin. Info is `uname -m` and `hostname`.
+- **The key goes only to Daytona.** Every call's bearer is the key; a
+  toolbox URL is used only where its host is Daytona's toolbox proxy
+  (`proxy.app.daytona.io`) or `baseUrl`'s host, never one an answer names
+  otherwise.
+- **A 502, 503, or 504 is `machine.ErrUnavailable`,** and a 401 or 403
+  `machine.ErrUnauthorized`.
+
+## Not done yet
+
+Each is refused or left off in `Capabilities` rather than faked:
+
+- **Commit and copies.** Planned as boxd's model: a snapshot of the stopped
+  sandbox named for the VM (`POST /api/sandbox/{id}/snapshot`), and VMs
+  created from it. On Linux VM sandboxes, `fork` is the alternative.
+- **Pause.** Daytona pauses only Linux VM sandboxes (`POST .../pause`).
+- **Stdin, a terminal, and streamed output.** Stdin is
+  `.../command/{id}/input`, text only; output streams over a WebSocket
+  (`.../logs?follow=true`) whose framing the OpenAPI document does not
+  give; a terminal is the PTY API, also a WebSocket.
+- **The service's URLs.** A preview URL (`https://{port}-{id}.{domain}`) with
+  a token in `x-daytona-preview-token`; the token is one per sandbox and
+  can't be revoked, which `Service.Credential` does not describe.
+- **The egress fence.** `networkBlockAll`, `domainAllowList`, or
+  `networkAllowList`, one at a time; per-sandbox rules need Daytona's Tier 3
+  or 4, and Daytona's "essential services" are always reachable.
+- **A fake for the conformance suite** (`TestConformanceFakeAPI`), as
+  archil and boxd have.
