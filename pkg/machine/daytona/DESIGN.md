@@ -61,7 +61,9 @@ reach).
 
 ## Not done yet
 
-Each is refused or left off in `Capabilities` rather than faked:
+Each is refused or left off in `Capabilities` rather than faked. ADR
+[26-12-03-271](../../../docs/adr/26-12-03-271-a-daytona-vm-is-a-sandbox-of-a-linux-vm-snapshot-and-a-commit-is-a-snapshot-of-it.md)
+(Proposed) decides which come next and how:
 
 - **Commit and copies.** Planned as boxd's model: a snapshot of the stopped
   sandbox named for the VM (`POST /api/sandbox/{id}/snapshot`), and VMs
