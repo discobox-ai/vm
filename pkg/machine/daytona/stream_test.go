@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -226,4 +227,53 @@ func TestAFailedCopyLeavesNoTar(t *testing.T) {
 	if len(left) != 0 {
 		t.Fatalf("failed copies left %v in the guest", left)
 	}
+}
+
+// TestWritesRacingCloseStdinStartOneUpload: a Write that races CloseStdin
+// either joins the one upload or fails; it never starts a second upload
+// that nothing closes.
+func TestWritesRacingCloseStdinStartOneUpload(t *testing.T) {
+	f := newFake(t)
+	f.exec = func(string) (string, string, int) { return "", "", 0 }
+	d := f.driver(t)
+	ctx := context.Background()
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "a", Start: &machine.BootOptions{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := d.Attach(ctx, inst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 20 {
+		p, err := m.Exec(ctx, machine.ExecRequest{Argv: []string{"cat"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		before := uploads(f)
+		var wg sync.WaitGroup
+		for range 8 {
+			wg.Go(func() { _, _ = p.Write([]byte("x")) })
+		}
+		wg.Go(func() { _ = p.CloseStdin() })
+		wg.Wait()
+		_, _ = p.Wait(io.Discard, io.Discard)
+		_ = p.Close()
+		if n := uploads(f) - before; n > 1 {
+			t.Fatalf("one exec's stdin started %d uploads", n)
+		}
+	}
+}
+
+// uploads counts the fake's upload requests so far.
+func uploads(f *fakeAPI) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for _, call := range f.calls {
+		if strings.Contains(call, "/files/upload") {
+			n++
+		}
+	}
+	return n
 }

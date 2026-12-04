@@ -121,6 +121,7 @@ type process struct {
 	stdin     *io.PipeWriter // the upload being written, from the first Write
 	stdinFile string
 	uploaded  chan error
+	closed    bool // CloseStdin has begun: no Write starts an upload after it
 
 	stdinOnce sync.Once
 	started   chan struct{} // closed once the command started, or failed to
@@ -135,11 +136,9 @@ var _ machine.Process = (*process)(nil)
 // Write stages p for the command's stdin.
 func (p *process) Write(b []byte) (int, error) {
 	p.mu.Lock()
-	select {
-	case <-p.started:
+	if p.closed {
 		p.mu.Unlock()
 		return 0, fmt.Errorf("daytona: stdin: %w", io.ErrClosedPipe)
-	default:
 	}
 	if p.stdin == nil {
 		pr, pw := io.Pipe()
@@ -160,6 +159,7 @@ func (p *process) CloseStdin() error {
 	p.stdinOnce.Do(func() {
 		defer close(p.started)
 		p.mu.Lock()
+		p.closed = true // a Write racing this one starts no second upload
 		w, file, uploaded := p.stdin, p.stdinFile, p.uploaded
 		p.mu.Unlock()
 		input := "/dev/null"
