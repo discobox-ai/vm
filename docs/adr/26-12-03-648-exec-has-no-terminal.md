@@ -1,7 +1,12 @@
 # 26-12-03-648 — Exec has no terminal: a guest runs commands with pipes, and copies files
 
-- **Status**: Proposed
+- **Status**: Accepted (supersedes in part 0001 §1, its exec's TTY and
+  its resizes; [26-11-03-676](26-11-03-676-an-archil-driver-puts-nothing-in-its-guests-and-makes-a-vm-a-sandbox-named-for-it.md) §4, its exec's terminal; and
+  [26-11-20-447](26-11-20-447-an-archil-guest-runs-systemd-which-the-driver-has-archils-supervisor-start-and-every-guest-operation-enters.md) §3, its terminals)
 - **Date**: 2026-12-03
+
+Accepted by the owner by merging #264, 2026-12-04 ("yes, dropping exec -t
+is acceptable").
 
 ## Context
 
