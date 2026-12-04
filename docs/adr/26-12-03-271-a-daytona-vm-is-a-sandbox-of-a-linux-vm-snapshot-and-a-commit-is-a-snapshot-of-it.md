@@ -10,6 +10,8 @@ first version: a VM is the sandbox its labels name, made fresh from the
 driver's base, reached through Daytona's toolbox, with commit, pause, URLs,
 the egress fence and issued keys left off. It passes `machinetest` against
 a fake API (`TestConformanceFakeAPI`), and has not run against Daytona.
+The owner ruled on Dec 3, 2026 for Daytona's VM sandboxes, not its
+containers (§1).
 
 The triage on #262 asks for a design before the driver goes further. What
 follows is read from Daytona's two OpenAPI documents (the control plane,
@@ -80,8 +82,11 @@ settled it for archil, whose guests did not).
 7. **A command's stdin is staged.** What a caller writes is uploaded to a
    guest file as it is written, and the command starts once stdin is closed,
    reading it. The toolbox's input call takes text and gives no end of
-   input, and its output stream is a WebSocket whose framing its documents
-   do not give.
+   input. Output streams while the command runs, over a WebSocket
+   (`.../logs?follow=true`) whose framing the documents don't give: it is
+   read from the toolbox's last public source (v0.190.0), and not yet seen
+   on Daytona. The command's logs make the output whole at its end, and
+   only where it is text, since they are JSON strings.
 
 ## Alternatives rejected
 
@@ -117,7 +122,8 @@ settled it for archil, whose guests did not).
 - An issued key reaches the whole organization. A caller that wants a key
   for one pool's sandboxes alone gets none from this driver.
 - An interactive program fed stdin a line at a time doesn't work through
-  `exec` until §7's deferral is taken up; piped input does.
+  `exec` until §7's deferral is taken up; piped input does. No driver's
+  `exec` gives a terminal (26-12-03-648).
 - discobox links every driver of `pkg/machine/drivers`, so a merged daytona
   driver becomes a discobox provider type when discobox next bumps disco-vm,
   and its type and privileged-field tests need `daytona`.
@@ -131,6 +137,7 @@ settled it for archil, whose guests did not).
 - **The egress fence.** Revisit once an account at Daytona's Tier 3 or 4
   shows what `networkBlockAll` and the allow-lists hold, and what its
   "essential services" are.
-- **Streamed stdin and output, and a terminal.** Revisit once the WebSocket
-  framing is read from Daytona's SDK and seen on Daytona.
+- **Streamed stdin.** Revisit if the toolbox's input call gains an end of
+  input. Output streams already (§7), and exec has no terminal on any
+  driver (26-12-03-648).
 - **Container sandboxes** as a second class, if a pool asks for them.
