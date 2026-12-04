@@ -3,6 +3,7 @@ package daytona
 import (
 	"context"
 	"os"
+	"runtime"
 	"testing"
 	"time"
 
@@ -43,4 +44,34 @@ func (d *Driver) size(ctx context.Context, inst machine.Instance) (int, uint64, 
 		return 0, 0, err
 	}
 	return sb.CPU, sb.MemoryGiB << 30, nil
+}
+
+// TestConformanceFakeAPI runs the conformance suite against the fake
+// Daytona, whose sandboxes' commands run on this host (realGuests), and
+// finds nothing left behind in it.
+func TestConformanceFakeAPI(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the fake Daytona's guests run on the host, and Daytona's guests are linux")
+	}
+	f := newFake(t)
+	f.realGuests(t.TempDir())
+	// Registered first, so it runs once the suite's own cleanups have.
+	t.Cleanup(func() {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		for _, sb := range f.sandboxes {
+			t.Errorf("sandbox %s (%s) was left behind", sb.Name, sb.State)
+		}
+	})
+	d := f.driver(t)
+	d.pool = machine.DefaultPool
+	machinetest.Run(t, d, machinetest.Config{
+		// Not Daytona's default size, so a size not kept shows.
+		CPUs:       3,
+		Memory:     3 << 30,
+		Size:       d.size,
+		Timeout:    30 * time.Second,
+		ScratchDir: "/var/lib",
+		HostGuest:  "the fake Daytona's guest is a process on this host, on its network and its mounts",
+	})
 }
