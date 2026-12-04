@@ -13,8 +13,8 @@ import (
 // TestConformance runs the conformance suite against Daytona itself. It
 // needs DAYTONA_API_KEY and DAYTONA_REGION, so it runs only where both are
 // set, and makes fresh VMs of DISCO_VM_BASE, or of Daytona's default
-// snapshot where it is empty; it makes sandboxes in a pool of its own and removes them. Not yet
-// run against Daytona (DESIGN.md).
+// snapshot where it is empty, in a pool of its own, and removes them. It
+// passed against Daytona on Dec 4, 2026 (DESIGN.md).
 func TestConformance(t *testing.T) {
 	if os.Getenv(APIKeyEnv) == "" || os.Getenv(RegionEnv) == "" {
 		t.Skipf("set %s and %s (such as us) to run the conformance suite against Daytona", APIKeyEnv, RegionEnv)
