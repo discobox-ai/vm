@@ -54,6 +54,12 @@ const DisplayPort uint32 = 7301
 // that pick a fixed one (machine.Service).
 const ServicePort uint32 = 7302
 
+// ServiceListenTCP is ServicePort on every address of the guest's, in
+// Listen's form: where the service listens on a driver whose provider
+// reaches the machine over its network (archil, boxd, docker), which each
+// return it from machine.Driver.Listen.
+var ServiceListenTCP = fmt.Sprintf("tcp:0.0.0.0:%d", ServicePort)
+
 // DialablePort reports whether a caller may dial port in a guest
 // (machine.Machine.Dial through the seam, a peer forward's InstancePort): the
 // agent's and the service's, on every driver, and no other (ADR

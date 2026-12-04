@@ -879,9 +879,9 @@ func (d *Driver) removeImages(ctx context.Context, own, name string) error {
 	return nil
 }
 
-// Listen is guest.ServicePort on every address of the container's.
+// Listen is guest.ServiceListenTCP: every address of the container's.
 func (*Driver) Listen(context.Context, machine.Instance) (string, error) {
-	return fmt.Sprintf("tcp:0.0.0.0:%d", guest.ServicePort), nil
+	return guest.ServiceListenTCP, nil
 }
 
 // servicePortKey is guest.ServicePort as the daemon's API names a port.

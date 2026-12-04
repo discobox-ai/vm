@@ -226,9 +226,9 @@ func (d *Driver) revokeTokens(ctx context.Context, id string) error {
 	return nil
 }
 
-// Listen is guest.ServicePort on every address of the guest's.
+// Listen is guest.ServiceListenTCP.
 func (*Driver) Listen(context.Context, machine.Instance) (string, error) {
-	return fmt.Sprintf("tcp:0.0.0.0:%d", guest.ServicePort), nil
+	return guest.ServiceListenTCP, nil
 }
 
 // Service mints a port token for guest.ServicePort, which lasts tokenLife,

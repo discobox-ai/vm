@@ -12,13 +12,10 @@ import (
 	"github.com/discobox-ai/vm/pkg/machine/boxd/internal/boxdapi"
 )
 
-// serviceListen is where a boxd guest's service listens: boxd's proxy reaches
-// the machine over its network, at guest.ServicePort.
-var serviceListen = "tcp:0.0.0.0:" + strconv.FormatUint(uint64(guest.ServicePort), 10)
-
-// Listen is serviceListen.
+// Listen is guest.ServiceListenTCP: boxd's proxy reaches the machine over
+// its network, at guest.ServicePort.
 func (*Driver) Listen(context.Context, machine.Instance) (string, error) {
-	return serviceListen, nil
+	return guest.ServiceListenTCP, nil
 }
 
 // Service is the guest's TCP port behind the HTTPS URL of the machine's
