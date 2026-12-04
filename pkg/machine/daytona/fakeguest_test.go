@@ -10,11 +10,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"testing"
 	"time"
 
 	"github.com/coder/websocket"
@@ -26,9 +26,11 @@ import (
 // fakeGuests are the fake's sandboxes as processes on this host, each
 // confined to a root directory of its own, as boxd's and archil's fakes run
 // theirs: a toolbox command runs for real, there, as the driver's command
-// line asks, and the files API reads and writes below the root. The
-// driver's own scripts (info, the copies, sync) are played by the fake,
-// since a host process can't run them as a guest would.
+// line asks, as sh reads it, and the files API reads and writes below the
+// root. The driver's scripts (info, the copies) run for real with sh, their
+// paths resolved below the root (runScript); only sync, which would flush
+// the host's disks, and the sudo and env -C every line starts with are
+// not run.
 type fakeGuests struct {
 	dir string
 	// stall, when over 0, stops every log stream after that many bytes and
@@ -122,7 +124,16 @@ func (c *fakeCommand) follow(w http.ResponseWriter, r *http.Request, stall int) 
 // realGuests makes f's sandboxes run their commands on this host.
 func (f *fakeAPI) realGuests(dir string) {
 	f.guests = &fakeGuests{dir: dir, commands: map[string]*fakeCommand{}, sessions: map[string][]context.CancelFunc{}}
+	// The driver's scripts run for real; hostname answers the sandbox's
+	// name, as a guest's would.
+	bin := filepath.Join(dir, ".bin")
+	if err := os.MkdirAll(bin, 0o755); err == nil {
+		_ = os.WriteFile(filepath.Join(bin, "hostname"), []byte("#!/bin/sh\nprintf '%s\\n' \"$FAKE_DAYTONA_HOSTNAME\"\n"), 0o755) //nolint:gosec // G306: the fake's stub, an executable
+	}
 }
+
+// bin is the directory of the fake's stubs, first on its scripts' PATH.
+func (g *fakeGuests) bin() string { return filepath.Join(g.dir, ".bin") }
 
 func (g *fakeGuests) root(id string) string { return filepath.Join(g.dir, id) }
 
@@ -186,7 +197,7 @@ func (g *fakeGuests) serve(f *fakeAPI, w http.ResponseWriter, r *http.Request, i
 		g.mu.Unlock()
 		go func() {
 			defer close(cmd.done)
-			cmd.code = runFake(ctx, root, f.name(id), body.Command, cmd.output(false), cmd.output(true))
+			cmd.code = runFake(ctx, root, g.bin(), f.name(id), body.Command, cmd.output(false), cmd.output(true))
 		}()
 		f.json(w, map[string]string{"cmdId": cmdID})
 	case strings.Contains(op, "/command/"):
@@ -258,52 +269,19 @@ func (g *fakeGuests) serve(f *fakeAPI, w http.ResponseWriter, r *http.Request, i
 
 // runFake runs a line the driver's command made, in root, and returns its
 // exit code.
-func runFake(ctx context.Context, root, name, line string, stdout, stderr io.Writer) int {
+func runFake(ctx context.Context, root, bin, name, line string, stdout, stderr io.Writer) int {
 	req, input, err := parseCommand(line)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "fake daytona: %v", err)
 		return 127
 	}
 	resolve := func(path string) string { return guest.Resolve(root, path) }
-	args := req.Argv[min(4, len(req.Argv)):]
 	switch {
 	case slices.Equal(req.Argv, []string{"sync"}):
 		// The host's disks are not the guest's to flush.
 		return 0
-	case isScript(req, infoScript):
-		arch := map[string]string{"amd64": "x86_64", "arm64": "aarch64"}[runtime.GOARCH]
-		_, _ = io.WriteString(stdout, arch+"\n"+name+"\n")
-		return 0
-	case isScript(req, copyInScript):
-		tar, err := os.Open(resolve(args[1]))
-		if err != nil {
-			_, _ = io.WriteString(stderr, err.Error())
-			return 2
-		}
-		err = guest.Unpack(tar, resolve(args[0]))
-		_ = tar.Close()
-		_ = os.Remove(resolve(args[1]))
-		if err != nil {
-			_, _ = io.WriteString(stderr, err.Error())
-			return 2
-		}
-		return 0
-	case isScript(req, copyOutScript):
-		if _, err := os.Lstat(resolve(args[0])); err != nil {
-			_, _ = io.WriteString(stderr, args[0]+": no such file or directory")
-			return 2
-		}
-		out, err := os.Create(resolve(args[1]))
-		if err == nil {
-			err = guest.Pack(out, resolve(args[0]), false)
-			err = errors.Join(err, out.Close())
-		}
-		if err != nil {
-			_ = os.Remove(resolve(args[1]))
-			_, _ = io.WriteString(stderr, err.Error())
-			return 2
-		}
-		return 0
+	case isScript(req, infoScript), isScript(req, copyInScript), isScript(req, copyOutScript):
+		return runScript(ctx, bin, name, req, resolve, stdout, stderr)
 	case len(req.Argv) == 4 && slices.Equal(req.Argv[:3], []string{"rm", "-f", "--"}):
 		_ = os.Remove(resolve(req.Argv[3]))
 		return 0
@@ -332,26 +310,60 @@ func runFake(ctx context.Context, root, name, line string, stdout, stderr io.Wri
 	return 0
 }
 
+// runScript runs one of the driver's scripts as the guest would, with sh,
+// its path arguments resolved in the guest's root and the fake's stubs
+// first on PATH (hostname answers the sandbox's name). sudo and env -C,
+// which wrap every command, are read but not run: the test's host has no
+// root to give.
+func runScript(ctx context.Context, bin, name string, req machine.ExecRequest, resolve func(string) string, stdout, stderr io.Writer) int {
+	args := []string{"-c", req.Argv[2], "sh"}
+	for _, arg := range req.Argv[4:] {
+		args = append(args, resolve(arg))
+	}
+	cmd := exec.CommandContext(ctx, "sh", args...) //nolint:gosec // G204: the driver's own scripts
+	cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "FAKE_DAYTONA_HOSTNAME="+name)
+	cmd.Stdout, cmd.Stderr = stdout, stderr
+	err := cmd.Run()
+	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
+		return exitErr.ExitCode()
+	}
+	if err != nil {
+		_, _ = io.WriteString(stderr, err.Error())
+		return 127
+	}
+	return 0
+}
+
 // isScript reports whether req runs the driver's script text.
 func isScript(req machine.ExecRequest, text string) bool {
 	return len(req.Argv) >= 4 && req.Argv[0] == "sh" && req.Argv[1] == "-c" && req.Argv[2] == text
 }
 
-// parseCommand reads back a line command made, and the file it reads.
+// parseCommand reads back a line command made, and the file it reads, with
+// sh as the guest's shell would read it: a parser written from the
+// driver's own idea of the line would agree with the driver's mistakes
+// (the root REVIEW.md, from boxd's fake).
 func parseCommand(line string) (machine.ExecRequest, string, error) {
-	words, err := shellWords(line)
-	if err != nil {
-		return machine.ExecRequest{}, "", err
-	}
-	if len(words) < 12 || !slices.Equal(words[:4], []string{"sudo", "-n", "-H", "-u"}) || !slices.Equal(words[5:8], []string{"--", "env", "-C"}) || words[9] != "--" {
-		return machine.ExecRequest{}, "", fmt.Errorf("unknown command %q", line)
-	}
-	input, ok := strings.CutPrefix(words[len(words)-1], "<")
+	head, input, ok := strings.CutLast(line, " <")
 	if !ok {
 		return machine.ExecRequest{}, "", fmt.Errorf("no input in %q", line)
 	}
+	words, err := shWords(head)
+	if err != nil {
+		return machine.ExecRequest{}, "", err
+	}
+	inputs, err := shWords(input)
+	if err != nil {
+		return machine.ExecRequest{}, "", err
+	}
+	if len(inputs) != 1 {
+		return machine.ExecRequest{}, "", fmt.Errorf("input of %q is not one word: %q", line, inputs)
+	}
+	if len(words) < 11 || !slices.Equal(words[:4], []string{"sudo", "-n", "-H", "-u"}) || !slices.Equal(words[5:8], []string{"--", "env", "-C"}) || words[9] != "--" {
+		return machine.ExecRequest{}, "", fmt.Errorf("unknown command %q", line)
+	}
 	req := machine.ExecRequest{User: words[4], Dir: words[8]}
-	rest := words[10 : len(words)-1]
+	rest := words[10:]
 	for len(rest) > 0 && strings.Contains(rest[0], "=") {
 		req.Env, rest = append(req.Env, rest[0]), rest[1:]
 	}
@@ -359,41 +371,28 @@ func parseCommand(line string) (machine.ExecRequest, string, error) {
 		return machine.ExecRequest{}, "", fmt.Errorf("no argv in %q", line)
 	}
 	req.Argv = rest
-	return req, input, nil
+	return req, inputs[0], nil
 }
 
-// shellWords splits a line as sh does for words that are single-quoted or
-// backslash-escaped, which is how quote writes them.
-func shellWords(line string) ([]string, error) {
-	var words []string
-	var word strings.Builder
-	inWord := false
-	for i := 0; i < len(line); i++ {
-		switch c := line[i]; {
-		case c == ' ':
-			if inWord {
-				words, inWord = append(words, word.String()), false
-				word.Reset()
-			}
-		case c == '\'':
-			end := strings.IndexByte(line[i+1:], '\'')
-			if end < 0 {
-				return nil, fmt.Errorf("unterminated quote in %q", line)
-			}
-			word.WriteString(line[i+1 : i+1+end])
-			i += end + 1
-			inWord = true
-		case c == '\\' && i+1 < len(line):
-			word.WriteByte(line[i+1])
-			i++
-			inWord = true
-		default:
-			word.WriteByte(c)
-			inWord = true
-		}
+// shWords is the words sh reads in text, each as printf gets it.
+func shWords(text string) ([]string, error) {
+	out, err := exec.CommandContext(context.Background(), "sh", "-c", `printf '%s\0' `+text).Output() //nolint:gosec // G204: the driver's own line, read by sh as the guest would
+	if err != nil {
+		return nil, fmt.Errorf("sh read %q: %w", text, err)
 	}
-	if inWord {
-		words = append(words, word.String())
+	return strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00"), nil
+}
+
+// TestCommandLinesAreWhatShRuns: every word of a command line comes back
+// from sh as the driver meant it, however it needs quoting.
+func TestCommandLinesAreWhatShRuns(t *testing.T) {
+	odd := []string{"it's", "a b", "$HOME", "`id`", `back\slash`, "*", "", "x\ny", "-n", "<in", "'"}
+	req := machine.ExecRequest{Argv: append([]string{"printf"}, odd...), Env: []string{"K=it's a $V"}, Dir: "/w d", User: "o'brien"}
+	got, input, err := parseCommand(command(req, "/var/tmp/dvm-stdin-ab"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	return words, nil
+	if !slices.Equal(got.Argv, req.Argv) || !slices.Equal(got.Env, req.Env) || got.Dir != req.Dir || got.User != req.User || input != "/var/tmp/dvm-stdin-ab" {
+		t.Fatalf("sh read %+v <%q, want %+v", got, input, req)
+	}
 }
