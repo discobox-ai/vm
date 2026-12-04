@@ -34,3 +34,11 @@
   three scripts fails `TestConformanceFakeAPI`. `sudo -n` and `env -C`,
   which wrap every line, are read but not run, since the test's host has no
   root to give: DESIGN.md lists them as not checked against Daytona.
+- **Exec's output can't carry the toolbox's marker runs.** The stream marks
+  stdout and stderr in-band (`01 01 01`, `02 02 02`), so binary output that
+  holds either run is split at it. The toolbox's logs come from the same
+  framed log, so they likely agree and the exec ends 0 (an inference, not
+  seen on Daytona). This is Daytona's framing, not the
+  driver's: DESIGN.md and docs/drivers/daytona.md say exec's output is for
+  text and files go through `cp` (the files API). A change that sends
+  binary data through exec, rather than `CopyFrom`, brings this back.

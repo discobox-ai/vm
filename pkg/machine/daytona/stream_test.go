@@ -136,7 +136,8 @@ func TestAStalledStreamLosesNothing(t *testing.T) {
 	}
 }
 
-// Output that isn't UTF-8 comes through the stream byte for byte. The
+// Output that isn't UTF-8 comes through the stream as it is (without the
+// toolbox's marker runs, which no framing could tell from data). The
 // toolbox's logs are JSON strings, which carry each invalid byte as U+FFFD,
 // so they can only make text whole: a stream that stops early in output
 // that isn't text fails the exec rather than ending it with what the logs
