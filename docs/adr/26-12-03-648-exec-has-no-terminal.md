@@ -16,7 +16,7 @@ pays for it:
 - boxd sends `tty`, `rows`, `cols` and `window_change`; archil sends a
   `terminal` and a `resize` control message.
 - The CLI's `exec -t` puts the local terminal in raw mode, and never sent a
-  resize (a TODO in `internal/cli/instances.go`).
+  resize (it was left as a TODO).
 
 Not every provider can give one. Daytona's PTY API starts the sandbox's
 login shell and takes no command, so a `TTY` exec there could only be faked
@@ -35,7 +35,8 @@ copy files.
 3. **The agent runs every command with pipes.** Its pty, ConPTY and console
    host code goes, and so does the `console-host` command. Frame type 2 (the
    resize) is retired, not reused; the agent already ignores a frame type it
-   does not know.
+   does not know. A request that still asks for a terminal (`"tty": true`)
+   is refused with `machine.ErrUnsupported`, not run with pipes.
 4. **boxd and archil ask their providers for no terminal.**
 
 This supersedes 0001 §1 in part: its exec's "a TTY and its resizes".
@@ -54,10 +55,11 @@ This supersedes 0001 §1 in part: its exec's "a TTY and its resizes".
 - The change removes about 780 lines, half of them Windows-only
   (`pty_windows.go`, `consolehost_windows.go`), and `creack/pty` leaves
   `go.mod`.
-- An agent image built before this still answers: a host built after it
-  sends no `tty` and no resize frame. A host built before it that asks a
-  new agent for a terminal gets the command run with pipes, since the agent
-  no longer reads the field.
+- Hosts and agents of either side still work together, so `guest.Protocol`
+  stays 1. An agent built before this serves a host built after it, which
+  sends no `tty` and no resize frame. A host built before it gets every
+  exec from a new agent but one with a terminal, which is refused as
+  unsupported.
 - discobox asks for a terminal in its pool console
   (`server/providers/discovm/poolmachine.go`, `openConsole`: `TTY` when no
   command is given, with `Rows` and `Cols`, and a `Resize`). It no longer
