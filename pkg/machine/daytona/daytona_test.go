@@ -382,3 +382,39 @@ func TestKillAStoppedVM(t *testing.T) {
 		t.Fatalf("a second kill, which Daytona refuses: %v", err)
 	}
 }
+
+// TestASandboxInErrorIsTheMachinesError: a machine whose sandbox Daytona
+// reports in its error state is done, with the reason as its error; one
+// resizing is not done.
+func TestASandboxInErrorIsTheMachinesError(t *testing.T) {
+	f := newFake(t)
+	d := f.driver(t)
+	ctx := context.Background()
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "a", Start: &machine.BootOptions{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := d.Attach(ctx, inst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	f.sandboxes[inst.ID].State = "resizing"
+	f.mu.Unlock()
+	select {
+	case <-m.Done():
+		t.Fatal("a resizing sandbox ended its machine")
+	case <-time.After(50 * time.Millisecond):
+	}
+	f.mu.Lock()
+	f.sandboxes[inst.ID].State, f.sandboxes[inst.ID].ErrorReason = stateError, "disk full"
+	f.mu.Unlock()
+	select {
+	case <-m.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("a sandbox in error never ended its machine")
+	}
+	if err := m.Err(); err == nil || !strings.Contains(err.Error(), "disk full") {
+		t.Fatalf("Err() = %v, want the error reason", err)
+	}
+}
