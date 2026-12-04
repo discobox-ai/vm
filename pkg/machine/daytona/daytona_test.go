@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -62,6 +63,10 @@ type fakeAPI struct {
 	// Daytona's listing lags (ghosts).
 	listLag int
 	ghosts  map[string]*ghost
+	// snaps are the organization's snapshots of sandboxes, by ID. A new
+	// one reads pending for one listing, then active.
+	snaps   map[string]*snapshot
+	pending map[string]bool
 }
 
 // ghost is a deleted sandbox the fake's listing still shows.
@@ -154,6 +159,10 @@ func (f *fakeAPI) serve(w http.ResponseWriter, r *http.Request) {
 		f.toolbox(w, r, id, "/"+op)
 		return
 	}
+	if rest, ok := strings.CutPrefix(path, "/api/snapshots"); ok {
+		f.snapshotsAPI(w, r, rest)
+		return
+	}
 	rest, ok := strings.CutPrefix(path, "/api/sandbox")
 	if !ok {
 		http.NotFound(w, r)
@@ -192,8 +201,18 @@ func (f *fakeAPI) serve(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(body.Snapshot, "linux-vm") {
 			sb.Class = "linux-vm"
 		}
+		var from *snapshot
+		for _, s := range f.snaps {
+			if s.Name == body.Snapshot {
+				from = s
+			}
+		}
 		if f.guests != nil {
-			if err := f.guests.made(sb.ID); err != nil {
+			err := f.guests.made(sb.ID)
+			if err == nil && from != nil {
+				err = os.CopyFS(f.guests.root(sb.ID), os.DirFS(f.guests.snapRoot(from.ID)))
+			}
+			if err != nil {
 				http.Error(w, `{"message":"no root"}`, http.StatusInternalServerError)
 				return
 			}
@@ -285,6 +304,29 @@ func (f *fakeAPI) serve(w http.ResponseWriter, r *http.Request) {
 			if f.guests != nil {
 				f.guests.gone(sb.ID)
 			}
+		case op == "snapshot" && r.Method == http.MethodPost:
+			var body struct {
+				Name string `json:"name"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			for _, s := range f.snaps {
+				if s.Name == body.Name {
+					http.Error(w, `{"message":"snapshot name taken"}`, http.StatusConflict)
+					return
+				}
+			}
+			f.next++
+			s := &snapshot{ID: "snap" + strconv.Itoa(f.next), Name: body.Name, State: "pending", Class: sb.Class, CPU: sb.CPU, MemoryGiB: sb.MemoryGiB}
+			if f.guests != nil {
+				if err := os.CopyFS(f.guests.snapRoot(s.ID), os.DirFS(f.guests.root(sb.ID))); err != nil {
+					http.Error(w, `{"message":"`+err.Error()+`"}`, http.StatusInternalServerError)
+					return
+				}
+			}
+			if f.snaps == nil {
+				f.snaps, f.pending = map[string]*snapshot{}, map[string]bool{}
+			}
+			f.snaps[s.ID], f.pending[s.ID] = s, true
 		case op == "start" && (sb.State == "starting" || sb.State == "resuming"):
 			// An assumption: Daytona's documents don't say how a start
 			// while one is under way is answered.
@@ -442,7 +484,7 @@ func TestOtherPoolsAreNotListed(t *testing.T) {
 func TestCreateRefusesWhatItDoesNotDo(t *testing.T) {
 	d := newFake(t).driver(t)
 	for _, spec := range []machine.InstanceSpec{
-		{Name: "a", From: &machine.Instance{Name: "b"}},
+		{Name: "a", From: &machine.Instance{Name: "b", Pool: "another"}},
 		{Name: "a", Bare: true},
 		{Name: "a", Networks: []string{"n"}},
 		{Name: "a", Egress: &machine.Egress{}},
@@ -452,6 +494,10 @@ func TestCreateRefusesWhatItDoesNotDo(t *testing.T) {
 		if _, err := d.Create(context.Background(), spec); !errors.Is(err, machine.ErrUnsupported) {
 			t.Errorf("%+v: %v", spec, err)
 		}
+	}
+	// A VM from a committed one that isn't there: nothing is made.
+	if _, err := d.Create(context.Background(), machine.InstanceSpec{Name: "a", From: &machine.Instance{Name: "b"}}); !errors.Is(err, machine.ErrNotFound) {
+		t.Errorf("a VM from a committed VM that isn't there: %v, want ErrNotFound", err)
 	}
 	// A base of another class (a Linux VM): the sandbox Daytona made is
 	// deleted.
@@ -800,5 +846,106 @@ func TestDestroyWaitsForTheListing(t *testing.T) {
 	}
 	if listed, err := d.Instances(ctx); err != nil || len(listed) != 0 {
 		t.Fatalf("listed after Destroy: %+v, %v", listed, err)
+	}
+}
+
+// snapshotsAPI is GET /api/snapshots (a page of those whose name holds
+// name, as Daytona's filter matches anywhere), and DELETE
+// /api/snapshots/{id}.
+func (f *fakeAPI) snapshotsAPI(w http.ResponseWriter, r *http.Request, rest string) {
+	switch {
+	case rest == "" && r.Method == http.MethodGet:
+		q := r.URL.Query()
+		items := []snapshot{}
+		for id, s := range f.snaps {
+			if !strings.Contains(s.Name, q.Get("name")) {
+				continue
+			}
+			if f.pending[id] {
+				delete(f.pending, id) // active from the next listing on
+			} else {
+				s.State = snapshotActive
+			}
+			items = append(items, *s)
+		}
+		slices.SortFunc(items, func(a, b snapshot) int { return strings.Compare(a.Name, b.Name) })
+		limit, _ := strconv.Atoi(q.Get("limit"))
+		page, _ := strconv.Atoi(q.Get("page"))
+		limit, page = max(limit, 1), max(page, 1)
+		pages := max(1, (len(items)+limit-1)/limit)
+		from := min((page-1)*limit, len(items))
+		f.json(w, map[string]any{"items": items[from:min(from+limit, len(items))], "total": len(items), "page": page, "totalPages": pages})
+	case strings.HasPrefix(rest, "/") && r.Method == http.MethodDelete:
+		id := strings.TrimPrefix(rest, "/")
+		if f.snaps[id] == nil {
+			http.Error(w, `{"message":"no snapshot"}`, http.StatusNotFound)
+			return
+		}
+		delete(f.snaps, id)
+		if f.guests != nil {
+			_ = os.RemoveAll(f.guests.snapRoot(id))
+		}
+		f.json(w, map[string]any{})
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+// TestCommit: a stopped VM commits to a snapshot of its name, and its
+// sandbox goes; a running one is refused; a committed VM reads stopped,
+// attaches as not running, refuses a start, makes VMs that say so, and is
+// destroyed with its snapshot.
+func TestCommit(t *testing.T) {
+	f := newFake(t)
+	d := f.driver(t)
+	ctx := context.Background()
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "a", Start: &machine.BootOptions{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Commit(ctx, inst); err == nil || !strings.Contains(err.Error(), "stopped") {
+		t.Fatalf("commit of a running VM: %v, want refused", err)
+	}
+	m, err := d.Attach(ctx, inst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Kill(ctx); err != nil {
+		t.Fatal(err)
+	}
+	committed, err := d.Commit(ctx, inst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	left := len(f.sandboxes)
+	f.mu.Unlock()
+	if committed.Name != "a" || committed.ID == inst.ID || left != 0 {
+		t.Fatalf("committed %+v, %d sandboxes left: want the snapshot, and the sandbox gone", committed, left)
+	}
+	if state, err := d.State(ctx, committed); err != nil || state != machine.StateStopped {
+		t.Fatalf("state of a committed VM: %s, %v", state, err)
+	}
+	if _, err := d.Attach(ctx, committed); !errors.Is(err, machine.ErrNotRunning) {
+		t.Fatalf("attach to a committed VM: %v, want ErrNotRunning", err)
+	}
+	if _, err := d.Start(ctx, committed, machine.BootOptions{}); !errors.Is(err, machine.ErrCommitted) {
+		t.Fatalf("start of a committed VM: %v, want ErrCommitted", err)
+	}
+	copied, err := d.Create(ctx, machine.InstanceSpec{Name: "b", From: &committed})
+	if err != nil || copied.From != "a" {
+		t.Fatalf("a VM from the committed one: %+v, %v", copied, err)
+	}
+	if err := d.Destroy(ctx, committed); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	snaps := len(f.snaps)
+	f.mu.Unlock()
+	if snaps != 0 {
+		t.Fatalf("a destroyed committed VM left %d snapshots", snaps)
+	}
+	if got, err := d.Instance(ctx, "b"); err != nil || got.From != "a" {
+		t.Fatalf("the copy, once its source is destroyed: %+v, %v", got, err)
 	}
 }
