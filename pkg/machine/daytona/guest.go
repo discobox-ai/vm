@@ -3,13 +3,16 @@ package daytona
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"net"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/discobox-ai/vm/internal/fsutil"
 	"github.com/discobox-ai/vm/pkg/machine"
@@ -196,7 +199,7 @@ func (p *process) Wait(stdout, stderr io.Writer) (int, error) {
 	if p.startErr != nil {
 		return -1, p.startErr
 	}
-	out, errOut := &counter{w: stdout}, &counter{w: stderr}
+	out, errOut := newStreamed(stdout), newStreamed(stderr)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	streamed := make(chan struct{})
@@ -220,11 +223,11 @@ func (p *process) Wait(stdout, stderr io.Writer) (int, error) {
 	if err != nil {
 		return -1, fmt.Errorf("daytona: exec: output: %w", err)
 	}
-	if err := writeRest(stdout, logs.Stdout, out.n); err != nil {
-		return -1, err
+	if err := out.finish(logs.Stdout); err != nil {
+		return -1, fmt.Errorf("daytona: exec: stdout: %w", err)
 	}
-	if err := writeRest(stderr, logs.Stderr, errOut.n); err != nil {
-		return -1, err
+	if err := errOut.finish(logs.Stderr); err != nil {
+		return -1, fmt.Errorf("daytona: exec: stderr: %w", err)
 	}
 	return code, nil
 }
@@ -256,25 +259,86 @@ func (p *process) exitCode(ctx context.Context) (int, error) {
 	}
 }
 
-// counter is a writer that counts what it has written.
-type counter struct {
-	w io.Writer
-	n int
+// streamed passes on what the stream gives, and follows it as the
+// toolbox's log has it. A log is a JSON string, in which encoding/json
+// writes every byte that isn't UTF-8 as U+FFFD, so it carries text whole
+// and binary output only as text with replacements. logLen and sum are the
+// length and hash of the log's form of what was streamed; partial is the
+// start of a rune split across writes, not yet rendered; lossy is set once
+// a byte was replaced.
+type streamed struct {
+	w       io.Writer
+	sum     hash.Hash
+	logLen  int
+	partial []byte
+	lossy   bool
 }
 
-func (c *counter) Write(p []byte) (int, error) {
-	n, err := c.w.Write(p)
-	c.n += n
+func newStreamed(w io.Writer) *streamed { return &streamed{w: w, sum: sha256.New()} }
+
+func (s *streamed) Write(p []byte) (int, error) {
+	n, err := s.w.Write(p)
+	s.render(p[:n])
 	return n, err
 }
 
-// writeRest writes what of all lies past the first written bytes, which the
-// stream gave already.
-func writeRest(w io.Writer, all string, written int) error {
-	if written >= len(all) {
+// render adds p to the log's form of what was streamed.
+func (s *streamed) render(p []byte) {
+	b := append(s.partial, p...)
+	s.partial = nil
+	for len(b) > 0 {
+		r, size := utf8.DecodeRune(b)
+		switch {
+		case r == utf8.RuneError && size == 1 && !utf8.FullRune(b):
+			s.partial = append([]byte(nil), b...)
+			return
+		case r == utf8.RuneError && size == 1:
+			s.add([]byte(string(utf8.RuneError)))
+			s.lossy = true
+		default:
+			s.add(b[:size])
+		}
+		b = b[size:]
+	}
+}
+
+func (s *streamed) add(p []byte) {
+	s.sum.Write(p)
+	s.logLen += len(p)
+}
+
+// finish writes what of log, the command's whole output as its log has it,
+// the stream did not give. It does so only where the log agrees with what
+// was streamed, and only text: a rest after output that wasn't UTF-8, or
+// one with U+FFFD in it, can't be told from replacements, so it is an
+// error rather than output made up.
+func (s *streamed) finish(log string) error {
+	from := s.logLen // where the rest's first rune starts
+	if partial := s.partial; len(partial) > 0 {
+		s.partial = nil
+		// A rune split where the stream stopped: the log has it whole if it
+		// was one, and the stream gave its first bytes already. Otherwise
+		// they were bytes that aren't UTF-8, each a U+FFFD in the log.
+		if s.logLen < len(log) && strings.HasPrefix(log[s.logLen:], string(partial)) {
+			s.add(partial)
+		} else {
+			for range partial {
+				s.add([]byte(string(utf8.RuneError)))
+			}
+			s.lossy = true
+		}
+	}
+	if s.logLen >= len(log) {
 		return nil
 	}
-	_, err := io.WriteString(w, all[written:])
+	if sum := sha256.Sum256([]byte(log[:s.logLen])); !bytes.Equal(sum[:], s.sum.Sum(nil)) {
+		return errors.New("the stream stopped early, and the log doesn't agree with what it gave")
+	}
+	rest := log[s.logLen:]
+	if s.lossy || strings.ContainsRune(log[from:], utf8.RuneError) {
+		return errors.New("the stream stopped early in output that isn't text, which the log can't carry")
+	}
+	_, err := io.WriteString(s.w, rest)
 	return err
 }
 
