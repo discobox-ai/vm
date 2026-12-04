@@ -6,7 +6,7 @@ can (ADR 26-11-03-868). It runs
 Windows guests on Windows (Host Compute Service), macOS and Linux guests on
 macOS (Virtualization.framework; Linux from a base, ADR 26-10-31-990), Linux
 guests on Linux (libkrun on KVM, ADR 26-11-03-530), and Linux guests in the
-cloud on boxd or Archil from any host, or as Docker containers that
+cloud on boxd, Archil or Daytona from any host, or as Docker containers that
 boot systemd in a user namespace of their own. There is one codebase, one binary per host OS, and one command line.
 It is used two ways:
 
@@ -23,14 +23,14 @@ It is used two ways:
                  \                         /
                   pkg/engine  ── VMs, lifecycle, install, commit; no state
   ─────────── machine.Driver seam: the provider's VMs, committed or not; Machine is machine.Guest ───────────
-           machine/local (store + shim on this host's disk)              machine/docker (any)   machine/boxd (any)   machine/archil (any)
-   machine/hcs (windows)  machine/vz (darwin)  machine/libkrun (linux)  machine/fake    │                     │                      │
-          │                     │                     │                    │           │                     │                      │
- HCS VM (vmcompute)    VZ VM (its shim's)    krun-launch (its shim's)  host process  container + userns    boxd microVM       Firecracker sandbox
-          │                     │                     │                    │         (Engine API)         (gRPC API)           (REST API)
-      hvsocket                vsock                 vsock                 tcp        exec + `pipe`        Exec: sudo, tar,    process API: tar,
-          └──────── port 7300 ──┴─────────────────────┴────────────────────┴──────────────┘              systemctl; no       runuser; no
-            disco-vm guest (the agent), reached with pkg/guest's client                                   agent at all        agent at all
+           machine/local (store + shim on this host's disk)              machine/docker (any)   machine/boxd (any)   machine/archil (any)           machine/daytona (any)
+   machine/hcs (windows)  machine/vz (darwin)  machine/libkrun (linux)  machine/fake    │                     │                      │                        │
+          │                     │                     │                    │           │                     │                      │                         │
+ HCS VM (vmcompute)    VZ VM (its shim's)    krun-launch (its shim's)  host process  container + userns    boxd microVM       Firecracker sandbox      Daytona sandbox
+          │                     │                     │                    │         (Engine API)         (gRPC API)           (REST API)                (REST API)
+      hvsocket                vsock                 vsock                 tcp        exec + `pipe`        Exec: sudo, tar,    process API: tar,     toolbox: sh, tar,
+          └──────── port 7300 ──┴─────────────────────┴────────────────────┴──────────────┘              systemctl; no       runuser; no            sudo; no
+            disco-vm guest (the agent), reached with pkg/guest's client                                   agent at all        agent at all          agent at all
 ```
 
 Everything above the seam is OS-neutral and is tested on every OS through the
@@ -118,8 +118,9 @@ linux one as a Linux guest's `agent`, and the darwin/arm64 one as vz's
 `macosAgent`. Versions published before the index held darwin/arm64 have
 the linux agents alone.
 
-A driver that reaches its guest without the agent (boxd, archil) does not
-list `Capabilities.Agent`, and puts no agent of disco-vm's in the guest.
+A driver that reaches its guest without the agent (boxd, archil, daytona)
+does not list `Capabilities.Agent`, and puts no agent of disco-vm's in the
+guest.
 Every Linux guest runs systemd: an archil guest, whose PID 1 is Archil's
 own init, has it installed where its base has none and started by Archil's
 supervisor, and its operations enter systemd's namespaces (ADR
@@ -207,6 +208,11 @@ own resources, in the provider's way:
   sandbox is a VM an upgrade stopped between deleting its sandbox and making
   it again, listed with no size and the fence `none`. Nothing is kept on the
   host.
+- **daytona:** names: a VM's sandbox `dvm-<pool>--<name>`, at most 63
+  characters, which Daytona keeps unique; labels, set when a sandbox is
+  made (`ai.discobox.vm.pool` and `ai.discobox.vm.instance`), by which a
+  pool's sandboxes are listed; and what the API reports: a sandbox's size,
+  snapshot, state and creation. Nothing is kept on the host.
 - **hcs, vz, libkrun, fake:** this host's disk is the provider, kept by
   [pkg/machine/local](pkg/machine/local/DESIGN.md) in a directory of its own.
 

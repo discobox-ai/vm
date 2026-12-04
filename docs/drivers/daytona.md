@@ -30,7 +30,10 @@ reports for it, with its own OpenAPI document
 (`https://www.daytona.io/docs/toolbox-openapi.json`): sessions that run
 commands, a PTY API, and file upload and download.
 
-A sandbox is made from a Daytona snapshot (the driver's base), in a region
+A sandbox is made from a Daytona snapshot (the driver's base,
+`$DISCO_VM_BASE`), which must be one of a Linux VM with systemd. With no
+base a fresh VM is refused, since Daytona's default snapshot is a
+container. It is made in a region
 (`target`, the configuration's `region`: `--daytona-region`,
 `$DAYTONA_REGION`, required), with labels, CPUs, memory, and disk. Linux VM
 sandboxes can also pause with their memory kept and fork; containers can't.

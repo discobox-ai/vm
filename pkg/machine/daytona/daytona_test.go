@@ -92,7 +92,7 @@ func (f *fakeAPI) driver(t *testing.T) *Driver {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d, err := New(machine.Config{Pool: "p", Keys: machine.StaticKey(machine.Key{Driver: "daytona", Secret: "dtn-test"}), DriverConfig: config})
+	d, err := New(machine.Config{Pool: "p", Base: "linux-vm-test", Keys: machine.StaticKey(machine.Key{Driver: "daytona", Secret: "dtn-test"}), DriverConfig: config})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -374,6 +374,19 @@ func TestCreateRefusesWhatItDoesNotDo(t *testing.T) {
 		if _, err := d.Create(context.Background(), spec); !errors.Is(err, machine.ErrUnsupported) {
 			t.Errorf("%+v: %v", spec, err)
 		}
+	}
+	// No base: Daytona's default snapshot is a container, and nothing is
+	// made from it.
+	f := newFake(t)
+	d = f.driver(t)
+	d.base = ""
+	if _, err := d.Create(context.Background(), machine.InstanceSpec{Name: "a"}); !errors.Is(err, machine.ErrUnsupported) || !strings.Contains(err.Error(), machine.BaseEnv) {
+		t.Errorf("a fresh VM with no base: %v, want ErrUnsupported naming %s", err, machine.BaseEnv)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.sandboxes) != 0 {
+		t.Errorf("a refused create made %d sandboxes", len(f.sandboxes))
 	}
 }
 
