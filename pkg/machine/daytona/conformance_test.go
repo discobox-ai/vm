@@ -55,6 +55,7 @@ func TestConformanceFakeAPI(t *testing.T) {
 	}
 	f := newFake(t)
 	f.realGuests(t.TempDir())
+	f.page = 2 // every listing the suite makes reads several pages
 	// Registered first, so it runs once the suite's own cleanups have.
 	t.Cleanup(func() {
 		f.mu.Lock()

@@ -307,16 +307,21 @@ func (a *api) sandbox(ctx context.Context, idOrName string) (sandbox, error) {
 }
 
 // sandboxes lists every sandbox whose labels include labels, every page of
-// them.
+// them (GET /api/sandbox, listSandboxes: {items, nextCursor}, by cursor and
+// limit). It asks for errored sandboxes too, which Daytona leaves out by
+// default (includeErroredDeleted): a VM whose sandbox failed is still the
+// pool's, and only a listing that shows it lets it be removed. A cursor
+// that comes back again fails the listing rather than read it forever.
 func (a *api) sandboxes(ctx context.Context, labels map[string]string) ([]sandbox, error) {
 	filter, err := json.Marshal(labels)
 	if err != nil {
 		return nil, err
 	}
 	var all []sandbox
+	seen := map[string]bool{}
 	cursor := ""
 	for {
-		query := url.Values{"labels": {string(filter)}, "limit": {"200"}}
+		query := url.Values{"labels": {string(filter)}, "limit": {"200"}, "includeErroredDeleted": {"true"}}
 		if cursor != "" {
 			query.Set("cursor", cursor)
 		}
@@ -331,6 +336,10 @@ func (a *api) sandboxes(ctx context.Context, labels map[string]string) ([]sandbo
 		if page.NextCursor == "" || len(page.Items) == 0 {
 			return all, nil
 		}
+		if seen[page.NextCursor] {
+			return nil, fmt.Errorf("daytona: listing sandboxes: cursor %q came back again", page.NextCursor)
+		}
+		seen[page.NextCursor] = true
 		cursor = page.NextCursor
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -43,6 +44,11 @@ type fakeAPI struct {
 	// guests, when set, run every toolbox command on this host
 	// (realGuests), and exec is not asked.
 	guests *fakeGuests
+	// page, when over 0, is the most sandboxes a listing answers at once,
+	// whatever its limit. repeatCursor answers every page's cursor as the
+	// first page's, as a listing that never ends would.
+	page         int
+	repeatCursor bool
 }
 
 // name is a sandbox's name, for the fake's info script.
@@ -160,11 +166,14 @@ func (f *fakeAPI) serve(w http.ResponseWriter, r *http.Request) {
 		f.sandboxes[sb.ID] = sb
 		f.json(w, sb)
 	case rest == "" && r.Method == http.MethodGet:
+		// As Daytona's listSandboxes: errored sandboxes only when asked
+		// for, and pages of at most limit, by an opaque cursor.
+		q := r.URL.Query()
 		var want map[string]string
-		_ = json.Unmarshal([]byte(r.URL.Query().Get("labels")), &want)
+		_ = json.Unmarshal([]byte(q.Get("labels")), &want)
 		items := []sandbox{}
 		for _, sb := range f.sandboxes {
-			match := true
+			match := q.Get("includeErroredDeleted") == "true" || sb.State != stateError
 			for k, v := range want {
 				match = match && sb.Labels[k] == v
 			}
@@ -172,7 +181,28 @@ func (f *fakeAPI) serve(w http.ResponseWriter, r *http.Request) {
 				items = append(items, *sb)
 			}
 		}
-		f.json(w, map[string]any{"items": items})
+		slices.SortFunc(items, func(a, b sandbox) int { return strings.Compare(a.ID, b.ID) })
+		limit, err := strconv.Atoi(q.Get("limit"))
+		if err != nil || limit < 1 || limit > 200 {
+			limit = 100
+		}
+		if f.page > 0 {
+			limit = min(limit, f.page)
+		}
+		from := 0
+		if c := q.Get("cursor"); c != "" {
+			from, _ = strconv.Atoi(strings.TrimPrefix(c, "after-"))
+		}
+		from = min(from, len(items))
+		to := min(from+limit, len(items))
+		next := ""
+		if to < len(items) {
+			next = "after-" + strconv.Itoa(to)
+			if f.repeatCursor {
+				next = "after-" + strconv.Itoa(min(limit, len(items)))
+			}
+		}
+		f.json(w, map[string]any{"items": items[from:to], "nextCursor": next})
 	default:
 		ref, op, _ := strings.Cut(strings.TrimPrefix(rest, "/"), "/")
 		sb := f.find(ref)
@@ -505,5 +535,45 @@ func TestLogsInPlainTextFail(t *testing.T) {
 	f.mu.Unlock()
 	if _, err := machine.Run(ctx, m, machine.ExecRequest{Argv: []string{"true"}}, nil, nil, nil); err == nil || !strings.Contains(err.Error(), "not JSON") {
 		t.Fatalf("logs in plain text: %v", err)
+	}
+}
+
+// TestListingReadsEveryPage: Instances reads the listing to its last page,
+// lists a VM whose sandbox is in error (which Daytona leaves out unless
+// asked), and fails on a cursor that comes back rather than loop.
+func TestListingReadsEveryPage(t *testing.T) {
+	f := newFake(t)
+	f.page = 2
+	d := f.driver(t)
+	ctx := context.Background()
+	var want []string
+	for _, name := range []string{"a", "b", "c", "d", "e"} {
+		if _, err := d.Create(ctx, machine.InstanceSpec{Name: name}); err != nil {
+			t.Fatal(err)
+		}
+		want = append(want, name)
+	}
+	f.mu.Lock()
+	for _, sb := range f.sandboxes {
+		if sb.Name == d.sandboxName("c") {
+			sb.State, sb.ErrorReason = stateError, "disk full"
+		}
+	}
+	f.mu.Unlock()
+	listed, err := d.Instances(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, inst := range listed {
+		got = append(got, inst.Name)
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("listed %v, want %v", got, want)
+	}
+
+	f.repeatCursor = true
+	if listed, err := d.Instances(ctx); err == nil {
+		t.Fatalf("a cursor that came back listed %d VMs and no error", len(listed))
 	}
 }
