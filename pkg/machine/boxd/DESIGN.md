@@ -57,7 +57,7 @@ machines and snapshots (the root
 - **The guest's operations are Exec streams.** Each is one command line run
   as boxd's own user: `sudo -n -H -u USER -- env -C DIR -- K=V... ARGV...`,
   every word quoted, root unless the request names a user. Stdin, stdout,
-  stderr, the exit code, and a TTY with its size and resizes are Exec's own.
+  stderr and the exit code are Exec's own; the driver asks for no TTY.
   A copy in is `tar -x` reading the stream, and a copy out writes one ready
   byte once it has found the path and then `tar -c`, so a missing path is an
   error, not an empty tar. Info is `uname -m` and `hostname`. Boot and

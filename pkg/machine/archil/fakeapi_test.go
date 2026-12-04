@@ -67,9 +67,6 @@ type fakeAPI struct {
 	// running sandbox has been seen, but the driver must not take one for a
 	// stop if it comes (vm#256).
 	refuseStop bool
-	// terminals logs each TTY process's terminal, as {rows, cols} at its
-	// start and at each resize.
-	terminals [][2]uint16
 	// tokens are every port token minted, revoked or not. A sandbox's
 	// outlive it, and a fork is given its source's, since Archil says
 	// neither that a delete revokes them nor that a fork does not copy
@@ -1056,8 +1053,6 @@ func (f *fakeAPI) processAPI(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		startRequest
 		ProcessID string `json:"process_id"`
-		Rows      uint16 `json:"rows"`
-		Cols      uint16 `json:"cols"`
 	}
 	if err := json.Unmarshal(raw, &req); err != nil {
 		return
@@ -1077,21 +1072,6 @@ func (f *fakeAPI) processAPI(w http.ResponseWriter, r *http.Request) {
 		f.mu.Unlock()
 		event(map[string]any{"type": "killed"})
 		return
-	case "resize":
-		f.mu.Lock()
-		p := f.procs[req.ProcessID]
-		if p != nil {
-			f.terminals = append(f.terminals, [2]uint16{req.Rows, req.Cols})
-		}
-		f.mu.Unlock()
-		if p == nil {
-			// The fake's own answer: what Archil answers a resize of a
-			// process it is not running has not been checked on Archil.
-			event(map[string]any{"type": "error", "error": "process_not_found", "message": "no process " + req.ProcessID})
-			return
-		}
-		event(map[string]any{"type": "resized"})
-		return
 	case "start":
 	default:
 		event(map[string]any{"type": "error", "error": "bad_request", "message": "unknown " + req.Type})
@@ -1109,11 +1089,6 @@ func (f *fakeAPI) processAPI(w http.ResponseWriter, r *http.Request) {
 		f.mu.Unlock()
 		event(map[string]any{"type": "error", "error": "sandbox_not_running", "message": "the sandbox is not running"})
 		return
-	}
-	if t, ok := req.Terminal.(map[string]any); ok {
-		rows, _ := t["rows"].(float64)
-		cols, _ := t["cols"].(float64)
-		f.terminals = append(f.terminals, [2]uint16{uint16(rows), uint16(cols)})
 	}
 	f.seq++
 	id := fmt.Sprintf("p%d", f.seq)

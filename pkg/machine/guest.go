@@ -47,23 +47,16 @@ type ExecRequest struct {
 	// administrator (root, SYSTEM). macOS needs it: Homebrew refuses to run
 	// as root.
 	User string `json:"user,omitempty"`
-	TTY  bool   `json:"tty,omitempty"`
-	// Rows and Cols size the terminal when TTY is set.
-	Rows uint16 `json:"rows,omitempty"`
-	Cols uint16 `json:"cols,omitempty"`
 }
 
 // Process is a running Exec.
 type Process interface {
 	// Write sends bytes to the process's stdin.
 	Write(p []byte) (int, error)
-	// CloseStdin closes the process's stdin. A TTY has no end of input: its
-	// session ends when its process does.
+	// CloseStdin closes the process's stdin.
 	CloseStdin() error
-	// Resize sets the process's terminal size.
-	Resize(rows, cols uint16) error
 	// Wait copies the process's output until it exits and returns its exit
-	// code. With a TTY, stdout carries stderr too.
+	// code.
 	Wait(stdout, stderr io.Writer) (int, error)
 	// Close ends the session; a running process is killed.
 	Close() error

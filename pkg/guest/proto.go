@@ -13,7 +13,7 @@
 //
 // HTTP/1.1 is the application protocol, as it is for every discobox guest
 // service. Exec upgrades its connection to a framed byte stream so a process's
-// stdio, exit code, and terminal size share one connection:
+// stdio and exit code share one connection:
 //
 //	POST /v1/exec      machine.ExecRequest → 101 disco-vm-exec, then frames
 //	GET  /v1/files     ?path=P → tar of P, rooted at P's base name
@@ -67,9 +67,10 @@ const UpgradeExec = "disco-vm-exec"
 const (
 	FrameStdin    byte = 0 // payload: bytes for the process's stdin
 	FrameStdinEOF byte = 1 // no payload: close the process's stdin
-	FrameResize   byte = 2 // payload: rows uint16, cols uint16, big-endian
+	// 2 was FrameResize, a terminal's size: exec has no terminal now, and
+	// the agent ignores a frame type it does not know.
 
-	FrameStdout byte = 10 // payload: bytes; with a TTY this carries stderr too
+	FrameStdout byte = 10 // payload: bytes
 	FrameStderr byte = 11 // payload: bytes
 	FrameExit   byte = 12 // payload: exit code int32, big-endian; always last
 	FrameError  byte = 13 // payload: message, then optionally NUL and a machine sentinel's code (errorPayload); the process could not be run or waited for
@@ -111,13 +112,6 @@ func ReadFrame(r io.Reader) (byte, []byte, error) {
 		return 0, nil, err
 	}
 	return header[0], payload, nil
-}
-
-func resizePayload(rows, cols uint16) []byte {
-	var b [4]byte
-	binary.BigEndian.PutUint16(b[0:], rows)
-	binary.BigEndian.PutUint16(b[2:], cols)
-	return b[:]
 }
 
 func exitPayload(code int) []byte {

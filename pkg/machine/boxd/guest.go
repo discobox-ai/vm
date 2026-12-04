@@ -104,11 +104,7 @@ func startExec(ctx context.Context, api boxdapi.BoxdApiClient, vm string, req ma
 		cancel()
 		return nil, execError(err, false)
 	}
-	first := &boxdapi.ExecChunk{VmId: vm, Command: command(req), Tty: req.TTY}
-	if req.TTY {
-		first.Rows, first.Cols = uint32(req.Rows), uint32(req.Cols)
-	}
-	if err := stream.Send(first); err != nil {
+	if err := stream.Send(&boxdapi.ExecChunk{VmId: vm, Command: command(req)}); err != nil {
 		cancel()
 		return nil, execError(err, false)
 	}
@@ -116,7 +112,7 @@ func startExec(ctx context.Context, api boxdapi.BoxdApiClient, vm string, req ma
 		cancel()
 		return nil, ctx.Err()
 	}
-	return &process{stream: stream, cancel: cancel, tty: req.TTY}, nil
+	return &process{stream: stream, cancel: cancel}, nil
 }
 
 // execError is an Exec stream's err. gRPC's Unavailable before the guest
@@ -139,7 +135,6 @@ func execError(err error, answered bool) error {
 type process struct {
 	stream execStream
 	cancel context.CancelFunc
-	tty    bool
 	// answered is set once the guest has sent anything, Wait's alone.
 	answered bool
 
@@ -164,25 +159,11 @@ func (p *process) Write(b []byte) (int, error) {
 	return written, nil
 }
 
-// CloseStdin half-closes the stream, which the command reads as EOF. A
-// terminal has no end of input, as on the agent: its session ends when its
-// process does.
+// CloseStdin half-closes the stream, which the command reads as EOF.
 func (p *process) CloseStdin() error {
-	if p.tty {
-		return nil
-	}
 	p.sendMu.Lock()
 	defer p.sendMu.Unlock()
 	return p.stream.CloseSend()
-}
-
-func (p *process) Resize(rows, cols uint16) error {
-	if !p.tty {
-		return nil
-	}
-	p.sendMu.Lock()
-	defer p.sendMu.Unlock()
-	return p.stream.Send(&boxdapi.ExecChunk{WindowChange: true, Rows: uint32(rows), Cols: uint32(cols)})
 }
 
 // Wait copies output until the stream ends, with the exit code in its last

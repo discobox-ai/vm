@@ -145,15 +145,7 @@ func (m *guestMachine) Exec(ctx context.Context, req machine.ExecRequest) (machi
 		return nil, fmt.Errorf("archil: %s is stopped", m.name)
 	default:
 	}
-	var terminal any
-	if req.TTY {
-		rows, cols := req.Rows, req.Cols
-		if rows == 0 || cols == 0 {
-			rows, cols = 24, 80
-		}
-		terminal = map[string]uint16{"rows": rows, "cols": cols}
-	}
-	p, err := m.api.startProcess(ctx, m.id, command(req), "/", envOf(req), terminal, true, false)
+	p, err := m.api.startProcess(ctx, m.id, command(req), "/", envOf(req), true, false)
 	if err != nil {
 		return nil, err
 	}
@@ -168,7 +160,6 @@ type execProcess struct {
 
 func (e *execProcess) Write(b []byte) (int, error)                { return e.p.Write(b) }
 func (e *execProcess) CloseStdin() error                          { return e.p.CloseStdin() }
-func (e *execProcess) Resize(rows, cols uint16) error             { return e.p.Resize(rows, cols) }
 func (e *execProcess) Wait(stdout, stderr io.Writer) (int, error) { return e.p.Wait(stdout, stderr) }
 
 // Close kills the process if it still runs, and ends its connection.
@@ -196,7 +187,7 @@ func (m *guestMachine) CopyTo(ctx context.Context, dir string, tarStream io.Read
 const copyChunk = 512 << 10
 
 func (m *guestMachine) CopyFrom(ctx context.Context, path string) (io.ReadCloser, error) {
-	proc, err := m.api.startProcess(ctx, m.id, command(script(copyOutScript, path)), "/", nil, nil, true, true)
+	proc, err := m.api.startProcess(ctx, m.id, command(script(copyOutScript, path)), "/", nil, true, true)
 	if err != nil {
 		return nil, err
 	}

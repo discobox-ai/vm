@@ -72,8 +72,7 @@ func (p *waitFailsProcess) CloseStdin() error {
 	p.once.Do(func() { close(p.stdin) })
 	return nil
 }
-func (p *waitFailsProcess) Resize(uint16, uint16) error { return nil }
-func (p *waitFailsProcess) Close() error                { return p.CloseStdin() }
+func (p *waitFailsProcess) Close() error { return p.CloseStdin() }
 func (p *waitFailsProcess) Wait(io.Writer, io.Writer) (int, error) {
 	<-p.stdin
 	return -1, p.err

@@ -109,10 +109,6 @@ func relayExec(conn net.Conn, in *bufio.Reader, p machine.Process) {
 				_, _ = p.Write(payload)
 			case FrameStdinEOF:
 				_ = p.CloseStdin()
-			case FrameResize:
-				if len(payload) == 4 {
-					_ = p.Resize(uint16(payload[0])<<8|uint16(payload[1]), uint16(payload[2])<<8|uint16(payload[3]))
-				}
 			}
 		}
 	})

@@ -44,11 +44,10 @@ const stdinChunk = 1 << 20
 
 // startRequest starts a process.
 type startRequest struct {
-	Type     string            `json:"type"`
-	Command  string            `json:"command"`
-	Cwd      string            `json:"cwd,omitempty"`
-	Env      map[string]string `json:"env"`
-	Terminal any               `json:"terminal,omitempty"`
+	Type    string            `json:"type"`
+	Command string            `json:"command"`
+	Cwd     string            `json:"cwd,omitempty"`
+	Env     map[string]string `json:"env"`
 }
 
 // event is a text frame from the server.
@@ -128,9 +127,9 @@ func (a *api) dialProcess(ctx context.Context, sandbox string) (*websocket.Conn,
 	return conn, nil
 }
 
-// startProcess starts command in the sandbox, run by its shell. terminal is
-// nil for a process with pipes, or {cols, rows} for one with a TTY. The
-// process outlives ctx, which bounds only starting it.
+// startProcess starts command in the sandbox, run by its shell, with pipes:
+// the driver asks for no terminal. The process outlives ctx, which bounds
+// only starting it.
 //
 // An exact process ends at the first output Archil dropped, with that as its
 // error, for a reader that asks for its output a chunk at a time and would
@@ -139,7 +138,7 @@ func (a *api) dialProcess(ctx context.Context, sandbox string) (*websocket.Conn,
 // A process that enters runs a line of command's (enterScript): its output
 // starts after enteredMarker, which is cut out, and one that ends without
 // it fails with machine.ErrGuestNotRunning, whatever its exit status.
-func (a *api) startProcess(ctx context.Context, sandbox, command, cwd string, env map[string]string, terminal any, enters, exact bool) (p *process, err error) {
+func (a *api) startProcess(ctx context.Context, sandbox, command, cwd string, env map[string]string, enters, exact bool) (p *process, err error) {
 	started := time.Now()
 	defer func() { machine.DebugCall(started, err, "archil process %s", sandbox) }()
 	conn, err := a.dialProcess(ctx, sandbox)
@@ -149,7 +148,7 @@ func (a *api) startProcess(ctx context.Context, sandbox, command, cwd string, en
 	if env == nil {
 		env = map[string]string{}
 	}
-	req, err := json.Marshal(startRequest{Type: "start", Command: command, Cwd: cwd, Env: env, Terminal: terminal})
+	req, err := json.Marshal(startRequest{Type: "start", Command: command, Cwd: cwd, Env: env})
 	if err != nil {
 		_ = conn.CloseNow()
 		return nil, err
@@ -337,7 +336,7 @@ func (p *process) CloseStdin() error {
 	return p.conn.Write(context.Background(), websocket.MessageText, []byte(`{"type":"close_stdin"}`))
 }
 
-// control sends kill or resize on a connection of its own and waits for the
+// control sends a kill on a connection of its own and waits for the
 // answer.
 func (p *process) control(ctx context.Context, req map[string]any, want string) error {
 	conn, err := p.api.dialProcess(ctx, p.sandbox)
@@ -367,13 +366,6 @@ func (p *process) control(ctx context.Context, req map[string]any, want string) 
 		return fmt.Errorf("archil: %s: %s: %s", req["type"], ev.Error, ev.Message)
 	}
 	return fmt.Errorf("archil: %s answered %q", req["type"], ev.Type)
-}
-
-// Resize sets the terminal's size.
-func (p *process) Resize(rows, cols uint16) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	return p.control(ctx, map[string]any{"type": "resize", "process_id": p.id, "cols": cols, "rows": rows}, "resized")
 }
 
 // Kill ends the process, and its connection. A process whose connection
@@ -435,7 +427,7 @@ func (p *process) lostError() error {
 // run runs command to its end, in cwd (the guest's default when empty), with
 // stdin when it is not nil, and returns its exit code, stdout, and stderr.
 func (a *api) run(ctx context.Context, sandbox, command, cwd string, stdin io.Reader) (int, []byte, []byte, error) {
-	p, err := a.startProcess(ctx, sandbox, command, cwd, nil, nil, false, false)
+	p, err := a.startProcess(ctx, sandbox, command, cwd, nil, false, false)
 	if err != nil {
 		return -1, nil, nil, err
 	}

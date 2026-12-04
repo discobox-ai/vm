@@ -32,7 +32,6 @@ type answer struct{ g *answering }
 
 func (a *answer) Write(p []byte) (int, error) { return len(p), nil }
 func (a *answer) CloseStdin() error           { return nil }
-func (a *answer) Resize(uint16, uint16) error { return nil }
 func (a *answer) Close() error                { return nil }
 func (a *answer) Wait(stdout, _ io.Writer) (int, error) {
 	_, _ = io.WriteString(stdout, a.g.out)
