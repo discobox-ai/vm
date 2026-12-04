@@ -35,7 +35,22 @@ type fakeAPI struct {
 	toolboxURL string
 	// calls are every request's host, path and Authorization header.
 	calls []string
+	// guests, when set, run every toolbox command on this host
+	// (realGuests), and exec is not asked.
+	guests *fakeGuests
 }
+
+// name is a sandbox's name, for the fake's info script.
+func (f *fakeAPI) name(id string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if sb := f.sandboxes[id]; sb != nil {
+		return sb.Name
+	}
+	return ""
+}
+
+func decodeJSON(r *http.Request, v any) error { return json.NewDecoder(r.Body).Decode(v) }
 
 func newFake(t *testing.T) *fakeAPI {
 	t.Helper()
@@ -61,6 +76,23 @@ func (f *fakeAPI) driver(t *testing.T) *Driver {
 }
 
 func (f *fakeAPI) serve(w http.ResponseWriter, r *http.Request) {
+	if rest, ok := strings.CutPrefix(r.URL.Path, "/toolbox/"); ok && f.guests != nil {
+		id, op, _ := strings.Cut(rest, "/")
+		f.mu.Lock()
+		f.calls = append(f.calls, r.Host+" "+r.URL.Path+" "+r.Header.Get("Authorization"))
+		sb, authorized := f.sandboxes[id], r.Header.Get("Authorization") == "Bearer dtn-test"
+		running := sb != nil && sb.State == stateStarted
+		f.mu.Unlock()
+		switch {
+		case !authorized:
+			http.Error(w, `{"error":"no key"}`, http.StatusUnauthorized)
+		case !running:
+			http.Error(w, `{"error":"no running sandbox"}`, http.StatusNotFound)
+		default:
+			f.guests.serve(f, w, r, id, "/"+op)
+		}
+		return
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, r.Host+" "+r.URL.Path+" "+r.Header.Get("Authorization"))
@@ -100,6 +132,12 @@ func (f *fakeAPI) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		sb := &sandbox{ID: "sb" + strconv.Itoa(f.next), Name: body.Name, State: stateStarted, Labels: body.Labels,
 			CPU: body.CPU, MemoryGiB: body.MemoryGiB, Target: body.Target, ToolboxProxyURL: toolbox}
+		if f.guests != nil {
+			if err := f.guests.made(sb.ID); err != nil {
+				http.Error(w, `{"message":"no root"}`, http.StatusInternalServerError)
+				return
+			}
+		}
 		f.sandboxes[sb.ID] = sb
 		f.json(w, sb)
 	case rest == "" && r.Method == http.MethodGet:
@@ -127,6 +165,9 @@ func (f *fakeAPI) serve(w http.ResponseWriter, r *http.Request) {
 		case op == "" && r.Method == http.MethodGet:
 		case op == "" && r.Method == http.MethodDelete:
 			delete(f.sandboxes, sb.ID)
+			if f.guests != nil {
+				f.guests.gone(sb.ID)
+			}
 		case op == "start":
 			sb.State = stateStarted
 		case op == "stop" && sb.State == stateStopped:
@@ -134,6 +175,9 @@ func (f *fakeAPI) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		case op == "stop":
 			sb.State = stateStopped
+			if f.guests != nil {
+				f.guests.stopped(sb.ID)
+			}
 		default:
 			http.NotFound(w, r)
 			return
@@ -301,7 +345,7 @@ func TestExecAndInfo(t *testing.T) {
 	if err != nil || code != 3 || stdout.String() != "out" || stderr.String() != "err" {
 		t.Fatalf("exec: %d %q %q %v", code, stdout.String(), stderr.String(), err)
 	}
-	want := `'sudo' '-n' '-H' '-u' 'u' '--' 'env' '-C' '/w' '--' 'K=V' 'echo' 'it'\''s' </dev/null`
+	want := `'sudo' '-n' '-H' '-u' 'u' '--' 'env' '-C' '/w' '--' 'K=V' 'echo' 'it'\''s' <'/dev/null'`
 	if got := f.commands[0]; got != want {
 		t.Fatalf("command line %s, want %s", got, want)
 	}

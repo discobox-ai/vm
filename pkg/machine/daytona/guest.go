@@ -18,10 +18,10 @@ import (
 // The guest's operations are command lines run in toolbox sessions
 // (POST /process/session/{id}/exec, runAsync), one session per process,
 // waited out by reading the command until it has an exit code, then its
-// output. This first version has no stdin (the command reads /dev/null), no
-// terminal, and no output until the command ends: the toolbox gives stdin
-// only as text, and streams output over a WebSocket its OpenAPI document
-// does not describe (DESIGN.md).
+// output. A command starts once its stdin is closed, reading what was
+// written to it from a guest file. There is no terminal, and no output until
+// the command ends: the toolbox streams output over a WebSocket its OpenAPI
+// document does not describe (DESIGN.md).
 
 const (
 	infoScript = `uname -m; hostname`
@@ -51,8 +51,10 @@ var _ machine.Machine = (*vm)(nil)
 func (d *Driver) machine(sb sandbox) *vm { return &vm{d: d, sb: sb, done: make(chan struct{})} }
 
 // command is the line a session runs for req, as boxd's: run as root unless
-// req names a user, in req's directory, with its variables, reading nothing.
-func command(req machine.ExecRequest) string {
+// req names a user, in req's directory, with its variables, reading input
+// (a guest file, or /dev/null). The session's shell opens input, so the user
+// needs no access to it.
+func command(req machine.ExecRequest, input string) string {
 	user, dir := req.User, req.Dir
 	if user == "" {
 		user = "root"
@@ -67,7 +69,7 @@ func command(req machine.ExecRequest) string {
 	for i, w := range words {
 		quoted[i] = quote(w)
 	}
-	return strings.Join(quoted, " ") + " </dev/null"
+	return strings.Join(quoted, " ") + " <" + quote(input)
 }
 
 // quote makes s one shell word.
@@ -90,12 +92,7 @@ func (m *vm) Exec(ctx context.Context, req machine.ExecRequest) (machine.Process
 	if err := m.d.api.createSession(ctx, m.sb, session); err != nil {
 		return nil, execError(err)
 	}
-	id, err := m.d.api.execAsync(ctx, m.sb, session, command(req))
-	if err != nil {
-		_ = m.d.api.deleteSession(context.WithoutCancel(ctx), m.sb, session)
-		return nil, execError(err)
-	}
-	return &process{m: m, session: session, id: id}, nil
+	return &process{m: m, session: session, req: req, started: make(chan struct{})}, nil
 }
 
 // execError is an exec's error: machine.ErrUnreachable where the toolbox
@@ -107,38 +104,97 @@ func execError(err error) error {
 	return fmt.Errorf("daytona: exec: %w", err)
 }
 
-// process is a command running in its own session.
+// process is a command in its own session. It starts once its stdin is
+// closed: what was written is staged in a guest file (stdinFile), uploaded as
+// it is written, and the command reads that file, or /dev/null where nothing
+// was written. The toolbox takes a command's input only as text, by a call
+// whose end of input its documents do not give (DESIGN.md).
 type process struct {
-	m           *vm
-	session, id string
-	closeOnce   sync.Once
+	m       *vm
+	session string
+	req     machine.ExecRequest
+
+	mu        sync.Mutex
+	stdin     *io.PipeWriter // the upload being written, from the first Write
+	stdinFile string
+	uploaded  chan error
+
+	stdinOnce sync.Once
+	started   chan struct{} // closed once the command started, or failed to
+	id        string
+	startErr  error
+
+	closeOnce sync.Once
 }
 
 var _ machine.Process = (*process)(nil)
 
-// Write is not done yet: the command reads /dev/null.
-func (*process) Write([]byte) (int, error) {
-	return 0, fmt.Errorf("daytona: stdin: %w", machine.ErrNotImplemented)
+// Write stages p for the command's stdin.
+func (p *process) Write(b []byte) (int, error) {
+	p.mu.Lock()
+	select {
+	case <-p.started:
+		p.mu.Unlock()
+		return 0, fmt.Errorf("daytona: stdin: %w", io.ErrClosedPipe)
+	default:
+	}
+	if p.stdin == nil {
+		pr, pw := io.Pipe()
+		p.stdin, p.stdinFile, p.uploaded = pw, "/var/tmp/dvm-stdin-"+fsutil.RandomHex(8), make(chan error, 1)
+		go func() {
+			err := p.m.d.api.upload(context.Background(), p.m.sb, p.stdinFile, pr)
+			pr.CloseWithError(err) // a write after a failed upload fails
+			p.uploaded <- err
+		}()
+	}
+	w := p.stdin
+	p.mu.Unlock()
+	return w.Write(b)
 }
 
-// CloseStdin is nothing: the command reads /dev/null.
-func (*process) CloseStdin() error { return nil }
+// CloseStdin ends the command's stdin, and starts it.
+func (p *process) CloseStdin() error {
+	p.stdinOnce.Do(func() {
+		defer close(p.started)
+		p.mu.Lock()
+		w, file, uploaded := p.stdin, p.stdinFile, p.uploaded
+		p.mu.Unlock()
+		input := "/dev/null"
+		if w != nil {
+			_ = w.Close()
+			if err := <-uploaded; err != nil {
+				p.startErr = fmt.Errorf("daytona: exec: stdin: %w", err)
+				return
+			}
+			input = file
+		}
+		p.id, p.startErr = p.m.d.api.execAsync(context.Background(), p.m.sb, p.session, command(p.req, input))
+		if p.startErr != nil {
+			p.startErr = execError(p.startErr)
+		}
+	})
+	return nil
+}
 
 // Resize is not done yet: there is no terminal.
 func (*process) Resize(uint16, uint16) error {
 	return fmt.Errorf("daytona: a terminal: %w", machine.ErrNotImplemented)
 }
 
-// Wait reads the command until it has an exit code, then writes its output
-// (a nil writer discards it, as archil's).
-// A toolbox that does not answer for now (machine.ErrUnavailable) is read
-// again for up to watchGrace: the command still runs.
+// Wait waits for the command to start (its stdin closed), reads it until it
+// has an exit code, then writes its output (a nil writer discards it, as
+// archil's). A toolbox that does not answer for now (machine.ErrUnavailable)
+// is read again for up to watchGrace: the command still runs.
 func (p *process) Wait(stdout, stderr io.Writer) (int, error) {
 	if stdout == nil {
 		stdout = io.Discard
 	}
 	if stderr == nil {
 		stderr = io.Discard
+	}
+	<-p.started
+	if p.startErr != nil {
+		return -1, p.startErr
 	}
 	ctx := context.Background()
 	var failing time.Time
@@ -174,13 +230,30 @@ func (p *process) Wait(stdout, stderr io.Writer) (int, error) {
 	}
 }
 
-// Close deletes the process's session, which ends a command still running.
+// Close deletes the process's session, which ends a command still running,
+// and the staged stdin. A Wait still waiting for the command to start ends
+// with an error.
 func (p *process) Close() error {
 	var err error
 	p.closeOnce.Do(func() {
+		p.stdinOnce.Do(func() {
+			p.startErr = fmt.Errorf("daytona: exec: closed before its stdin was: %w", io.ErrClosedPipe)
+			p.mu.Lock()
+			if p.stdin != nil {
+				_ = p.stdin.CloseWithError(io.ErrClosedPipe)
+			}
+			p.mu.Unlock()
+			close(p.started)
+		})
 		err = p.m.d.api.deleteSession(context.Background(), p.m.sb, p.session)
 		if isNotFound(err) {
 			err = nil
+		}
+		p.mu.Lock()
+		file := p.stdinFile
+		p.mu.Unlock()
+		if file != "" {
+			p.m.remove(file)
 		}
 	})
 	return err

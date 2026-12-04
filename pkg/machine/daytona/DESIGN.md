@@ -10,7 +10,10 @@ with a client written from the OpenAPI documents, not Daytona's SDK. It has
 no agent in the guest and nothing on the host.
 
 This is a first version. It has not run against Daytona: only against the
-fake in `daytona_test.go`.
+fake in `daytona_test.go` and `fakeguest_test.go`, whose sandboxes run
+their commands on the host, which the conformance suite passes
+(`TestConformanceFakeAPI`, every subtest this version's capabilities
+reach).
 
 - **A driver makes its sandboxes in one region**, its configuration's
   `region`, Daytona's `target` (`us`, `eu`), which is required, as archil's
@@ -36,8 +39,16 @@ fake in `daytona_test.go`.
 - **The guest's operations are toolbox sessions** (`guest.go`): one session
   per process, the command started with `runAsync` and read until it has an
   exit code, then its output. The command line is boxd's: `sudo -n -H -u
-  USER -- env -C DIR -- K=V... ARGV...`, every word quoted, reading
-  `/dev/null`. Copies are a tar file in the guest's `/var/tmp`, uploaded and
+  USER -- env -C DIR -- K=V... ARGV...`, every word quoted, reading its
+  stdin from a guest file.
+- **Stdin is staged, and a command starts once it is closed.** What a
+  caller writes is uploaded to `/var/tmp/dvm-stdin-*` as it is written;
+  `CloseStdin` starts the command reading it (or `/dev/null` where nothing
+  was written), and `Close` removes it. `machine.Run` always closes stdin,
+  so every caller through it gets its input, but a command sees none of it
+  until all of it has come, which an interactive program fed a line at a
+  time can't use. The toolbox's own input call (`.../command/{id}/input`)
+  takes text, and its documents give no end of input. Copies are a tar file in the guest's `/var/tmp`, uploaded and
   extracted, or made and downloaded, since the toolbox takes no binary
   stdin. Info is `uname -m` and `hostname`.
 - **The key goes only where the definition's sends say**: the API below
@@ -56,18 +67,16 @@ Each is refused or left off in `Capabilities` rather than faked:
   sandbox named for the VM (`POST /api/sandbox/{id}/snapshot`), and VMs
   created from it. On Linux VM sandboxes, `fork` is the alternative.
 - **Pause.** Daytona pauses only Linux VM sandboxes (`POST .../pause`).
-- **Stdin, a terminal, and streamed output.** Stdin is
-  `.../command/{id}/input`, text only; output streams over a WebSocket
-  (`.../logs?follow=true`) whose framing the OpenAPI document does not
-  give; a terminal is the PTY API, also a WebSocket.
+- **Streamed stdin and output, and a terminal.** Output streams over a
+  WebSocket (`.../logs?follow=true`) whose framing the OpenAPI document does
+  not give; a terminal is the PTY API, also a WebSocket. Both wait on
+  reading Daytona's SDK for the framing.
 - **The service's URLs.** A preview URL (`https://{port}-{id}.{domain}`) with
   a token in `x-daytona-preview-token`; the token is one per sandbox and
   can't be revoked, which `Service.Credential` does not describe.
 - **The egress fence.** `networkBlockAll`, `domainAllowList`, or
   `networkAllowList`, one at a time; per-sandbox rules need Daytona's Tier 3
   or 4, and Daytona's "essential services" are always reachable.
-- **A fake for the conformance suite** (`TestConformanceFakeAPI`), as
-  archil and boxd have.
 
 ## Not checked against Daytona
 
