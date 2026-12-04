@@ -118,6 +118,7 @@ func (d *Driver) Create(ctx context.Context, spec machine.InstanceSpec) (machine
 		CPU:                spec.CPUs,
 		MemoryGiB:          gib(spec.Memory),
 		AutoStopInterval:   0,
+		AutoPauseInterval:  0,
 		AutoDeleteInterval: -1,
 	})
 	if isConflict(err) {
@@ -320,7 +321,10 @@ func (d *Driver) Attach(ctx context.Context, inst machine.Instance) (machine.Mac
 }
 
 // starting are the states of a sandbox on its way to started of its own.
-var starting = map[string]bool{"creating": true, "restoring": true, "starting": true, "resuming": true, "pulling_snapshot": true}
+var starting = map[string]bool{
+	"creating": true, "restoring": true, "starting": true, "resuming": true,
+	"pulling_snapshot": true, "pending_build": true, "building_snapshot": true,
+}
 
 func paused(state string) bool { return state == statePaused || state == statePausing }
 

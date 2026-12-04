@@ -54,6 +54,8 @@ type fakeAPI struct {
 	// a read, as Daytona deletes in the background.
 	settle      map[string][]string
 	asyncDelete bool
+	// creates are the bodies of the creates the fake was sent, as JSON.
+	creates []map[string]any
 }
 
 // name is a sandbox's name, for the fake's info script.
@@ -147,8 +149,12 @@ func (f *fakeAPI) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case rest == "" && r.Method == http.MethodPost:
+		raw, _ := io.ReadAll(r.Body)
 		var body createSandbox
-		_ = json.NewDecoder(r.Body).Decode(&body)
+		_ = json.Unmarshal(raw, &body)
+		var sent map[string]any
+		_ = json.Unmarshal(raw, &sent)
+		f.creates = append(f.creates, sent)
 		for _, sb := range f.sandboxes {
 			if sb.Name == body.Name {
 				http.Error(w, `{"message":"name taken"}`, http.StatusConflict)
@@ -692,5 +698,25 @@ func TestStartWaitsForAStartUnderWay(t *testing.T) {
 	f.mu.Unlock()
 	if _, err := d.Start(ctx, inst, machine.BootOptions{}); err != nil {
 		t.Fatalf("start of a VM already starting: %v", err)
+	}
+}
+
+// TestASandboxIsMadeToKeepItsPower: Daytona stops, pauses, or deletes an
+// idle sandbox by default (a Linux VM pauses after 60 minutes when neither
+// interval is given), and a VM's power is its caller's, so every create
+// turns all three off, by name.
+func TestASandboxIsMadeToKeepItsPower(t *testing.T) {
+	f := newFake(t)
+	d := f.driver(t)
+	if _, err := d.Create(context.Background(), machine.InstanceSpec{Name: "a"}); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	want := map[string]any{"autoStopInterval": 0.0, "autoPauseInterval": 0.0, "autoDeleteInterval": -1.0, "public": false}
+	for k, v := range want {
+		if got, ok := f.creates[0][k]; !ok || got != v {
+			t.Errorf("create sent %s = %v (sent: %v), want %v", k, got, ok, v)
+		}
 	}
 }
