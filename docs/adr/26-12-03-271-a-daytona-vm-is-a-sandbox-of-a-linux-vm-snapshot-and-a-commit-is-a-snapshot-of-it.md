@@ -63,7 +63,10 @@ settled it for archil, whose guests did not).
    suite passes it against Daytona. A snapshot is removed while VMs made
    from it run, or refused with `ErrInUse`, whichever Daytona does.
 3. **Pause is reported** (26-11-21-438): `Machine.Pause` is `POST
-   .../pause`, and `Start` resumes. It follows from §1.
+   .../pause`, and `Start` resumes. It follows from §1. A VM pauses only
+   when asked: every sandbox is made with `autoPauseInterval: 0` and
+   `autoStopInterval: 0`, since Daytona pauses an idle linux-vm sandbox
+   after 60 minutes when neither is given.
 4. **The driver gives no URLs** (`URLs` never in both scopes), and makes
    every sandbox with `public: false`. The plain preview token can't meet
    26-11-17-311 §4: it never expires and is shared by every holder. The
@@ -86,7 +89,10 @@ settled it for archil, whose guests did not).
    (`.../logs?follow=true`) whose framing the documents don't give: it is
    read from the toolbox's last public source (v0.190.0), and not yet seen
    on Daytona. The command's logs make the output whole at its end, and
-   only where it is text, since they are JSON strings.
+   only where it is text, since they are JSON strings. The stream marks
+   stdout and stderr in-band (`01 01 01`, `02 02 02`), so exec's output is
+   for text; files go through `CopyFrom` and `CopyTo`, which carry any
+   bytes.
 
 ## Alternatives rejected
 
@@ -117,7 +123,8 @@ settled it for archil, whose guests did not).
   with systemd for discobox, and an organization allowed `linux-vm`
   sandboxes.
 - The conformance suite against Daytona (`go tool task test:daytona`)
-  needs an account, and CI can't run it; `TestConformanceFakeAPI` runs
+  needs an account's key, so it runs where one is set (the owner's nightly
+  provider runs), not in GitHub's CI; `TestConformanceFakeAPI` runs
   everywhere and proves the driver's calls, not Daytona's behavior.
 - An issued key reaches the whole organization. A caller that wants a key
   for one pool's sandboxes alone gets none from this driver.

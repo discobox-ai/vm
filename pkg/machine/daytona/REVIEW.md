@@ -42,3 +42,10 @@
   driver's: DESIGN.md and docs/drivers/daytona.md say exec's output is for
   text and files go through `cp` (the files API). A change that sends
   binary data through exec, rather than `CopyFrom`, brings this back.
+- **A create sends every idle interval, by name.** Daytona stops a sandbox
+  idle for 15 minutes, and pauses an idle linux-vm one after 60 when
+  neither interval is given, so a VM left running would stop or pause
+  behind its caller's back. `createSandbox` always sends
+  `autoStopInterval: 0`, `autoPauseInterval: 0` and `autoDeleteInterval: -1`,
+  without `omitempty` (`TestASandboxIsMadeToKeepItsPower`). A field added
+  with `omitempty`, or dropped, brings Daytona's default back.

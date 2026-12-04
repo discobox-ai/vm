@@ -30,7 +30,8 @@ reach).
   asked to start stops the sandbox again; one that fails after the sandbox
   is made deletes it. Every sandbox is made with auto-stop off
   (`autoStopInterval: 0`, against Daytona's default of 15 minutes),
-  auto-delete off (`-1`), and `public: false`.
+  auto-pause off (`autoPauseInterval: 0`, against the 60 minutes a Linux VM
+  gets when neither is given), auto-delete off (`-1`), and `public: false`.
 - **No base, no fresh VM, and only a Linux VM.** Daytona's default
   snapshot is a container, with no systemd, so a create with no base is
   refused (`machine.ErrUnsupported`, naming the fix) rather than made from
@@ -38,10 +39,12 @@ reach).
   reports none, is deleted and refused, naming its class (ADR 26-12-03-271
   §1).
 - **Power is Daytona's.** `started` reads running, `paused` and `pausing`
-  read paused, which Start resumes; anything else reads stopped. Kill is a
+  read paused, which Start resumes; anything else reads stopped. A start or
+  resume already under way is waited for, not asked again. Kill is a
   forced stop (SIGKILL); Shutdown runs `sync` and then a stop. A machine's
-  watch reads the sandbox until it is no longer running, and gives it up
-  after a minute of Daytona not answering.
+  watch reads the sandbox until it is no longer running or moving between
+  running states (`unknown` counts as running), and gives it up after a
+  minute of Daytona not answering.
 - **The guest's operations are toolbox sessions** (`guest.go`): one session
   per process, the command started with `runAsync`. The command line is
   boxd's: `sudo -n -H -u USER -- env -C DIR -- K=V... ARGV...`, every word
@@ -133,6 +136,8 @@ test:daytona`) will settle it:
 - A sandbox reports its `sandboxClass` (optional in the OpenAPI
   document), and a snapshot of a Linux VM makes a `linux-vm` one.
 - The mode the toolbox's upload gives a file (`POST /files/upload-v2`).
+- `autoPauseInterval: 0` is accepted for every class of sandbox, so a base
+  of a container is still refused by its class, not by a 400 at create.
 - `GET /api/sandbox` answers `{items, nextCursor}`, pages by `cursor` and
   `limit` (at most 200), and leaves out a sandbox in `error` unless asked
   with `includeErroredDeleted` (OpenAPI `listSandboxes`, read Dec 4, 2026).
