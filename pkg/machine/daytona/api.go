@@ -33,8 +33,14 @@ func newAPI(cfg Config, keys machine.KeySource, transport *http.Transport) *api 
 	if base == "" {
 		base = defaultBaseURL
 	}
-	return &api{base: strings.TrimRight(base, "/"), keys: keys, http: &http.Client{Transport: transport, Timeout: 5 * time.Minute}}
+	// No client-wide Timeout: it would cut a long upload or download off.
+	// A JSON call is bounded by callTimeout instead, and a stream by its
+	// caller's context.
+	return &api{base: strings.TrimRight(base, "/"), keys: keys, http: &http.Client{Transport: transport}}
 }
+
+// callTimeout bounds each JSON call, answer included.
+const callTimeout = 2 * time.Minute
 
 // apiError is an error Daytona answered with.
 type apiError struct {
@@ -64,6 +70,8 @@ func unavailable(status int) bool {
 // call is a control plane call: in sent as JSON (none when nil), the answer
 // decoded into out (skipped when nil).
 func (a *api) call(ctx context.Context, method, path string, query url.Values, in, out any) error {
+	ctx, cancel := context.WithTimeout(ctx, callTimeout)
+	defer cancel()
 	var body io.Reader
 	contentType := ""
 	if in != nil {
@@ -94,6 +102,8 @@ func (a *api) toolbox(ctx context.Context, sb sandbox, method, path string, quer
 
 // toolboxJSON is toolbox with a JSON body and answer.
 func (a *api) toolboxJSON(ctx context.Context, sb sandbox, method, path string, in, out any) error {
+	ctx, cancel := context.WithTimeout(ctx, callTimeout)
+	defer cancel()
 	var body io.Reader
 	contentType := ""
 	if in != nil {

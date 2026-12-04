@@ -29,8 +29,8 @@ const (
 	// the tar.
 	copyInScript = `mkdir -p -- "$1" && tar -x -f "$2" -C "$1"; s=$?; rm -f -- "$2"; exit $s`
 	// copyOutScript writes $1 as a tar rooted at its base name to $2; a
-	// missing path fails.
-	copyOutScript = `test -e "$1" || { echo "$1: no such file or directory" >&2; exit 2; }; tar -c -f "$2" -C "$(dirname -- "$1")" -- "$(basename -- "$1")"`
+	// missing path fails, and a tar that fails is removed.
+	copyOutScript = `test -e "$1" || { echo "$1: no such file or directory" >&2; exit 2; }; tar -c -f "$2" -C "$(dirname -- "$1")" -- "$(basename -- "$1")" || { s=$?; rm -f -- "$2"; exit $s; }`
 	// watchGrace is how long a machine's watch reads errors before it gives
 	// the machine up.
 	watchGrace = time.Minute
@@ -202,6 +202,7 @@ func (m *vm) run(ctx context.Context, req machine.ExecRequest, stdout io.Writer)
 func (m *vm) CopyTo(ctx context.Context, dir string, tarStream io.Reader) error {
 	tmp := "/var/tmp/dvm-copy-" + fsutil.RandomHex(8) + ".tar"
 	if err := m.d.api.upload(ctx, m.sb, tmp, tarStream); err != nil {
+		m.remove(tmp) // a part of it may have arrived
 		return fmt.Errorf("daytona: copy into %s: %w", dir, err)
 	}
 	if err := m.run(ctx, script(copyInScript, dir, tmp), io.Discard); err != nil {
@@ -317,9 +318,18 @@ func (*vm) Dial(context.Context, uint32) (net.Conn, error) {
 	return nil, fmt.Errorf("daytona: a guest port: %w", machine.ErrUnsupported)
 }
 
-// watch starts, once, reading the sandbox until it is no longer running or
-// paused, or Daytona has not answered for watchGrace, which gives the
-// machine up with an error.
+// live are the states of a sandbox that runs, or is moving between running
+// states (a resize, a snapshot, a fork, a pause or resume, a stop not yet
+// done): the watch keeps reading while it is in one.
+var live = map[string]bool{
+	stateStarted: true, "starting": true, "stopping": true, statePausing: true, statePaused: true,
+	"resuming": true, "resizing": true, "snapshotting": true, "forking": true,
+}
+
+// watch starts, once, reading the sandbox until it is no longer live, or
+// Daytona has not answered for watchGrace, which gives the machine up with
+// an error. A sandbox that ends in Daytona's error state is the machine's
+// error.
 func (m *vm) watch() {
 	m.once.Do(func() {
 		go func() {
@@ -337,7 +347,10 @@ func (m *vm) watch() {
 						m.err = fmt.Errorf("daytona: gave %s up: Daytona has not answered for %s, and it may still be running: %w", m.sb.Name, watchGrace, err)
 						return
 					}
-				case sb.State != stateStarted && !paused(sb.State) && sb.State != "stopping" && sb.State != "starting":
+				case sb.State == stateError:
+					m.err = fmt.Errorf("daytona: %s is in error: %s", m.sb.Name, sb.ErrorReason)
+					return
+				case !live[sb.State]:
 					return
 				default:
 					failing = time.Time{}
