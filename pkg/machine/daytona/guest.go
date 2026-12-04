@@ -19,8 +19,8 @@ import (
 // (POST /process/session/{id}/exec, runAsync), one session per process,
 // waited out by reading the command until it has an exit code, its output
 // streamed meanwhile and made whole from its logs. A command starts once its
-// stdin is closed, reading what was written to it from a guest file. There
-// is no terminal yet (DESIGN.md).
+// stdin is closed, reading what was written to it from a guest file. Exec
+// has no terminal (ADR 26-12-03-648).
 
 const (
 	infoScript = `uname -m; hostname`
@@ -85,9 +85,6 @@ func script(text string, args ...string) machine.ExecRequest {
 }
 
 func (m *vm) Exec(ctx context.Context, req machine.ExecRequest) (machine.Process, error) {
-	if req.TTY {
-		return nil, fmt.Errorf("daytona: a terminal: %w", machine.ErrNotImplemented)
-	}
 	if len(req.Argv) == 0 {
 		return nil, errors.New("daytona: exec: no command")
 	}
@@ -177,11 +174,6 @@ func (p *process) CloseStdin() error {
 		}
 	})
 	return nil
-}
-
-// Resize is not done yet: there is no terminal.
-func (*process) Resize(uint16, uint16) error {
-	return fmt.Errorf("daytona: a terminal: %w", machine.ErrNotImplemented)
 }
 
 // Wait waits for the command to start (its stdin closed), then copies its
