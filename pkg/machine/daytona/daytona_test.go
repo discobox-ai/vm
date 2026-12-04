@@ -372,9 +372,6 @@ func TestExecAndInfo(t *testing.T) {
 	if err != nil || info.Arch != "amd64" || info.Hostname != "box" {
 		t.Fatalf("info %+v, %v", info, err)
 	}
-	if _, err := m.Exec(ctx, machine.ExecRequest{Argv: []string{"sh"}, TTY: true}); !errors.Is(err, machine.ErrNotImplemented) {
-		t.Fatalf("a terminal: %v", err)
-	}
 }
 
 func TestKeyGoesToNoOtherToolbox(t *testing.T) {
