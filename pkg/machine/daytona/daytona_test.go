@@ -33,6 +33,8 @@ type fakeAPI struct {
 	commands []string
 	// toolboxURL, when set, is the toolbox URL every sandbox reports.
 	toolboxURL string
+	// calls are every request's host, path and Authorization header.
+	calls []string
 }
 
 func newFake(t *testing.T) *fakeAPI {
@@ -61,6 +63,7 @@ func (f *fakeAPI) driver(t *testing.T) *Driver {
 func (f *fakeAPI) serve(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.calls = append(f.calls, r.Host+" "+r.URL.Path+" "+r.Header.Get("Authorization"))
 	if r.Header.Get("Authorization") != "Bearer dtn-test" {
 		http.Error(w, `{"message":"no key"}`, http.StatusUnauthorized)
 		return
@@ -126,6 +129,9 @@ func (f *fakeAPI) serve(w http.ResponseWriter, r *http.Request) {
 			delete(f.sandboxes, sb.ID)
 		case op == "start":
 			sb.State = stateStarted
+		case op == "stop" && sb.State == stateStopped:
+			http.Error(w, `{"message":"sandbox is not started"}`, http.StatusBadRequest)
+			return
 		case op == "stop":
 			sb.State = stateStopped
 		default:
@@ -354,5 +360,25 @@ func TestConfig(t *testing.T) {
 	}
 	if err := Validate(json.RawMessage(`{"region":"eu"}`)); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestKillAStoppedVM(t *testing.T) {
+	f := newFake(t)
+	d := f.driver(t)
+	ctx := context.Background()
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "a", Start: &machine.BootOptions{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := d.Attach(ctx, inst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Kill(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Kill(ctx); err != nil {
+		t.Fatalf("a second kill, which Daytona refuses: %v", err)
 	}
 }

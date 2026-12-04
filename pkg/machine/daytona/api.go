@@ -111,26 +111,21 @@ func (a *api) toolboxJSON(ctx context.Context, sb sandbox, method, path string, 
 	return decodeBody(resp, out)
 }
 
-// toolboxBase is sb's toolbox URL, {toolboxProxyUrl}/{id}, refused where its
-// host is not one the key may go to.
+// toolboxBase is sb's toolbox URL, {toolboxProxyUrl}/{id}. The proxy URL
+// must be the one the definition's toolbox send names: Daytona's toolbox
+// proxy, or baseUrl's /toolbox for a test. Any other is refused, since the
+// key would go there.
 func (a *api) toolboxBase(sb sandbox) (string, error) {
+	want := a.base + "/toolbox"
+	if a.base == defaultBaseURL {
+		want = "https://" + toolboxHost + "/toolbox"
+	}
 	proxy := strings.TrimRight(sb.ToolboxProxyURL, "/")
 	if proxy == "" {
 		return "", fmt.Errorf("daytona: sandbox %s reports no toolbox URL", sb.ID)
 	}
-	if err := machine.CheckKeyURL("daytona", "toolboxProxyUrl", proxy); err != nil {
-		return "", err
-	}
-	u, err := url.Parse(proxy)
-	if err != nil {
-		return "", err
-	}
-	baseURL, err := url.Parse(a.base)
-	if err != nil {
-		return "", err
-	}
-	if u.Hostname() != toolboxHost && u.Host != baseURL.Host {
-		return "", fmt.Errorf("daytona: sandbox %s reports a toolbox at %s, not %s: the key is not sent there", sb.ID, u.Host, toolboxHost)
+	if proxy != want {
+		return "", fmt.Errorf("daytona: sandbox %s reports its toolbox at %s, not %s: the key is not sent there", sb.ID, proxy, want)
 	}
 	return proxy + "/" + url.PathEscape(sb.ID), nil
 }

@@ -17,20 +17,21 @@ const (
 	// defaultBaseURL is Daytona's API, below which every path is /api/...
 	defaultBaseURL = "https://app.daytona.io"
 	// toolboxHost is where Daytona's toolbox proxy serves each sandbox's
-	// in-guest API (Sandbox.toolboxProxyUrl).
+	// in-guest API, below /toolbox (Sandbox.toolboxProxyUrl).
 	toolboxHost = "proxy.app.daytona.io"
 )
 
 // Config is the daytona driver's configuration (machine.Config.DriverConfig,
 // ADR 26-11-11-215).
 type Config struct {
-	// Region is the Daytona target a sandbox is made in (CreateSandbox.target:
-	// us or eu). It is required, as archil's and boxd's are: a pool lists
-	// only its region's sandboxes, so a default that changed would lose sight
-	// of VMs still billed in the old one.
+	// Region is the Daytona target a new sandbox is made in
+	// (CreateSandbox.target: us or eu). It is required, as archil's and
+	// boxd's are, so where a VM is billed is never a default that changed.
+	// It does not scope a pool: Daytona's API and its sandbox names are the
+	// organization's, so a pool lists its VMs in every region.
 	Region string `json:"region,omitempty"`
 	// BaseURL is an API in place of Daytona's, for a test. It is sent the
-	// key, and a toolbox on its host is too.
+	// key, and so is the toolbox below it (BaseURL/toolbox).
 	BaseURL string `json:"baseUrl,omitempty"`
 }
 
@@ -56,10 +57,10 @@ func Definition() machine.Definition {
 				// Daytona's API.
 				{Endpoint: "baseUrl", Hosts: []string{"app.daytona.io:443"}, Protocol: machine.SendHTTPS, Path: "/api/",
 					Header: "Authorization", ValuePrefix: "Bearer "},
-				// Every toolbox call's bearer (api.toolbox), at the proxy
-				// URL Daytona reports for the sandbox: its toolbox host, or
-				// baseUrl's host for a test.
-				{Hosts: []string{toolboxHost + ":443"}, Listed: true, Protocol: machine.SendHTTPS, Path: "/",
+				// Every toolbox call's bearer (api.toolbox), below
+				// Daytona's toolbox proxy, or below baseUrl's /toolbox for
+				// a test: the only toolbox URL api.toolboxBase accepts.
+				{Endpoint: "baseUrl", Hosts: []string{toolboxHost + ":443"}, Protocol: machine.SendHTTPS, Path: "/toolbox/",
 					Header: "Authorization", ValuePrefix: "Bearer "},
 			},
 		}},
