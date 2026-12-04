@@ -139,6 +139,15 @@ On Dec 4, 2026, by hand and then by the conformance suite
   codes, and copies in and out, isolated and concurrent.
 - `sudo -n` and `env -C` work in Daytona's default snapshot, and the
   toolbox proxy passes the driver's requests through.
+- Any OCI image makes a container snapshot (`POST /api/snapshots` with
+  `imageName`): discobox's sandbox base, archil's default, built in about
+  90 s and booted. Its PID 1 is Daytona's agent (`/usr/local/bin/daytona`),
+  so systemd, though installed, is `offline`. The container has every
+  capability (`CapEff` 000001ffffffffff, `cap_sys_admin` among them), and
+  systemd started as PID 1 of new PID and mount namespaces (`unshare
+  --pid --fork --mount --mount-proc`) reached `degraded`: running, with the
+  kernel filesystems' mounts and journald failed. So archil's route
+  (ADR 26-11-20-447) looks open here; the driver doesn't take it.
 - A deleted sandbox read 404 by its ID while the listing still showed it
   half a second later, so `Destroy` waits for the listing too
   (`api.listed`, `TestDestroyWaitsForTheListing`).

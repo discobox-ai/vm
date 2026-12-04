@@ -115,7 +115,9 @@ settled it for archil, whose guests did not, with a supervisor).
 - **Sizes from an image** (`buildInfo`, which takes `cpu` and `memory`).
   Every create would build an image, and a base is a snapshot.
 - **Systemd in a container**, by archil's supervisor route (26-11-20-447).
-  The owner deferred it on Dec 4, 2026.
+  The owner deferred it on Dec 4, 2026. It looks possible: a container has
+  every capability, and systemd started in new PID and mount namespaces
+  reached `degraded` (seen Dec 4, 2026, from discobox's sandbox base).
 - **Commit as a fork.** A fork is a running sandbox, not a committed VM
   that is never run (26-11-03-606), and Daytona's guides give it for VM
   sandboxes only.
