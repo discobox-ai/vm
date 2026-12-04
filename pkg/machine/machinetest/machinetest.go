@@ -169,6 +169,18 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 		if len(caps.Install) > 0 && !caps.Commit {
 			t.Fatalf("the driver installs %v, and does not report Commit", caps.Install)
 		}
+		// What a driver reports it does, it has the optional interface for:
+		// a caller that reads Capabilities and then asserts never finds it
+		// missing.
+		if _, ok := driver.(machine.Installer); len(caps.Install) > 0 && !ok {
+			t.Fatalf("the driver installs %v, and is no machine.Installer", caps.Install)
+		}
+		if _, ok := driver.(machine.Viewer); caps.View && !ok {
+			t.Fatal("the driver reports View, and is no machine.Viewer")
+		}
+		if _, ok := driver.(machine.Cacher); caps.Attaches(machine.VolumeCache) && !ok {
+			t.Fatal("the driver attaches a cache volume, and is no machine.Cacher")
+		}
 	})
 
 	suite := t
