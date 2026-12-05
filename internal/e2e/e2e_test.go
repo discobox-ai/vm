@@ -19,8 +19,9 @@
 // has systemd installed at its Create, committed as its stopped sandbox, so
 // every VM made from it, fenced or not, runs systemd with nothing to
 // install. It needs $ARCHIL_API_KEY and $ARCHIL_REGION. Nor does daytona:
-// e2e-base is a fresh VM of Daytona's default snapshot, or the container
-// snapshot $DISCO_VM_E2E_IMAGE names, committed as a snapshot. It needs
+// e2e-base is a fresh VM of debian:sid, or the image $DISCO_VM_E2E_IMAGE
+// names, pulled into the Daytona project, which has systemd installed at its
+// Create, committed as a fork of its stopped sandbox. It needs
 // $DAYTONA_API_KEY and $DAYTONA_REGION.
 //
 // A driver that does not report Capabilities.Commit (ADR 26-11-03-868) has
@@ -171,14 +172,19 @@ func targetFromEnv() target {
 		}
 	case "daytona":
 		if os.Getenv("DAYTONA_API_KEY") == "" || os.Getenv("DAYTONA_REGION") == "" {
-			fmt.Fprintln(os.Stderr, "e2e: driver daytona needs $DAYTONA_API_KEY, a key of the Daytona organization to run VMs in, and $DAYTONA_REGION, such as us")
+			fmt.Fprintln(os.Stderr, "e2e: driver daytona needs $DAYTONA_API_KEY, a key of the Daytona project to run VMs in, and $DAYTONA_REGION, such as us-east")
 			os.Exit(2)
 		}
+		image := os.Getenv("DISCO_VM_E2E_IMAGE")
+		if image == "" {
+			image = "debian:sid"
+		}
 		return target{
-			driver: "daytona",
-			base:   os.Getenv("DISCO_VM_E2E_IMAGE"),
-			dir:    "/srv",
-			root:   os.Getenv("DISCO_VM_E2E_ROOT"),
+			driver:     "daytona",
+			base:       image,
+			dir:        "/srv",
+			root:       os.Getenv("DISCO_VM_E2E_ROOT"),
+			lastingURL: true,
 		}
 	case "hcs":
 		iso := os.Getenv("DISCO_VM_E2E_ISO")
@@ -905,7 +911,7 @@ func TestURL(t *testing.T) {
 		}
 	}
 	if e.caps.URLs.Ingress == machine.URLNever && e.caps.URLs.Pool == machine.URLNever {
-		// A driver that gives no URL in either scope (daytona, for now)
+		// A driver that gives no URL in either scope
 		// refuses url, stopped or running, saying so.
 		for _, running := range []bool{false, true} {
 			if running {
