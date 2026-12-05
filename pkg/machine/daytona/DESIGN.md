@@ -131,10 +131,17 @@ Each is refused or left off in `Capabilities` rather than faked. ADR
   answers a token in `x-daytona-preview-token` that is one per sandbox and
   never expires, which 26-11-17-311 §4 refuses. A signed preview URL
   expires and can be expired early, but its secret is in its hostname,
-  which `Service.Credential` does not describe (ADR 26-12-03-271 §4).
+  which `Service.Credential` does not describe (ADR 26-12-03-271 §5);
+  26-12-04-945 (Proposed, #270) proposes the `Credential` that would.
 - **The egress fence.** `networkBlockAll`, `domainAllowList`, or
   `networkAllowList`, one at a time; per-sandbox rules need Daytona's Tier 3
   or 4, and Daytona's "essential services" are always reachable.
+- **Issued keys.** ADR 26-12-03-271 §6 plans a key per request (`POST
+  /api/api-keys`, expiring, without `manage:api_keys`); until it's built,
+  `IssueKey` is `ErrCannotIssue` and `Capabilities.Keys` reports none.
+- **Systemd.** A container's PID 1 is Daytona's agent, so systemd doesn't
+  run; started in namespaces of its own it reached `degraded` (Seen on
+  Daytona), archil's route, which the driver doesn't take yet.
 
 ## Seen on Daytona
 
