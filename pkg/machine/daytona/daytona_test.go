@@ -67,6 +67,10 @@ type fakeAPI struct {
 	// one reads pending for one listing, then active.
 	snaps   map[string]*snapshot
 	pending map[string]bool
+	// lagNames makes a new sandbox read 404 by its name for that many
+	// reads (nameLag), though its ID finds it, as Daytona's did.
+	lagNames int
+	nameLag  map[string]int
 }
 
 // ghost is a deleted sandbox the fake's listing still shows.
@@ -218,6 +222,12 @@ func (f *fakeAPI) serve(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		f.sandboxes[sb.ID] = sb
+		if f.lagNames > 0 {
+			if f.nameLag == nil {
+				f.nameLag = map[string]int{}
+			}
+			f.nameLag[sb.ID] = f.lagNames
+		}
 		f.json(w, sb)
 	case rest == "" && r.Method == http.MethodGet:
 		// As Daytona's listSandboxes: errored sandboxes only when asked
@@ -352,7 +362,15 @@ func (f *fakeAPI) serve(w http.ResponseWriter, r *http.Request) {
 
 func (f *fakeAPI) find(ref string) *sandbox {
 	for _, sb := range f.sandboxes {
-		if sb.ID == ref || sb.Name == ref {
+		if sb.ID == ref {
+			return sb
+		}
+		if sb.Name == ref {
+			// As Daytona's lookup by name lagged a create.
+			if f.nameLag[sb.ID] > 0 {
+				f.nameLag[sb.ID]--
+				return nil
+			}
 			return sb
 		}
 	}
@@ -947,5 +965,25 @@ func TestCommit(t *testing.T) {
 	}
 	if got, err := d.Instance(ctx, "b"); err != nil || got.From != "a" {
 		t.Fatalf("the copy, once its source is destroyed: %+v, %v", got, err)
+	}
+}
+
+// TestAVMIsFoundByItsIDRightAfterItsCreate: Daytona read a sandbox just
+// made as not found by its name, so a VM made started and attached at once
+// is found by its ID.
+func TestAVMIsFoundByItsIDRightAfterItsCreate(t *testing.T) {
+	f := newFake(t)
+	f.lagNames = 3
+	d := f.driver(t)
+	ctx := context.Background()
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "a", Start: &machine.BootOptions{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Attach(ctx, inst); err != nil {
+		t.Fatalf("attach right after the create: %v", err)
+	}
+	if state, err := d.State(ctx, inst); err != nil || state != machine.StateRunning {
+		t.Fatalf("state right after the create: %s, %v", state, err)
 	}
 }
