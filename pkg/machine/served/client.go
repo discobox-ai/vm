@@ -253,6 +253,13 @@ func (d *Driver) Service(ctx context.Context, inst machine.Instance) (machine.Se
 	return service, d.call(ctx, http.MethodGet, vmPath(inst.Name, "/service"), nil, &service)
 }
 
+// Reach is the served driver's (OpReach): how a member reaches its host,
+// which the server's driver knows and the client never names.
+func (d *Driver) Reach(ctx context.Context, inst machine.Instance) (machine.Reach, error) {
+	var reach machine.Reach
+	return reach, d.call(ctx, http.MethodGet, vmPath(inst.Name, "/reach"), nil, &reach)
+}
+
 // Caches lists none: caches are never served.
 func (d *Driver) Caches(context.Context) ([]machine.Cache, error) { return nil, nil }
 

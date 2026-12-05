@@ -52,6 +52,10 @@ func TestConformance(t *testing.T) {
 				ScratchDir:  "/var/lib",
 				Credentials: d.(*Driver).honoredTokens,
 				Pause:       d.(*Driver).pause,
+				Members: func(pool string, host machine.PoolHost) (machine.Driver, error) {
+					return machine.New("archil", machine.Config{Pool: pool, Base: image, Keys: machine.KeyFromEnv("archil"), DriverConfig: config, Host: &host})
+				},
+				ProviderAPI: d.(*Driver).api.base,
 			})
 		})
 	}

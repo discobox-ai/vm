@@ -97,9 +97,15 @@
   made with `enable_service_ingress: false`, and a request without a token
   must neither reach the guest nor wake it. A change that exposes a port, or
   mints a token anywhere but `Service`, opens the machine to the internet.
+  The one exception is a pool member's create (`hostHostname`, ADR
+  26-12-01-532), which mints for a minute only to learn its host's
+  hostname, revokes it before it returns, and fails if the revoke does; it
+  runs after every refusal of the create, so a refused create mints
+  nothing. `Reach` is `Service`'s, for a member.
 - **The driver keeps no token.** A token's secret is returned once; a
   driver that cached one would keep state (ADR 26-10-23-417), and one that
-  minted at a start would mint for no holder. Every path that deletes,
+  minted at a start would mint for no holder (a member's create mints and
+  revokes at once, above). Every path that deletes,
   freezes, or forks a sandbox revokes its tokens first, and a revoke that
   fails fails the call.
 - **The fake keeps tokens worse than Archil does, on purpose.** They outlive

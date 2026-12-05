@@ -239,21 +239,35 @@ func (*Driver) Listen(context.Context, machine.Instance) (string, error) {
 // A request without it is refused before the guest, and does not start a
 // stopped one.
 func (d *Driver) Service(ctx context.Context, inst machine.Instance) (machine.Service, error) {
+	service, _, err := d.service(ctx, inst)
+	return service, err
+}
+
+// service is Service, with a revoke of the token it minted, for a caller
+// that fails once it holds one (Reach), so no token is left with no holder.
+func (d *Driver) service(ctx context.Context, inst machine.Instance) (machine.Service, func(context.Context) error, error) {
+	service, sbID, tokenID, err := d.mintService(ctx, inst)
+	revoke := func(ctx context.Context) error { return d.api.revokeToken(ctx, sbID, tokenID) }
+	return service, revoke, err
+}
+
+func (d *Driver) mintService(ctx context.Context, inst machine.Instance) (machine.Service, string, string, error) {
 	sb, err := d.sandboxOf(ctx, inst)
 	if err != nil {
-		return machine.Service{}, fmt.Errorf("archil: %s's service: %w", inst.Name, err)
+		return machine.Service{}, "", "", fmt.Errorf("archil: %s's service: %w", inst.Name, err)
 	}
 	p, err := d.api.network(ctx, sb.ID)
 	if err != nil {
-		return machine.Service{}, fmt.Errorf("archil: %s's service: %w", inst.Name, err)
+		return machine.Service{}, "", "", fmt.Errorf("archil: %s's service: %w", inst.Name, err)
 	}
 	asked := time.Now()
 	t, err := d.api.mintToken(ctx, sb.ID, guest.ServicePort, tokenLife)
 	if err != nil {
-		return machine.Service{}, fmt.Errorf("archil: %s's service: mint a port token: %w", inst.Name, err)
+		return machine.Service{}, "", "", fmt.Errorf("archil: %s's service: mint a port token: %w", inst.Name, err)
 	}
 	if t.Hostname == "" || t.Token == "" {
-		return machine.Service{}, fmt.Errorf("archil: %s's service: a port token came with no hostname or no secret", inst.Name)
+		_ = d.api.revokeToken(ctx, sb.ID, t.ID)
+		return machine.Service{}, "", "", fmt.Errorf("archil: %s's service: a port token came with no hostname or no secret", inst.Name)
 	}
 	expires := t.Expires
 	if expires.IsZero() {
@@ -268,5 +282,5 @@ func (d *Driver) Service(ctx context.Context, inst machine.Instance) (machine.Se
 	if ingressOf(p) {
 		service.IngressURL = service.PoolURL
 	}
-	return service, nil
+	return service, sb.ID, t.ID, nil
 }

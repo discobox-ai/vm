@@ -464,6 +464,52 @@ func urlCommand(g *globals) *cobra.Command {
 	return cmd
 }
 
+func reachCommand(g *globals) *cobra.Command {
+	var credential bool
+	cmd := &cobra.Command{
+		Use:   "reach INSTANCE",
+		Short: "Print how a member of the pool reaches the pool's host",
+		Long: "Print how INSTANCE, a member of a pool with a host (--pool-host), reaches\n" +
+			"that host: a URL, or the guest port it dials to the host; then, where the\n" +
+			"member resolves no names, the address to dial for the URL's host; and\n" +
+			"whether something on the path terminates TLS. Where the host's front checks\n" +
+			"a credential, --credential prints it as HEADER: TOKEN, then its expiry;\n" +
+			"each run mints a new one.",
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			e, err := g.engine()
+			if err != nil {
+				return err
+			}
+			inst, err := e.Get(cmd.Context(), args[0])
+			if err != nil {
+				return err
+			}
+			r, err := e.Reach(cmd.Context(), inst)
+			if err != nil {
+				return err
+			}
+			if r.URL != "" {
+				fmt.Println(r.URL)
+			} else {
+				fmt.Printf("guest port %d\n", r.Port)
+			}
+			if r.Address != "" {
+				fmt.Println("address:", r.Address)
+			}
+			if r.TLSTerminated {
+				fmt.Println("tls: terminated on the path")
+			}
+			if credential && r.Credential != nil {
+				fmt.Printf("%s: %s\n%s\n", r.Credential.Header, r.Credential.Token, r.Credential.Expires.UTC().Format(time.RFC3339))
+			}
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&credential, "credential", false, "also print the credential the host's front checks, where it checks one, as HEADER: TOKEN, then when it expires")
+	return cmd
+}
+
 func inspectCommand(g *globals) *cobra.Command {
 	return &cobra.Command{
 		Use:   "inspect INSTANCE",
