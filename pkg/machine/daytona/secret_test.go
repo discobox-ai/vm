@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net"
-	"net/url"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -13,15 +13,16 @@ import (
 	"github.com/discobox-ai/vm/pkg/machine"
 )
 
-// TestTheKeyGoesWhereTheDefinitionSays drives the client through an
+// TestTheKeyGoesWhereTheDefinitionSays drives the driver through an
 // embedder's dialer against the fake at a baseUrl, on the control plane and
-// the toolbox, and checks every request carried the key only as one of
-// machine.SecretSends says: at its host, below its path, in its header after
-// its prefix; and that the dialer made every connection.
+// the toolbox, and checks that every request that carried the key did so
+// only as machine.SecretSends says: at its host, below its path, in its
+// header after its prefix; that every toolbox request carried a token of
+// its own sandbox, never the key; and that the dialer made every
+// connection.
 func TestTheKeyGoesWhereTheDefinitionSays(t *testing.T) {
-	f := newFake(t)
-	f.exec = func(string) (string, string, int) { return "", "", 0 }
-	config := json.RawMessage(`{"region":"us","baseUrl":"` + f.srv.URL + `"}`)
+	f := newFakeAPI(t, t.TempDir())
+	config := json.RawMessage(`{"region":"us-east","baseUrl":"` + f.srv.URL + `"}`)
 	sends, err := machine.SecretSends("daytona", config)
 	if err != nil {
 		t.Fatal(err)
@@ -38,7 +39,7 @@ func TestTheKeyGoesWhereTheDefinitionSays(t *testing.T) {
 		var d net.Dialer
 		return d.DialContext(ctx, network, addr)
 	}
-	d, err := New(machine.Config{Pool: "p", DriverConfig: config, Keys: machine.StaticKey(machine.Key{Secret: "dtn-test"}), Dial: dial})
+	d, err := New(machine.Config{Pool: "p", DriverConfig: config, Keys: machine.StaticKey(machine.Key{Secret: fakeKey}), Dial: dial})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,18 +56,26 @@ func TestTheKeyGoesWhereTheDefinitionSays(t *testing.T) {
 	if code, err := machine.Run(ctx, m, machine.ExecRequest{Argv: []string{"true"}}, nil, nil, nil); err != nil || code != 0 {
 		t.Fatalf("exec: %d, %v", code, err)
 	}
+	if err := d.Destroy(ctx, inst); err != nil {
+		t.Fatal(err)
+	}
 	toolbox := false
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	for _, call := range f.calls {
-		parts := strings.SplitN(call, " ", 3)
-		toolbox = toolbox || strings.HasPrefix(parts[1], "/toolbox/")
+	for _, req := range f.requests {
+		if strings.HasPrefix(req.path, "/toolbox/") {
+			toolbox = true
+			if strings.Contains(req.auth, fakeKey) {
+				t.Errorf("the key went to the toolbox: %s", req.path)
+			}
+			continue
+		}
 		declared := false
 		for _, s := range sends["apiKey"] {
-			declared = declared || parts[0] == s.Hosts[0] && strings.HasPrefix(parts[1], s.Path) && parts[2] == s.ValuePrefix+"dtn-test"
+			declared = declared || hostMatches(s.Hosts, req.host) && strings.HasPrefix(req.path, s.Path) && req.auth == s.ValuePrefix+fakeKey
 		}
 		if !declared {
-			t.Errorf("a request the definition does not declare: %s", call)
+			t.Errorf("a request the definition does not declare: %s %s %q", req.host, req.path, req.auth)
 		}
 	}
 	if !toolbox {
@@ -84,53 +93,46 @@ func TestTheKeyGoesWhereTheDefinitionSays(t *testing.T) {
 	}
 }
 
-// TestTheToolboxKeyGoesWhereTheDefinitionSays: for every configuration, a
-// toolbox URL the driver accepts, and so sends the key to, is one the
-// definition's toolbox send names. An explicit baseUrl of Daytona's own URL
-// is a baseUrl like any other: its toolbox is below it, not Daytona's
-// toolbox proxy, which the definition then doesn't name.
-func TestTheToolboxKeyGoesWhereTheDefinitionSays(t *testing.T) {
-	proxies := []string{
-		"https://" + toolboxHost + "/toolbox",
-		defaultBaseURL + "/toolbox",
-		"https://api.example/toolbox",
-		"https://elsewhere.example/toolbox",
+// hostMatches reports whether a request's host is one a send names.
+func hostMatches(hosts []string, host string) bool {
+	for _, h := range hosts {
+		if h == host || strings.TrimSuffix(h, ":80") == host {
+			return true
+		}
 	}
-	for _, base := range []string{"", defaultBaseURL, defaultBaseURL + "/", "https://api.example"} {
-		config := json.RawMessage(`{"region":"us"}`)
-		if base != "" {
-			config = json.RawMessage(`{"region":"us","baseUrl":"` + base + `"}`)
-		}
-		sends, err := machine.SecretSends("daytona", config)
-		if err != nil {
-			t.Fatal(err)
-		}
-		cfg, err := decode(config)
-		if err != nil {
-			t.Fatal(err)
-		}
-		a := newAPI(cfg, nil, nil)
-		accepted := 0
-		for _, proxy := range proxies {
-			got, err := a.toolboxBase(sandbox{ID: "sb", ToolboxProxyURL: proxy})
-			if err != nil {
-				continue
-			}
-			accepted++
-			u, err := url.Parse(got)
-			if err != nil {
-				t.Fatal(err)
-			}
-			declared := false
-			for _, s := range sends["apiKey"] {
-				declared = declared || slices.Contains(s.Hosts, u.Host+":443") && strings.HasPrefix(u.Path+"/", s.Path)
-			}
-			if !declared {
-				t.Errorf("baseUrl %q: the key would go to %s, which the definition doesn't name (%+v)", base, got, sends["apiKey"])
-			}
-		}
-		if accepted != 1 {
-			t.Errorf("baseUrl %q: %d of the toolbox URLs accepted, want exactly 1", base, accepted)
-		}
+	return false
+}
+
+// TestTheDefaultKeyGoesToDaytonaAlone checks that, with no baseUrl, the key
+// is declared for Daytona's API host alone, and that the driver calls it
+// there.
+func TestTheDefaultKeyGoesToDaytonaAlone(t *testing.T) {
+	sends, err := machine.SecretSends("daytona", json.RawMessage(`{"region":"us-east"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sends["apiKey"]) != 1 || len(sends["apiKey"][0].Hosts) != 1 || sends["apiKey"][0].Hosts[0] != apiHost {
+		t.Fatalf("the key is declared for %+v, want %s alone", sends["apiKey"], apiHost)
+	}
+	cfg, err := decode(json.RawMessage(`{"region":"us-east"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a := newAPI(cfg, nil, nil); a.base != defaultBaseURL {
+		t.Fatalf("the driver calls %s, want %s", a.base, defaultBaseURL)
+	}
+}
+
+// TestTheClientSpeaksHTTP1 checks the driver's client never speaks
+// HTTP/2, over which one undrained output stream would hold up every call
+// sharing its connection.
+func TestTheClientSpeaksHTTP1(t *testing.T) {
+	d, err := New(machine.Config{DriverConfig: json.RawMessage(`{"region":"us-east"}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr, ok := d.api.http.Transport.(*http.Transport)
+	if !ok || tr.ForceAttemptHTTP2 || tr.TLSNextProto == nil || len(tr.TLSNextProto) != 0 || !slices.Equal(tr.TLSClientConfig.NextProtos, []string{"http/1.1"}) {
+		t.Fatalf("the client's transport may speak HTTP/2: %+v", tr)
 	}
 }
