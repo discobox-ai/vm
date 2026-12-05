@@ -3,80 +3,92 @@ package daytona
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"maps"
-	"mime/multipart"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
+	"sync"
 	"time"
-
-	"github.com/coder/websocket"
 
 	"github.com/discobox-ai/vm/pkg/machine"
 )
 
 // errNoKey names the fix, since Check is where a user meets it first.
-var errNoKey = fmt.Errorf("daytona: no key: set %s to an API key from the Daytona dashboard", APIKeyEnv)
+var errNoKey = fmt.Errorf("daytona: no key: set %s to a project API key from the Daytona dashboard", APIKeyEnv)
 
-// api is Daytona's API over REST, as its OpenAPI documents give it: the
-// control plane at base, and each sandbox's toolbox at the proxy URL Daytona
-// reports for it. It asks keys for the key on every call.
+// api is Daytona's v2 API over REST, as its reference documents it
+// (https://www.daytona.com/docs/api, read Dec 5, 2026): the control plane at
+// base, called with the key, and each sandbox's toolbox at the URL Daytona
+// reports for it, called with a token minted for that sandbox (toolbox.go).
 type api struct {
 	base string
-	// toolboxProxy is the one toolbox proxy URL the key is sent below: Daytona's
-	// where no baseUrl is configured, else baseUrl's /toolbox, whatever
-	// baseUrl names (the definition's toolbox send says the same).
-	toolboxProxy string
-	keys         machine.KeySource
-	http         *http.Client
+	keys machine.KeySource
+	http *http.Client
+
+	// tokens are the toolbox tokens minted so far, by sandbox ID.
+	mu     sync.Mutex
+	tokens map[string]accessToken
 }
 
 func newAPI(cfg Config, keys machine.KeySource, transport *http.Transport) *api {
-	base, proxy := defaultBaseURL, "https://"+toolboxHost+"/toolbox"
+	base := defaultBaseURL
 	if cfg.BaseURL != "" {
 		base = strings.TrimRight(cfg.BaseURL, "/")
-		proxy = base + "/toolbox"
 	}
-	// No client-wide Timeout: it would cut a long upload or download off.
+	// HTTP/1.1 alone: over HTTP/2 every process's output stream to a
+	// toolbox host shares one connection, and one stream its reader has
+	// not drained fills the connection's flow-control window, so every
+	// other call on it waits, a new process's start among them (seen as
+	// starts that hung during concurrent copies, Dec 5, 2026). Each stream
+	// on a connection of its own holds back nothing but itself.
+	if transport != nil {
+		transport = transport.Clone()
+		transport.ForceAttemptHTTP2 = false
+		transport.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
+		if transport.TLSClientConfig != nil {
+			transport.TLSClientConfig.NextProtos = []string{"http/1.1"}
+		}
+	}
+	// No client-wide Timeout: it would cut a process's output stream off.
 	// A JSON call is bounded by callTimeout instead, and a stream by its
-	// caller's context.
-	return &api{base: base, toolboxProxy: proxy, keys: keys, http: &http.Client{Transport: transport}}
+	// caller.
+	return &api{base: base, keys: keys, http: &http.Client{Transport: transport}, tokens: map[string]accessToken{}}
 }
-
-// toolboxVersion is the release of Daytona's toolbox this client is written
-// against (its last public source, v0.190.0), sent as X-Daytona-SDK-Version
-// on every toolbox call. The toolbox answers a command's logs as JSON with
-// stdout and stderr apart only to a client of 0.167.0 or later; to one that
-// names no version it answers plain text, the two merged.
-const toolboxVersion = "0.190.0"
 
 // callTimeout bounds each JSON call, answer included.
 const callTimeout = 2 * time.Minute
 
-// apiError is an error Daytona answered with.
+// apiError is an error Daytona answered with: its HTTP status, and the
+// stable code and message of its body (ErrorBody on the control plane,
+// ErrorEnvelope on the toolbox).
 type apiError struct {
 	Status  int
+	Code    string
 	Message string
 }
 
-func (e *apiError) Error() string { return fmt.Sprintf("daytona: %s (%d)", e.Message, e.Status) }
-
-func statusOf(err error) int {
-	if ae, ok := errors.AsType[*apiError](err); ok {
-		return ae.Status
+func (e *apiError) Error() string {
+	if e.Code != "" {
+		return fmt.Sprintf("daytona: %s (%s, %d)", e.Message, e.Code, e.Status)
 	}
-	return 0
+	return fmt.Sprintf("daytona: %s (%d)", e.Message, e.Status)
 }
 
-func isNotFound(err error) bool { return statusOf(err) == http.StatusNotFound }
+func statusOf(err error) (int, string) {
+	if ae, ok := errors.AsType[*apiError](err); ok {
+		return ae.Status, ae.Code
+	}
+	return 0, ""
+}
 
-func isConflict(err error) bool { return statusOf(err) == http.StatusConflict }
+func isNotFound(err error) bool { s, _ := statusOf(err); return s == http.StatusNotFound }
+
+func isConflict(err error) bool { s, _ := statusOf(err); return s == http.StatusConflict }
 
 // unavailable reports an HTTP status that says Daytona, or its gateway,
 // could not serve the request for now: machine.ErrUnavailable.
@@ -87,125 +99,28 @@ func unavailable(status int) bool {
 // call is a control plane call: in sent as JSON (none when nil), the answer
 // decoded into out (skipped when nil).
 func (a *api) call(ctx context.Context, method, path string, query url.Values, in, out any) error {
+	_, err := a.callHeader(ctx, method, path, query, nil, in, out)
+	return err
+}
+
+// callHeader is call with headers of its own, which returns the answer's.
+func (a *api) callHeader(ctx context.Context, method, path string, query url.Values, header http.Header, in, out any) (http.Header, error) {
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
-	var body io.Reader
-	contentType := ""
-	if in != nil {
-		raw, err := json.Marshal(in)
-		if err != nil {
-			return err
-		}
-		body, contentType = bytes.NewReader(raw), "application/json"
-	}
-	resp, err := a.send(ctx, method, a.base+"/api"+path, query, body, contentType, nil)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	return decodeBody(resp, out)
-}
-
-// toolbox is a call to sb's toolbox, its in-guest API, at the proxy URL
-// Daytona reports for it. The key goes only to Daytona's toolbox host, or to
-// baseUrl's host for a test: never to a host an answer names otherwise.
-func (a *api) toolbox(ctx context.Context, sb sandbox, method, path string, query url.Values, body io.Reader, contentType string) (*http.Response, error) {
-	base, err := a.toolboxBase(sb)
+	key, err := a.key(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return a.send(ctx, method, base+path, query, body, contentType, http.Header{"X-Daytona-Sdk-Version": {toolboxVersion}})
-}
-
-// toolboxJSON is toolbox with a JSON body and answer.
-func (a *api) toolboxJSON(ctx context.Context, sb sandbox, method, path string, in, out any) error {
-	ctx, cancel := context.WithTimeout(ctx, callTimeout)
-	defer cancel()
-	var body io.Reader
-	contentType := ""
-	if in != nil {
-		raw, err := json.Marshal(in)
-		if err != nil {
-			return err
-		}
-		body, contentType = bytes.NewReader(raw), "application/json"
-	}
-	resp, err := a.toolbox(ctx, sb, method, path, nil, body, contentType)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	return decodeBody(resp, out)
-}
-
-// toolboxBase is sb's toolbox URL, {toolboxProxyUrl}/{id}. The proxy URL
-// must be the one the definition's toolbox send names: Daytona's toolbox
-// proxy, or baseUrl's /toolbox wherever baseUrl is set, even to Daytona's
-// own URL. Any other is refused, since the key would go there.
-func (a *api) toolboxBase(sb sandbox) (string, error) {
-	want := a.toolboxProxy
-	proxy := strings.TrimRight(sb.ToolboxProxyURL, "/")
-	if proxy == "" {
-		return "", fmt.Errorf("daytona: sandbox %s reports no toolbox URL", sb.ID)
-	}
-	if proxy != want {
-		return "", fmt.Errorf("daytona: sandbox %s reports its toolbox at %s, not %s: the key is not sent there", sb.ID, proxy, want)
-	}
-	return proxy + "/" + url.PathEscape(sb.ID), nil
-}
-
-// send makes one request with the key as its bearer. An answer of 300 or
-// over is an error: a 401 or 403 is machine.ErrUnauthorized, and a 502, 503
-// or 504 machine.ErrUnavailable.
-func (a *api) send(ctx context.Context, method, u string, query url.Values, body io.Reader, contentType string, header http.Header) (resp *http.Response, err error) {
-	started := time.Now()
-	defer func() { machine.DebugCall(started, err, "daytona %s %s", method, u) }()
-	bearer, err := a.bearer(ctx)
+	resp, err := a.send(ctx, method, a.base+path, query, "Bearer "+key, header, in)
 	if err != nil {
 		return nil, err
 	}
-	if len(query) > 0 {
-		u += "?" + query.Encode()
-	}
-	req, err := http.NewRequestWithContext(ctx, method, u, body)
-	if err != nil {
-		return nil, err
-	}
-	maps.Copy(req.Header, header)
-	req.Header.Set("Authorization", bearer)
-	if contentType != "" {
-		req.Header.Set("Content-Type", contentType)
-	}
-	resp, err = a.http.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("daytona: %s %s: %w", method, req.URL.Path, err)
-	}
-	if resp.StatusCode < 300 {
-		return resp, nil
-	}
 	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	return nil, statusError(&apiError{Status: resp.StatusCode, Message: errorMessage(raw, resp.Status)})
+	return resp.Header, decodeBody(resp, out)
 }
 
-// statusError is the error an answer of 300 or over is: a 401 or 403 is
-// machine.ErrUnauthorized, but a 403 the toolbox gives a guest file it
-// can't open ("...: permission denied", seen on Daytona), which is
-// fs.ErrPermission; a 502, 503 or 504 is machine.ErrUnavailable.
-func statusError(ae *apiError) error {
-	switch {
-	case ae.Status == http.StatusForbidden && strings.HasSuffix(ae.Message, "permission denied"):
-		return fmt.Errorf("%w: %w", fs.ErrPermission, ae)
-	case ae.Status == http.StatusUnauthorized || ae.Status == http.StatusForbidden:
-		return fmt.Errorf("%w: %w", machine.ErrUnauthorized, ae)
-	case unavailable(ae.Status):
-		return fmt.Errorf("%w: %w", machine.ErrUnavailable, ae)
-	}
-	return ae
-}
-
-// bearer is the Authorization header's value: the key keys answers now.
-func (a *api) bearer(ctx context.Context) (string, error) {
+// key is the key keys answers now.
+func (a *api) key(ctx context.Context) (string, error) {
 	if a.keys == nil {
 		return "", errNoKey
 	}
@@ -216,38 +131,82 @@ func (a *api) bearer(ctx context.Context) (string, error) {
 	if key.Secret == "" {
 		return "", errNoKey
 	}
-	return "Bearer " + key.Secret, nil
+	return key.Secret, nil
 }
 
-// errorMessage is the message of an error body, which Daytona's API gives as
-// {"message": "..."} (or a list of them) and its toolbox as {"error": "..."};
-// else the body, or else the status.
-func errorMessage(raw []byte, status string) string {
+// send makes one request with bearer as its Authorization, in as its JSON
+// body. An answer of 300 or over is an error: a 401 or 403 is
+// machine.ErrUnauthorized, and a 502, 503 or 504 machine.ErrUnavailable.
+func (a *api) send(ctx context.Context, method, u string, query url.Values, bearer string, header http.Header, in any) (resp *http.Response, err error) {
+	started := time.Now()
+	defer func() { machine.DebugCall(started, err, "daytona %s %s", method, u) }()
+	var body io.Reader
+	if in != nil {
+		raw, err := json.Marshal(in)
+		if err != nil {
+			return nil, err
+		}
+		body = bytes.NewReader(raw)
+	}
+	if len(query) > 0 {
+		u += "?" + query.Encode()
+	}
+	req, err := http.NewRequestWithContext(ctx, method, u, body)
+	if err != nil {
+		return nil, err
+	}
+	maps.Copy(req.Header, header)
+	req.Header.Set("Authorization", bearer)
+	if req.Header.Get("Accept") == "" {
+		req.Header.Set("Accept", "application/json")
+	}
+	if in != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err = a.http.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("daytona: %s %s: %w", method, req.URL.Path, err)
+	}
+	if resp.StatusCode < 300 {
+		return resp, nil
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	return nil, statusError(errorOf(resp.StatusCode, raw, resp.Status))
+}
+
+// errorOf reads Daytona's error body, {"code", "message"}, or else takes the
+// body, or else the status, as the message.
+func errorOf(status int, raw []byte, statusText string) *apiError {
 	var body struct {
-		Message json.RawMessage `json:"message"`
-		Error   string          `json:"error"`
+		Code    string `json:"code"`
+		Message string `json:"message"`
 	}
-	if json.Unmarshal(raw, &body) == nil {
-		var msg string
-		if json.Unmarshal(body.Message, &msg) == nil && msg != "" {
-			return msg
-		}
-		var msgs []string
-		if json.Unmarshal(body.Message, &msgs) == nil && len(msgs) > 0 {
-			return strings.Join(msgs, "; ")
-		}
-		if body.Error != "" {
-			return body.Error
-		}
+	ae := &apiError{Status: status}
+	if json.Unmarshal(raw, &body) == nil && (body.Code != "" || body.Message != "") {
+		ae.Code, ae.Message = body.Code, body.Message
 	}
-	if msg := strings.TrimSpace(string(raw)); msg != "" {
-		return msg
+	if ae.Message == "" {
+		ae.Message = strings.TrimSpace(string(raw))
 	}
-	return status
+	if ae.Message == "" {
+		ae.Message = statusText
+	}
+	return ae
 }
 
-// maxBody is the most of an answer decodeBody reads. A command's logs are
-// not held to it (logs).
+// statusError is the error an answer of 300 or over is.
+func statusError(ae *apiError) error {
+	switch {
+	case ae.Status == http.StatusUnauthorized || ae.Status == http.StatusForbidden:
+		return fmt.Errorf("%w: %w", machine.ErrUnauthorized, ae)
+	case unavailable(ae.Status):
+		return fmt.Errorf("%w: %w", machine.ErrUnavailable, ae)
+	}
+	return ae
+}
+
+// maxBody is the most of an answer decodeBody reads.
 const maxBody = 16 << 20
 
 func decodeBody(resp *http.Response, out any) error {
@@ -271,78 +230,135 @@ func decodeBody(resp *http.Response, out any) error {
 // sandbox is a sandbox as Daytona reports it (Sandbox, SandboxListItem),
 // with the fields the driver reads.
 type sandbox struct {
-	ID              string            `json:"id"`
-	Name            string            `json:"name"`
-	State           string            `json:"state"`
-	Snapshot        string            `json:"snapshot"`
-	Class           string            `json:"sandboxClass"`
-	Target          string            `json:"target"`
-	CPU             int               `json:"cpu"`
-	MemoryGiB       uint64            `json:"memory"`
-	Labels          map[string]string `json:"labels"`
-	CreatedAt       time.Time         `json:"createdAt"`
-	ErrorReason     string            `json:"errorReason"`
-	ToolboxProxyURL string            `json:"toolboxProxyUrl"`
+	ID         string            `json:"id"`
+	Name       string            `json:"name"`
+	Status     string            `json:"status"`
+	Class      string            `json:"class"`
+	Labels     map[string]string `json:"labels"`
+	Persistent *bool             `json:"persistent"`
+	// CoresMax is the size the sandbox boots at, in cores of two vCPUs
+	// each.
+	CoresMax     float64   `json:"cores_max"`
+	MemoryMiB    uint64    `json:"memory_mib"`
+	MemoryMaxMiB *uint64   `json:"memory_max_mib"`
+	Created      time.Time `json:"created_at"`
+	Error        string    `json:"error"`
+	ForkedFrom   string    `json:"forked_from"`
+	ToolboxURL   string    `json:"toolbox_proxy_url"`
 }
 
-// createSandbox is the body of POST /api/sandbox (CreateSandbox).
-type createSandbox struct {
-	Name     string            `json:"name"`
-	Snapshot string            `json:"snapshot,omitempty"`
-	Labels   map[string]string `json:"labels"`
-	Target   string            `json:"target"`
-	// No cpu, memory, or disk: Daytona refuses resources on a create from
-	// a snapshot ("Cannot specify Sandbox resources when using a
-	// snapshot", seen Dec 4, 2026), and every create is from one. The
-	// snapshot fixes the size.
-	// AutoStopInterval is always sent, 0: Daytona stops a sandbox idle for
-	// 15 minutes by default, and a VM's power is its caller's.
-	AutoStopInterval int `json:"autoStopInterval"`
-	// AutoPauseInterval is always sent, 0: Daytona pauses a Linux VM idle
-	// for 60 minutes when neither interval is given (CreateSandbox in its
-	// OpenAPI document), and a VM's power is its caller's.
-	AutoPauseInterval int `json:"autoPauseInterval"`
-	// AutoDeleteInterval is always sent, -1: a stopped VM is never deleted
-	// behind its caller's back.
-	AutoDeleteInterval int `json:"autoDeleteInterval"`
-	// Public is always sent, false: a preview URL answers only a token.
-	Public bool `json:"public"`
+// vcpus is the sandbox's vCPUs: its boot size's cores, two each.
+func (sb sandbox) vcpus() int { return int(sb.CoresMax*2 + 0.5) }
+
+// memory is the sandbox's memory in bytes: its limit, where it has one, or
+// else what it reserves.
+func (sb sandbox) memory() uint64 {
+	if sb.MemoryMaxMiB != nil && *sb.MemoryMaxMiB > 0 {
+		return *sb.MemoryMaxMiB << 20
+	}
+	return sb.MemoryMiB << 20
 }
 
-// Sandbox states the driver reads (SandboxState).
+// Sandbox statuses the driver reads (the search's status filter lists them
+// all: queued, pending, assigned, booting, running, pausing, paused,
+// stopping, stopped, deleting, deleted, failed, lost).
 const (
-	stateStarted   = "started"
-	stateStopped   = "stopped"
-	statePaused    = "paused"
-	statePausing   = "pausing"
-	stateArchived  = "archived"
-	stateDestroyed = "destroyed"
-	stateError     = "error"
+	statusRunning  = "running"
+	statusPausing  = "pausing"
+	statusPaused   = "paused"
+	statusStopping = "stopping"
+	statusStopped  = "stopped"
+	statusDeleting = "deleting"
+	statusDeleted  = "deleted"
+	statusFailed   = "failed"
+	statusLost     = "lost"
 )
 
-// classContainer is the one sandbox class a VM is (SandboxClass; ADR
-// 26-12-03-271 §1).
-const classContainer = "container"
+// live is a sandbox not deleted or being deleted.
+func live(sb sandbox) bool { return sb.Status != statusDeleted && sb.Status != statusDeleting }
 
-func (a *api) createSandbox(ctx context.Context, body createSandbox) (sandbox, error) {
-	var sb sandbox
-	err := a.call(ctx, http.MethodPost, "/sandbox", nil, body, &sb)
-	return sb, err
+// createSandbox is the body of POST /sandboxes (CreateSandboxRequest).
+type createSandbox struct {
+	Name   string            `json:"name"`
+	Image  string            `json:"image,omitempty"`
+	Labels map[string]string `json:"labels"`
+	Region string            `json:"region_id"`
+	// Persistent is always true: Daytona stops, starts, pauses, and forks
+	// only a persistent Linux sandbox, and keeps its disk across a stop.
+	Persistent bool `json:"persistent"`
+	// The size, in cores of two vCPUs and in MiB: what the sandbox
+	// reserves, and what it boots at (cores_max, memory_max_mib), both the
+	// size asked for, so a VM never boots bigger than it reports. Zero is
+	// Daytona's default.
+	CPU          float64 `json:"cpu,omitempty"`
+	CoresMax     float64 `json:"cores_max,omitempty"`
+	MemoryMiB    uint64  `json:"memory_mib,omitempty"`
+	MemoryMaxMiB uint64  `json:"memory_max_mib,omitempty"`
+	// Lifecycle is always sent: with none, Daytona deletes a sandbox 300 s
+	// after it is made (seen Dec 5, 2026).
+	Lifecycle lifecycle `json:"lifecycle_policy"`
+	// Network is the fence, nil for none.
+	Network *networkRules `json:"network_policy,omitempty"`
+	// WaitSeconds is 0: the driver waits itself.
+	WaitSeconds int `json:"wait_seconds"`
+	// IdempotencyKey is new for each create: Daytona refuses a create
+	// without one in some regions ("creates in this region require an
+	// idempotency key", in us, Dec 5, 2026).
+	IdempotencyKey string `json:"idempotency_key"`
 }
 
-// sandbox is GET /api/sandbox/{idOrName}.
-func (a *api) sandbox(ctx context.Context, idOrName string) (sandbox, error) {
+// lifecycle is a sandbox's automatic timeout (UpdateSandboxLifecyclePolicyRequest).
+type lifecycle struct {
+	TimeoutSeconds int    `json:"timeout_seconds"`
+	OnTimeout      string `json:"on_timeout"`
+	// IdleExpirySeconds is -1, no idle expiry: a VM's power is its
+	// caller's.
+	IdleExpirySeconds int `json:"idle_expiry_seconds"`
+}
+
+// runLimit is the longest timeout Daytona's plan allows (86400 s: a create
+// with more was refused as "exceeds the organization's plan maximum", Dec
+// 5, 2026), and every timeout runs out at some point: a persistent sandbox
+// with no policy is paused after 300 s. So a VM is paused when it runs
+// out, which keeps its memory, and Start resumes it, as a provider pause
+// at a session's limit is; every Start and Attach restarts the countdown.
+const runLimit = 86400
+
+// vmLifecycle is the policy every VM's sandbox holds.
+var vmLifecycle = lifecycle{TimeoutSeconds: runLimit, OnTimeout: "pause", IdleExpirySeconds: -1}
+
+// createAnswer is the answer to POST /sandboxes (SandboxCreateOperation).
+type createAnswer struct {
+	ID          string    `json:"id"`
+	Status      string    `json:"status"`
+	ToolboxURL  string    `json:"toolbox_proxy_url"`
+	AccessToken string    `json:"access_token"`
+	Expires     time.Time `json:"access_token_expires_at"`
+}
+
+func (a *api) createSandbox(ctx context.Context, body createSandbox) (createAnswer, error) {
+	var out createAnswer
+	err := a.call(ctx, http.MethodPost, "/sandboxes", nil, body, &out)
+	if err == nil && out.AccessToken != "" && out.ToolboxURL != "" {
+		a.keepToken(out.ID, accessToken{Token: out.AccessToken, Expires: out.Expires})
+	}
+	return out, err
+}
+
+// sandbox is GET /sandboxes/{id}.
+func (a *api) sandbox(ctx context.Context, id string) (sandbox, error) {
 	var sb sandbox
-	err := a.call(ctx, http.MethodGet, "/sandbox/"+url.PathEscape(idOrName), nil, nil, &sb)
+	err := a.call(ctx, http.MethodGet, "/sandboxes/"+url.PathEscape(id), nil, nil, &sb)
 	return sb, err
 }
 
 // sandboxes lists every sandbox whose labels include labels, every page of
-// them (GET /api/sandbox, listSandboxes: {items, nextCursor}, by cursor and
-// limit). It asks for errored sandboxes too, which Daytona leaves out by
-// default (includeErroredDeleted): a VM whose sandbox failed is still the
-// pool's, and only a listing that shows it lets it be removed. A cursor
-// that comes back again fails the listing rather than read it forever.
+// them (GET /sandboxes/search, by cursor; GET /sandboxes is not served:
+// "use GET /sandboxes/search", Dec 5, 2026). Daytona says its results "may
+// be briefly stale after a change": a sandbox made was listed about 4 s
+// later, and one deleted was listed for about 14 s more (Dec 5, 2026), so
+// a create and a destroy wait for the listing (waitListed). A cursor that
+// comes back again fails the listing rather than read it forever.
 func (a *api) sandboxes(ctx context.Context, labels map[string]string) ([]sandbox, error) {
 	filter, err := json.Marshal(labels)
 	if err != nil {
@@ -352,351 +368,216 @@ func (a *api) sandboxes(ctx context.Context, labels map[string]string) ([]sandbo
 	seen := map[string]bool{}
 	cursor := ""
 	for {
-		query := url.Values{"labels": {string(filter)}, "limit": {"200"}, "includeErroredDeleted": {"true"}}
+		query := url.Values{"labels": {string(filter)}, "limit": {"200"}, "sort": {"created_at"}, "order": {"asc"}}
 		if cursor != "" {
 			query.Set("cursor", cursor)
 		}
 		var page struct {
-			Items      []sandbox `json:"items"`
-			NextCursor string    `json:"nextCursor"`
+			Sandboxes  []sandbox `json:"sandboxes"`
+			NextCursor *string   `json:"next_cursor"`
 		}
-		if err := a.call(ctx, http.MethodGet, "/sandbox", query, nil, &page); err != nil {
+		if err := a.call(ctx, http.MethodGet, "/sandboxes/search", query, nil, &page); err != nil {
 			return nil, err
 		}
-		all = append(all, page.Items...)
-		if page.NextCursor == "" || len(page.Items) == 0 {
+		all = append(all, page.Sandboxes...)
+		if page.NextCursor == nil || *page.NextCursor == "" || len(page.Sandboxes) == 0 {
 			return all, nil
 		}
-		if seen[page.NextCursor] {
-			return nil, fmt.Errorf("daytona: listing sandboxes: cursor %q came back again", page.NextCursor)
+		if seen[*page.NextCursor] {
+			return nil, fmt.Errorf("daytona: listing sandboxes: cursor %q came back again", *page.NextCursor)
 		}
-		seen[page.NextCursor] = true
-		cursor = page.NextCursor
+		seen[*page.NextCursor] = true
+		cursor = *page.NextCursor
 	}
-}
-
-// snapshot is a Daytona snapshot (SnapshotDto): a committed VM's, named
-// dvm-<pool>--<name> as its sandbox was.
-type snapshot struct {
-	ID          string    `json:"id"`
-	Name        string    `json:"name"`
-	State       string    `json:"state"`
-	Class       string    `json:"sandboxClass"`
-	CPU         int       `json:"cpu"`
-	MemoryGiB   uint64    `json:"mem"`
-	CreatedAt   time.Time `json:"createdAt"`
-	ErrorReason string    `json:"errorReason"`
-}
-
-// The states of a snapshot the driver reads (SnapshotState).
-const (
-	snapshotActive   = "active"
-	snapshotRemoving = "removing"
-)
-
-// snapshotSandbox asks Daytona to snapshot the sandbox under name
-// (POST /api/sandbox/{id}/snapshot), which it does in the background.
-func (a *api) snapshotSandbox(ctx context.Context, id, name string) error {
-	return a.call(ctx, http.MethodPost, "/sandbox/"+url.PathEscape(id)+"/snapshot", nil, map[string]any{"name": name, "includeMemory": false}, nil)
-}
-
-// snapshots lists the organization's snapshots whose name starts with
-// prefix (GET /api/snapshots, every page). Daytona's name filter matches
-// anywhere in the name, so the prefix is checked here.
-func (a *api) snapshots(ctx context.Context, prefix string) ([]snapshot, error) {
-	var all []snapshot
-	for page := 1; ; page++ {
-		var answer struct {
-			Items      []snapshot `json:"items"`
-			TotalPages int        `json:"totalPages"`
-		}
-		query := url.Values{"name": {prefix}, "limit": {"100"}, "page": {strconv.Itoa(page)}}
-		if err := a.call(ctx, http.MethodGet, "/snapshots", query, nil, &answer); err != nil {
-			return nil, err
-		}
-		for _, s := range answer.Items {
-			if strings.HasPrefix(s.Name, prefix) {
-				all = append(all, s)
-			}
-		}
-		if page >= answer.TotalPages || len(answer.Items) == 0 {
-			return all, nil
-		}
-		if page >= 1000 {
-			return nil, fmt.Errorf("daytona: listing snapshots: more than %d pages", page)
-		}
-	}
-}
-
-// snapshotNamed is the snapshot of exactly name, or found false.
-func (a *api) snapshotNamed(ctx context.Context, name string) (snapshot, bool, error) {
-	all, err := a.snapshots(ctx, name)
-	if err != nil {
-		return snapshot{}, false, err
-	}
-	for _, s := range all {
-		if s.Name == name {
-			return s, true, nil
-		}
-	}
-	return snapshot{}, false, nil
-}
-
-func (a *api) deleteSnapshot(ctx context.Context, id string) error {
-	return a.call(ctx, http.MethodDelete, "/snapshots/"+url.PathEscape(id), nil, nil, nil)
-}
-
-// listed reports whether the listing still has the sandbox of id, other
-// than as destroyed. Daytona's listing lags its reads: a deleted sandbox
-// read 404 by its ID, and was listed half a second later (seen Dec 4,
-// 2026). The id filter matches a prefix, so the ID is compared whole.
-func (a *api) listed(ctx context.Context, id string) (bool, error) {
-	query := url.Values{"id": {id}, "limit": {"200"}, "includeErroredDeleted": {"true"}}
-	var page struct {
-		Items []sandbox `json:"items"`
-	}
-	if err := a.call(ctx, http.MethodGet, "/sandbox", query, nil, &page); err != nil {
-		return false, err
-	}
-	for _, sb := range page.Items {
-		if sb.ID == id && sb.State != stateDestroyed {
-			return true, nil
-		}
-	}
-	return false, nil
 }
 
 func (a *api) start(ctx context.Context, id string) error {
-	return a.call(ctx, http.MethodPost, "/sandbox/"+url.PathEscape(id)+"/start", nil, nil, nil)
+	return a.call(ctx, http.MethodPost, "/sandboxes/"+url.PathEscape(id)+"/start", nil, nil, nil)
 }
 
-// stop asks Daytona to stop the sandbox: SIGKILL where force, else SIGTERM.
-func (a *api) stop(ctx context.Context, id string, force bool) error {
-	var query url.Values
-	if force {
-		query = url.Values{"force": {"true"}}
-	}
-	return a.call(ctx, http.MethodPost, "/sandbox/"+url.PathEscape(id)+"/stop", query, nil, nil)
+func (a *api) stop(ctx context.Context, id string) error {
+	return a.call(ctx, http.MethodPost, "/sandboxes/"+url.PathEscape(id)+"/stop", nil, nil, nil)
+}
+
+func (a *api) pause(ctx context.Context, id string) error {
+	return a.call(ctx, http.MethodPost, "/sandboxes/"+url.PathEscape(id)+"/pause", nil, nil, nil)
+}
+
+func (a *api) resume(ctx context.Context, id string) error {
+	return a.call(ctx, http.MethodPost, "/sandboxes/"+url.PathEscape(id)+"/resume", nil, nil, nil)
+}
+
+// restart restarts a running sandbox (POST .../restart).
+func (a *api) restart(ctx context.Context, id string) error {
+	return a.call(ctx, http.MethodPost, "/sandboxes/"+url.PathEscape(id)+"/restart", nil, nil, nil)
 }
 
 func (a *api) deleteSandbox(ctx context.Context, id string) error {
-	return a.call(ctx, http.MethodDelete, "/sandbox/"+url.PathEscape(id), nil, nil, nil)
+	a.dropToken(id)
+	return a.call(ctx, http.MethodDelete, "/sandboxes/"+url.PathEscape(id), nil, nil, nil)
 }
 
-// sessionExec is the answer to POST /process/session/{id}/exec
-// (SessionExecuteResponse).
-type sessionExec struct {
-	CmdID string `json:"cmdId"`
+// renew restarts the sandbox's timeout countdown (PATCH .../lifecycle-policy:
+// "Supplying a value restarts the countdown").
+func (a *api) renew(ctx context.Context, id string) error {
+	return a.call(ctx, http.MethodPatch, "/sandboxes/"+url.PathEscape(id)+"/lifecycle-policy", nil, vmLifecycle, nil)
 }
 
-// sessionCommand is a session's command (Command): ExitCode is nil while it
-// runs.
-type sessionCommand struct {
-	ID       string `json:"id"`
-	ExitCode *int   `json:"exitCode"`
-}
-
-// commandLogs is a command's output (SessionCommandLogsResponse).
-type commandLogs struct {
-	Stdout string `json:"stdout"`
-	Stderr string `json:"stderr"`
-}
-
-func (a *api) createSession(ctx context.Context, sb sandbox, id string) error {
-	return a.toolboxJSON(ctx, sb, http.MethodPost, "/process/session", map[string]string{"sessionId": id}, nil)
-}
-
-func (a *api) deleteSession(ctx context.Context, sb sandbox, id string) error {
-	return a.toolboxJSON(ctx, sb, http.MethodDelete, "/process/session/"+url.PathEscape(id), nil, nil)
-}
-
-// execAsync starts line in the session, returning before it ends.
-func (a *api) execAsync(ctx context.Context, sb sandbox, session, line string) (string, error) {
-	var out sessionExec
-	err := a.toolboxJSON(ctx, sb, http.MethodPost, "/process/session/"+url.PathEscape(session)+"/exec",
-		map[string]any{"command": line, "runAsync": true}, &out)
-	if err == nil && out.CmdID == "" {
-		err = fmt.Errorf("daytona: sandbox %s: the toolbox started a command and named none", sb.ID)
+// fork copies a stopped sandbox's disk into a new sandbox, name, which
+// Daytona leaves stopped (POST .../fork, memory false). It took 3 s for
+// discobox's base (Dec 5, 2026), and the source could be deleted after
+// with the fork booting as before.
+func (a *api) fork(ctx context.Context, id, name string) (string, error) {
+	var out struct {
+		ID string `json:"id"`
 	}
-	return out.CmdID, err
+	err := a.call(ctx, http.MethodPost, "/sandboxes/"+url.PathEscape(id)+"/fork", nil, map[string]any{"name": name, "memory": false}, &out)
+	return out.ID, err
 }
 
-func (a *api) command(ctx context.Context, sb sandbox, session, id string) (sessionCommand, error) {
-	var out sessionCommand
-	err := a.toolboxJSON(ctx, sb, http.MethodGet, "/process/session/"+url.PathEscape(session)+"/command/"+url.PathEscape(id), nil, &out)
-	return out, err
+// setLabels replaces a sandbox's labels (PUT .../labels).
+func (a *api) setLabels(ctx context.Context, id string, labels map[string]string) error {
+	return a.call(ctx, http.MethodPut, "/sandboxes/"+url.PathEscape(id)+"/labels", nil, map[string]any{"labels": labels}, nil)
 }
 
-// logs is a command's output, stdout and stderr apart. An answer in plain
-// text, which the toolbox gives a client older than toolboxVersion says, is
-// an error, not output: stdout and stderr would be merged.
-func (a *api) logs(ctx context.Context, sb sandbox, session, id string) (commandLogs, error) {
-	ctx, cancel := context.WithTimeout(ctx, callTimeout)
+// networkRules is a fence as Daytona takes it (SetSandboxNetworkPolicyRequest)
+// and reports it (NetworkPolicyRules).
+type networkRules struct {
+	BlockAll     bool     `json:"block_all"`
+	AllowDomains []string `json:"allow_domains,omitempty"`
+	AllowCIDRs   []string `json:"allow_cidrs,omitempty"`
+}
+
+// networkPolicy is a sandbox's policy (NetworkPolicy): what is asked, what
+// is held, and the ETag a change must name.
+type networkPolicy struct {
+	Desired         *networkRules `json:"desired"`
+	DesiredRevision int64         `json:"desired_revision"`
+	Applied         *networkRules `json:"applied"`
+	AppliedRevision *int64        `json:"applied_revision"`
+	Status          string        `json:"status"`
+	Error           string        `json:"error"`
+	etag            string
+}
+
+func (a *api) network(ctx context.Context, id string) (networkPolicy, error) {
+	var p networkPolicy
+	h, err := a.callHeader(ctx, http.MethodGet, "/sandboxes/"+url.PathEscape(id)+"/network-policy", nil, nil, nil, &p)
+	if h != nil {
+		p.etag = h.Get("Etag")
+	}
+	return p, err
+}
+
+// setNetwork replaces a sandbox's policy (PUT .../network-policy), which
+// Daytona refuses without the ETag of the policy it replaces (428
+// IF_MATCH_REQUIRED, Dec 5, 2026). Open is a policy of no rules.
+func (a *api) setNetwork(ctx context.Context, id, etag string, rules networkRules) error {
+	_, err := a.callHeader(ctx, http.MethodPut, "/sandboxes/"+url.PathEscape(id)+"/network-policy", nil, http.Header{"If-Match": {etag}}, rules, nil)
+	return err
+}
+
+// preview is a port's private preview URL and the token that alone reaches
+// it, sent in the X-Daytona-Preview-Token header (PreviewUrl).
+type preview struct {
+	URL   string `json:"url"`
+	Token string `json:"token"`
+}
+
+// previewURL exposes a port privately, where it is not exposed yet, and
+// gives its URL and token (POST .../ports/{port}/preview-url).
+func (a *api) previewURL(ctx context.Context, id string, port uint32) (preview, error) {
+	var p preview
+	err := a.call(ctx, http.MethodPost, fmt.Sprintf("/sandboxes/%s/ports/%d/preview-url", url.PathEscape(id), port), nil, nil, &p)
+	return p, err
+}
+
+// image is a project image (Image), with the fields the driver reads.
+type image struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Status string `json:"status"`
+	Error  string `json:"error"`
+}
+
+// pullImage has Daytona pull a registry image into the project under name
+// (POST /images), or replay a pull of the same name and reference ("an
+// identical named import replay"), and waits until it is ready. discobox's
+// base took 12 s (Dec 5, 2026). It names no region: Daytona refuses one as
+// broad as a sandbox may be made in ("region_id 'us' is too broad for an
+// image", Dec 5, 2026), and pulls into the project's default.
+func (a *api) pullImage(ctx context.Context, name, ref string) (image, error) {
+	var op struct {
+		ID string `json:"id"`
+	}
+	body := map[string]any{"name": name, "source": map[string]string{"type": "registry", "ref": ref}}
+	if err := a.call(ctx, http.MethodPost, "/images", nil, body, &op); err != nil {
+		return image{}, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, imageLimit)
 	defer cancel()
-	resp, err := a.toolbox(ctx, sb, http.MethodGet, "/process/session/"+url.PathEscape(session)+"/command/"+url.PathEscape(id)+"/logs", nil, nil, "")
-	if err != nil {
-		return commandLogs{}, err
-	}
-	defer resp.Body.Close()
-	if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
-		return commandLogs{}, fmt.Errorf("daytona: sandbox %s: the toolbox answered a command's logs as %q, not JSON: stdout and stderr can't be told apart", sb.ID, ct)
-	}
-	// Not held to maxBody: the logs are the command's whole output, which
-	// its caller asked for, and a cap would fail an exec whose output was
-	// all streamed already.
-	var out commandLogs
-	err = json.NewDecoder(resp.Body).Decode(&out)
-	return out, err
-}
-
-// upload writes r to the guest file path (POST /files/upload-v2), creating
-// its directory.
-func (a *api) upload(ctx context.Context, sb sandbox, path string, r io.Reader) error {
-	body, writer := io.Pipe()
-	form := multipart.NewWriter(writer)
-	go func() {
-		part, err := form.CreateFormFile("file", "upload")
-		if err == nil {
-			_, err = io.Copy(part, r)
-		}
-		if err == nil {
-			err = form.Close()
-		}
-		writer.CloseWithError(err)
-	}()
-	resp, err := a.toolbox(ctx, sb, http.MethodPost, "/files/upload-v2", url.Values{"path": {path}}, body, form.FormDataContentType())
-	_ = body.Close()
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	return decodeBody(resp, nil)
-}
-
-// download reads the guest file path (GET /files/download).
-func (a *api) download(ctx context.Context, sb sandbox, path string) (io.ReadCloser, error) {
-	resp, err := a.toolbox(ctx, sb, http.MethodGet, "/files/download", url.Values{"path": {path}}, nil, "")
-	if err != nil {
-		return nil, err
-	}
-	return resp.Body, nil
-}
-
-// follow streams a running command's output to stdout and stderr as the
-// toolbox writes it (GET .../logs?follow=true, a WebSocket), until the
-// stream ends or ctx does. Each binary message is the command's log as
-// written: stdout and stderr each start with a marker (stdoutMarker,
-// stderrMarker), and a marker may be split across messages. It returns
-// when the stream ends, nil on a normal close.
-func (a *api) follow(ctx context.Context, sb sandbox, session, id string, stdout, stderr io.Writer) error {
-	base, err := a.toolboxBase(sb)
-	if err != nil {
-		return err
-	}
-	bearer, err := a.bearer(ctx)
-	if err != nil {
-		return err
-	}
-	u := base + "/process/session/" + url.PathEscape(session) + "/command/" + url.PathEscape(id) + "/logs?follow=true"
-	conn, resp, err := websocket.Dial(ctx, u, &websocket.DialOptions{
-		HTTPClient: &http.Client{Transport: a.http.Transport},
-		HTTPHeader: http.Header{"Authorization": {bearer}, "X-Daytona-Sdk-Version": {toolboxVersion}},
-	})
-	if resp != nil && resp.Body != nil {
-		_ = resp.Body.Close()
-	}
-	if err != nil {
-		return fmt.Errorf("daytona: sandbox %s: follow a command's output: %w", sb.ID, err)
-	}
-	defer conn.CloseNow() //nolint:errcheck // the stream is done with either way
-	conn.SetReadLimit(1 << 20)
-	d := demux{stdout: stdout, stderr: stderr}
 	for {
-		_, data, err := conn.Read(ctx)
-		if err != nil {
-			if websocket.CloseStatus(err) == websocket.StatusNormalClosure {
-				return d.flush()
-			}
-			return err
+		var img image
+		query := url.Values{"wait": {"ready"}, "timeout_ms": {"30000"}}
+		if err := a.call(ctx, http.MethodGet, "/images/"+url.PathEscape(op.ID), query, nil, &img); err != nil {
+			return img, err
 		}
-		if err := d.write(data); err != nil {
-			return err
+		switch img.Status {
+		case "ready":
+			return img, nil
+		case "failed":
+			return img, fmt.Errorf("daytona: pulling %s failed: %s", ref, img.Error)
+		}
+		select {
+		case <-ctx.Done():
+			return img, fmt.Errorf("daytona: %s is still %s, not pulled: %w", ref, img.Status, ctx.Err())
+		case <-time.After(time.Second):
 		}
 	}
 }
 
-// The markers the toolbox writes before each run of a command's stdout and
-// stderr in its log (STDOUT_PREFIX and STDERR_PREFIX in Daytona's source).
-var (
-	stdoutMarker = []byte{1, 1, 1}
-	stderrMarker = []byte{2, 2, 2}
-)
+// imageLimit bounds a pull's wait.
+const imageLimit = 30 * time.Minute
 
-// demux splits a command's log into stdout and stderr by its markers, held
-// back where a message ends in what may be the start of one.
-type demux struct {
-	stdout, stderr io.Writer
-	cur            io.Writer
-	buf            []byte
+// accessToken is a sandbox access token, the toolbox's bearer.
+type accessToken struct {
+	Token   string    `json:"access_token"`
+	Expires time.Time `json:"expires_at"`
 }
 
-func (d *demux) write(p []byte) error {
-	d.buf = append(d.buf, p...)
-	for {
-		i, w := d.next()
-		if i < 0 {
-			break
-		}
-		if err := d.emit(d.buf[:i]); err != nil {
-			return err
-		}
-		d.cur, d.buf = w, d.buf[i+len(stdoutMarker):]
+// tokenSlack is how long before its expiry a token is minted again.
+const tokenSlack = 5 * time.Minute
+
+// accessToken is a token for the sandbox's toolbox: the one minted for it
+// before, while it lasts, or a new one (POST .../access-token, toolbox
+// operations alone). It reaches nothing but that sandbox, so the key never
+// goes to a toolbox's host, whatever the API names for it.
+func (a *api) accessToken(ctx context.Context, id string, fresh bool) (string, error) {
+	a.mu.Lock()
+	t, ok := a.tokens[id]
+	a.mu.Unlock()
+	if ok && !fresh && (t.Expires.IsZero() || time.Until(t.Expires) > tokenSlack) {
+		return t.Token, nil
 	}
-	// Hold back a tail that may be a marker's start: up to two bytes, all
-	// 1 or all 2.
-	keep := 0
-	for n := min(len(stdoutMarker)-1, len(d.buf)); n > 0; n-- {
-		tail := d.buf[len(d.buf)-n:]
-		if bytes.Equal(tail, stdoutMarker[:n]) || bytes.Equal(tail, stderrMarker[:n]) {
-			keep = n
-			break
-		}
+	err := a.call(ctx, http.MethodPost, "/sandboxes/"+url.PathEscape(id)+"/access-token", nil, map[string]any{"operations": []string{"toolbox"}}, &t)
+	if err != nil {
+		return "", fmt.Errorf("daytona: a toolbox token for %s: %w", id, err)
 	}
-	if err := d.emit(d.buf[:len(d.buf)-keep]); err != nil {
-		return err
+	if t.Token == "" {
+		return "", fmt.Errorf("daytona: a toolbox token for %s came empty", id)
 	}
-	d.buf = append([]byte(nil), d.buf[len(d.buf)-keep:]...)
-	return nil
+	a.keepToken(id, t)
+	return t.Token, nil
 }
 
-// next is the index of the first marker in buf and the stream it starts,
-// or -1.
-func (d *demux) next() (int, io.Writer) {
-	o, e := bytes.Index(d.buf, stdoutMarker), bytes.Index(d.buf, stderrMarker)
-	switch {
-	case o >= 0 && (e < 0 || o < e):
-		return o, d.stdout
-	case e >= 0:
-		return e, d.stderr
-	}
-	return -1, nil
+func (a *api) keepToken(id string, t accessToken) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.tokens[id] = t
 }
 
-func (d *demux) emit(p []byte) error {
-	if len(p) == 0 {
-		return nil
-	}
-	w := d.cur
-	if w == nil { // before any marker: the toolbox writes none
-		w = d.stdout
-	}
-	_, err := w.Write(p)
-	return err
-}
-
-// flush writes what was held back, once the stream has ended.
-func (d *demux) flush() error {
-	err := d.emit(d.buf)
-	d.buf = nil
-	return err
+func (a *api) dropToken(id string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	delete(a.tokens, id)
 }

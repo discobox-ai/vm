@@ -14,54 +14,51 @@ const (
 	RegionEnv = "DAYTONA_REGION"
 	// BaseURLEnv is where the command line reads Config.BaseURL from.
 	BaseURLEnv = "DAYTONA_BASE_URL"
-	// defaultBaseURL is Daytona's API, below which every path is /api/...
-	defaultBaseURL = "https://app.daytona.io"
-	// toolboxHost is where Daytona's toolbox proxy serves each sandbox's
-	// in-guest API, below /toolbox (Sandbox.toolboxProxyUrl).
-	toolboxHost = "proxy.app.daytona.io"
+	// defaultBaseURL is Daytona's v2 API (the platform whose every Linux
+	// sandbox is a Firecracker VM), below which every path is.
+	defaultBaseURL = "https://api.daytona.com"
+	// apiHost is defaultBaseURL's HOST:PORT, the one host the key is sent
+	// to where no baseUrl is configured.
+	apiHost = "api.daytona.com:443"
 )
 
 // Config is the daytona driver's configuration (machine.Config.DriverConfig,
 // ADR 26-11-11-215).
 type Config struct {
-	// Region is the Daytona target a new sandbox is made in
-	// (CreateSandbox.target: us or eu). It is required, as archil's and
-	// boxd's are, so where a VM is billed is never a default that changed.
-	// It does not scope a pool: Daytona's API and its sandbox names are the
-	// organization's, so a pool lists its VMs in every region.
+	// Region is the Daytona region a new sandbox is made in (region_id),
+	// such as us-east, or earth for anywhere: GET /regions lists them. It
+	// is required, as archil's and boxd's are, so where a VM is billed is
+	// never a default that changed. It does not scope a pool: a project's
+	// sandboxes are listed in every region.
 	Region string `json:"region,omitempty"`
 	// BaseURL is an API in place of Daytona's, for a test. It is sent the
-	// key, and so is the toolbox below it (BaseURL/toolbox).
+	// key.
 	BaseURL string `json:"baseUrl,omitempty"`
 }
 
 // Definition describes the daytona driver and its configuration.
 func Definition() machine.Definition {
 	return machine.Definition{
-		Description: "Linux VMs as Daytona container sandboxes, in the cloud, from any host.",
-		// No Sizes: a sandbox's size is its snapshot's, and Daytona refuses
-		// cpu and memory on a create from a snapshot, so a size is ignored
-		// and an embedder refuses one.
-		Base: &machine.ConfigField{Label: "Base", Type: machine.ConfigString, Env: machine.BaseEnv,
-			Description: "The Daytona snapshot a fresh VM is made from, by name: one of a container. Empty is Daytona's default snapshot."},
+		Description: "Linux VMs as Daytona's Firecracker sandboxes, in the cloud, from any host.",
+		// Create sizes the sandbox (cores and memory, reserved and at most).
+		Sizes: true,
+		Base: &machine.ConfigField{Label: "Base", Type: machine.ConfigString, Env: machine.BaseEnv, Format: machine.OCIImage, Placeholder: "debian:sid",
+			Description: "The public OCI image a fresh VM runs, pulled into the Daytona project once; empty is Daytona's default image."},
 		ConfigFields: []machine.ConfigField{
-			{Key: "region", Label: "Region", Type: machine.ConfigString, Env: RegionEnv, Required: true, Placeholder: "us",
-				Description: "The Daytona region (target) the driver's sandboxes are made in, such as us or eu."},
+			{Key: "region", Label: "Region", Type: machine.ConfigString, Env: RegionEnv, Required: true, Placeholder: "us-east",
+				Description: "The Daytona region the driver's sandboxes are made in, such as us-east, or earth for anywhere (GET /regions lists them)."},
 			{Key: "baseUrl", Label: "Base URL", Type: machine.ConfigString, Env: BaseURLEnv, Advanced: true, Privileged: true,
 				Description: "An API's URL in place of Daytona's, for a test; it is sent the key."},
 		},
 		Secrets: []machine.SecretField{{
-			Key: "apiKey", Label: "API Key", Type: machine.ConfigSecret, Env: []string{APIKeyEnv},
-			Description: "A Daytona API key, from the Daytona dashboard.",
+			Key: "apiKey", Label: "API Key", Type: machine.ConfigSecret, Env: []string{APIKeyEnv}, Placeholder: "dtn_...",
+			Description: "A Daytona project API key, from the Daytona dashboard, with the sandboxes and images permissions.",
 			Sends: []machine.SecretSend{
 				// Every API call's bearer (api.call), at baseUrl, or else
-				// Daytona's API.
-				{Endpoint: "baseUrl", Hosts: []string{"app.daytona.io:443"}, Protocol: machine.SendHTTPS, Path: "/api/",
-					Header: "Authorization", ValuePrefix: "Bearer "},
-				// Every toolbox call's bearer (api.toolbox), below
-				// Daytona's toolbox proxy, or below baseUrl's /toolbox for
-				// a test: the only toolbox URL api.toolboxBase accepts.
-				{Endpoint: "baseUrl", Hosts: []string{toolboxHost + ":443"}, Protocol: machine.SendHTTPS, Path: "/toolbox/",
+				// Daytona's API. The toolbox, each sandbox's in-guest API,
+				// is called with a token minted for that sandbox alone
+				// (api.accessToken), never with the key.
+				{Endpoint: "baseUrl", Hosts: []string{apiHost}, Protocol: machine.SendHTTPS, Path: "/",
 					Header: "Authorization", ValuePrefix: "Bearer "},
 			},
 		}},
@@ -74,7 +71,7 @@ func decode(config json.RawMessage) (Config, error) {
 		return cfg, err
 	}
 	if cfg.Region == "" {
-		return cfg, fmt.Errorf("daytona: configuration: region is required: the Daytona region (target) the driver's sandboxes are made in, such as us or eu")
+		return cfg, fmt.Errorf("daytona: configuration: region is required: the Daytona region the driver's sandboxes are made in, such as us-east, or earth for anywhere")
 	}
 	if cfg.BaseURL != "" {
 		return cfg, machine.CheckKeyURL("daytona", "baseUrl", cfg.BaseURL)
