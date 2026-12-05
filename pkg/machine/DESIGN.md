@@ -327,7 +327,11 @@ of them. The provider reports no request on `Instance`: `Service` says
 which URLs an instance has. Where a driver reports `URLs.Credential`, every
 URL answers only the credential `Service` mints beside it
 (`Service.Credential`: a header, a token, an expiry), checked at the
-provider's edge, outside the guest (ADR 26-11-17-311 §§3-4). `Service` mints
+provider's edge, outside the guest (ADR 26-11-17-311 §§3-4). With no
+header, the token is part of every URL (a signed URL, ADR 26-12-04-945): a
+request carries nothing more, and the URL is the secret.
+`Credential.Check` refuses one a request can't carry, including a token in
+the URL that some URL doesn't hold. `Service` mints
 one at each call and the driver keeps none, so only a caller that means to
 reach the service calls it, and keeps the credential until it expires; where
 the guest listens is `Listen`, which mints nothing, so a start never does.

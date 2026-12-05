@@ -454,13 +454,19 @@ func urlCommand(g *globals) *cobra.Command {
 			}
 			fmt.Println(u.URL)
 			if credential && u.Credential != nil {
-				fmt.Printf("%s: %s\n%s\n", u.Credential.Header, u.Credential.Token, u.Credential.Expires.UTC().Format(time.RFC3339))
+				// A token in the URL is printed with it already; there is
+				// no header to send.
+				if u.Credential.InURL() {
+					fmt.Printf("(in the URL)\n%s\n", u.Credential.Expires.UTC().Format(time.RFC3339))
+				} else {
+					fmt.Printf("%s: %s\n%s\n", u.Credential.Header, u.Credential.Token, u.Credential.Expires.UTC().Format(time.RFC3339))
+				}
 			}
 			return nil
 		},
 	}
 	cmd.Flags().StringVar(&scope, "scope", string(machine.URLIngress), "the URL's audience: ingress (you) or pool (the instance's peers)")
-	cmd.Flags().BoolVar(&credential, "credential", false, "also print the credential the URL answers, where the driver mints one, as HEADER: TOKEN, then when it expires")
+	cmd.Flags().BoolVar(&credential, "credential", false, "also print the credential the URL answers, where the driver mints one, as HEADER: TOKEN (or \"(in the URL)\" where the URL holds it), then when it expires")
 	return cmd
 }
 

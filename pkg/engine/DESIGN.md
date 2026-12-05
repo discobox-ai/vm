@@ -96,7 +96,8 @@ INSTANCE` give the one asked, never the other's in its place:
 answers where the driver's URLs answer only one (`URLs.Credential`, archil;
 ADR 26-11-17-311 §3), which `Service` mints at each call. A holder keeps it
 until it expires rather than asking per request; `disco-vm url --credential`
-prints it as `HEADER: TOKEN` and its expiry. Elsewhere no URL takes a
+prints it as `HEADER: TOKEN` and its expiry, or `(in the URL)` where the
+token is part of the URL (ADR 26-12-04-945). Elsewhere no URL takes a
 credential, so the service authenticates its callers. Both are refused
 while the instance is not running (but on boxd and archil, whose URLs last;
 a request to archil's with its credential starts a stopped instance, and one
