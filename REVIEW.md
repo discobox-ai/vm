@@ -158,3 +158,10 @@
   label the manager set ran all of CI again and cancelled the run in
   progress, and a job skipped for a label posts a skipped check that GitHub
   counts as passed over that job's real result (#190).
+- **An ADR that removes or replaces a behaviour marks every accepted ADR
+  that decided it**, not only the one it names: each gets "§n's … superseded
+  by <ID>" on its Status line, and the new ADR's Status lists them as
+  superseded in part. A driver's own ADR often restates a seam-wide feature
+  for that driver: 26-12-03-648 dropped exec's terminal from 0001 and at
+  first left archil's 26-11-03-676 §4 and 26-11-20-447 §3 still promising it
+  (#267).

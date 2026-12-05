@@ -38,9 +38,16 @@ Exec reads back the driver's command lines and runs them on the host.
 
 boxd (https://boxd.sh, docs at https://docs.boxd.sh) runs Linux KVM microVMs
 in the cloud: Ubuntu 24.04, linux/amd64, a fixed 100 GiB disk, and four sizes
-(1 vCPU/4 GiB, 2/8, 4/16, 8/32). Everything goes through one public gRPC API,
-`boxd.api.v1.BoxdApi` at `boxd.sh:9443`, which the `boxd` CLI and SDKs also
-use. The parts that matter here:
+(1 vCPU/4 GiB, 2/8, 4/16, 8/32); a create that asks none gets the org's
+default. boxd takes only those: `CreateVm` refuses any other pair of vCPUs and
+memory `InvalidArgument`, naming the sizes it offers (fra, 2026-12-01). The
+driver passes the size an instance asks through, so the CLI shows boxd's
+refusal as it is. The fake API refuses such a pair at create and at resize,
+the latter unseen on boxd itself; a size that gives one field alone derives
+the other, as the API documents for a resize and the fake assumes for a
+create. A restore takes no size (`CreateVmFromSnapshot`). Everything goes
+through one public gRPC API, `boxd.api.v1.BoxdApi` at `boxd.sh:9443`, which
+the `boxd` CLI and SDKs also use. The parts that matter here:
 
 - **Snapshots** capture a *running* machine's memory and disk, and
   `CreateVmFromSnapshot` restores one into a new machine, any number of times.

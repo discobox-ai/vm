@@ -33,6 +33,14 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+// boxd offers four sizes, 1 vCPU with 4 GiB, 2/8, 4/16 and 8/32, and refuses
+// any other pair to CreateVm with INVALID_ARGUMENT: "2 vCPU with 4 GiB is not
+// a supported machine size; available sizes: 1 vCPU · 4 GiB, 2 vCPU · 8 GiB,
+// 4 vCPU · 16 GiB, 8 vCPU · 32 GiB" (region fra, 2026-12-01). That ResizeVm,
+// which names the same size classes, refuses the same pairs, and what
+// CreateVm does with one field given alone, are not seen; the fake API
+// assumes the first, and derives the field left 0 from the other as ResizeVm
+// does. CreateVmFromSnapshot takes no size at all (see it above).
 type VmConfig struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Vcpu          uint32                 `protobuf:"varint,1,opt,name=vcpu,proto3" json:"vcpu,omitempty"`                                  // 0 = the org's default; else a size class

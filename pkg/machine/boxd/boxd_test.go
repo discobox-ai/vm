@@ -43,9 +43,11 @@ func TestConformance(t *testing.T) {
 	}
 	machinetest.Run(t, envDriver(t, machine.KeyFromEnv("boxd")), machinetest.Config{
 		From: os.Getenv(FromEnv),
-		// Read back by GetVm once the machine runs.
-		CPUs:    2,
-		Memory:  4 << 30,
+		// Read back by GetVm once the machine runs. One of the sizes boxd
+		// offers, and not 2 vCPU · 8 GiB, the fake's default and maybe the
+		// org's, so the read-back proves the size was applied, not defaulted.
+		CPUs:    4,
+		Memory:  16 << 30,
 		Size:    envDriver(t, machine.KeyFromEnv("boxd")).size,
 		Timeout: 5 * time.Minute,
 		// Not /tmp: Ubuntu clears it at boot, and the suite reads its marker
