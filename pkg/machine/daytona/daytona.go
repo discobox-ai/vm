@@ -261,6 +261,23 @@ func (d *Driver) find(ctx context.Context, name string) (sandbox, error) {
 	return sb, err
 }
 
+// findInstance is the sandbox of inst: by its ID where it has one, since
+// Daytona's lookup by name lagged a create (a VM made and attached at once
+// read not found by its name, seen Dec 4, 2026), and by its name where the
+// ID finds none (a committed VM's ID is its snapshot's).
+func (d *Driver) findInstance(ctx context.Context, inst machine.Instance) (sandbox, error) {
+	if inst.ID != "" && machine.ValidateName(inst.Name) == nil {
+		sb, err := d.api.sandbox(ctx, inst.ID)
+		switch {
+		case err == nil && d.ours(sb, inst.Name) && sb.State != stateDestroyed:
+			return sb, nil
+		case err != nil && !isNotFound(err):
+			return sandbox{}, err
+		}
+	}
+	return d.find(ctx, inst.Name)
+}
+
 // Instances lists the pool's VMs: its sandboxes, by their labels.
 func (d *Driver) Instances(ctx context.Context) ([]machine.Instance, error) {
 	sbs, err := d.api.sandboxes(ctx, d.poolLabels())
@@ -297,7 +314,7 @@ func (d *Driver) Instances(ctx context.Context) ([]machine.Instance, error) {
 // Destroy deletes the VM's sandbox, and returns once Daytona no longer has
 // it. One already gone is not an error.
 func (d *Driver) Destroy(ctx context.Context, inst machine.Instance) error {
-	sb, err := d.find(ctx, inst.Name)
+	sb, err := d.findInstance(ctx, inst)
 	if errors.Is(err, machine.ErrNotFound) {
 		return d.destroyCommitted(ctx, inst)
 	}
@@ -360,7 +377,7 @@ func (d *Driver) deleteSnapshot(ctx context.Context, name, id string) error {
 // Boot starts a stopped VM and returns once Daytona says it runs. A paused
 // one is machine.ErrPaused: Start alone resumes it.
 func (d *Driver) Boot(ctx context.Context, inst machine.Instance, opts machine.BootOptions) (machine.Machine, error) {
-	sb, err := d.find(ctx, inst.Name)
+	sb, err := d.findInstance(ctx, inst)
 	if err != nil {
 		return nil, d.refuseCommitted(ctx, inst, err)
 	}
@@ -377,7 +394,7 @@ func (d *Driver) Start(ctx context.Context, inst machine.Instance, opts machine.
 	if opts.GUI {
 		return nil, fmt.Errorf("daytona: a window: %w", machine.ErrUnsupported)
 	}
-	sb, err := d.find(ctx, inst.Name)
+	sb, err := d.findInstance(ctx, inst)
 	if err != nil {
 		return nil, d.refuseCommitted(ctx, inst, err)
 	}
@@ -400,7 +417,7 @@ func (d *Driver) Start(ctx context.Context, inst machine.Instance, opts machine.
 // paused or pausing is paused, and anything else is stopped, as a committed
 // VM is.
 func (d *Driver) State(ctx context.Context, inst machine.Instance) (machine.State, error) {
-	sb, err := d.find(ctx, inst.Name)
+	sb, err := d.findInstance(ctx, inst)
 	if err != nil {
 		// A committed VM reads stopped: it never runs.
 		if errors.Is(d.refuseCommitted(ctx, inst, err), machine.ErrCommitted) {
@@ -420,7 +437,7 @@ func (d *Driver) State(ctx context.Context, inst machine.Instance) (machine.Stat
 // Attach is the VM's running machine, machine.ErrNotRunning (a committed
 // VM's too), or machine.ErrPaused.
 func (d *Driver) Attach(ctx context.Context, inst machine.Instance) (machine.Machine, error) {
-	sb, err := d.find(ctx, inst.Name)
+	sb, err := d.findInstance(ctx, inst)
 	if err != nil {
 		// A committed VM is not running, and never will be.
 		if err := d.refuseCommitted(ctx, inst, err); errors.Is(err, machine.ErrCommitted) {
@@ -451,7 +468,7 @@ func paused(state string) bool { return state == statePaused || state == statePa
 // what VMs created from it are made of (ADR 26-12-03-271 §3). A running VM
 // is refused, and so is a committed one, which has no sandbox.
 func (d *Driver) Commit(ctx context.Context, inst machine.Instance) (machine.Instance, error) {
-	sb, err := d.find(ctx, inst.Name)
+	sb, err := d.findInstance(ctx, inst)
 	if err != nil {
 		return machine.Instance{}, d.refuseCommitted(ctx, inst, err)
 	}
@@ -520,7 +537,7 @@ func (*Driver) Listen(context.Context, machine.Instance) (string, error) {
 // Service gives no URL yet: Capabilities.URLs is never for both scopes
 // (DESIGN.md).
 func (d *Driver) Service(ctx context.Context, inst machine.Instance) (machine.Service, error) {
-	if _, err := d.find(ctx, inst.Name); err != nil {
+	if _, err := d.findInstance(ctx, inst); err != nil {
 		return machine.Service{}, d.refuseCommitted(ctx, inst, err)
 	}
 	return machine.Service{}, nil
