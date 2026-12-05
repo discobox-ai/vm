@@ -345,7 +345,12 @@ var errDeaf = errors.New("its toolbox did not answer")
 // after a start reaches it. A sandbox that stops first ends the wait. One
 // still running whose toolbox never answered is errDeaf.
 func (m *guestMachine) waitReady(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, readyLimit)
+	return m.waitReadyFor(ctx, readyLimit)
+}
+
+// waitReadyFor is waitReady, waiting up to limit.
+func (m *guestMachine) waitReadyFor(ctx context.Context, limit time.Duration) error {
+	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	var last error
 	for {
@@ -363,7 +368,7 @@ func (m *guestMachine) waitReady(ctx context.Context) error {
 		last = err
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("daytona: %s: %w within %s: %w (last: %w)", m.name, errDeaf, readyLimit, ctx.Err(), last)
+			return fmt.Errorf("daytona: %s: %w within %s: %w (last: %w)", m.name, errDeaf, limit, ctx.Err(), last)
 		case <-time.After(m.poll):
 		}
 		if sb, err := m.api.sandbox(ctx, m.id); err == nil && sb.Status != statusRunning && !starting[sb.Status] {
@@ -372,11 +377,12 @@ func (m *guestMachine) waitReady(ctx context.Context) error {
 	}
 }
 
-// ready waits until the sandbox's toolbox answers, and restarts a sandbox
-// whose toolbox does not, once (POST .../restart). About one started fork
-// in eight was seen running with a toolbox that never answered, its boot
-// log as any other's, and a restart, or a stop and a start, brought it
-// back (Dec 5, 2026).
+// ready waits until the sandbox's toolbox answers. One whose toolbox does
+// not is restarted (POST .../restart) and waited for twice as long, then,
+// still deaf, stopped and started and waited for again. About one started
+// fork in eight was seen running with a toolbox that never answered, its
+// boot log as any other's; a restart, or a stop and a start, brought it
+// back, though once a restart did not within a minute (Dec 5, 2026).
 func (m *guestMachine) ready(ctx context.Context) error {
 	err := m.waitReady(ctx)
 	if !errors.Is(err, errDeaf) {
@@ -388,7 +394,22 @@ func (m *guestMachine) ready(ctx context.Context) error {
 	if _, werr := waitFor(ctx, m.api, m.id, m.poll, statusRunning); werr != nil {
 		return fmt.Errorf("%w (and after its restart: %w)", err, werr)
 	}
-	return m.waitReady(ctx)
+	if err = m.waitReadyFor(ctx, 2*readyLimit); !errors.Is(err, errDeaf) {
+		return err
+	}
+	if serr := m.stopSandbox(ctx); serr != nil {
+		return fmt.Errorf("%w (and its stop failed: %w)", err, serr)
+	}
+	if _, werr := waitFor(ctx, m.api, m.id, m.poll, statusStopped); werr != nil {
+		return fmt.Errorf("%w (and after its stop: %w)", err, werr)
+	}
+	if serr := m.api.start(ctx, m.id); serr != nil {
+		return fmt.Errorf("%w (and its start failed: %w)", err, serr)
+	}
+	if _, werr := waitFor(ctx, m.api, m.id, m.poll, statusRunning); werr != nil {
+		return fmt.Errorf("%w (and after its start: %w)", err, werr)
+	}
+	return m.waitReadyFor(ctx, 2*readyLimit)
 }
 
 func (m *guestMachine) watched() <-chan struct{} {
