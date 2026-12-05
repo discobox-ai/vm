@@ -437,12 +437,12 @@ tasks:
       - DISCO_VM_DRIVER=archil go test -count=1 -timeout 90m -v ./internal/e2e
 
   # Daytona itself, from any host: machinetest (TestConformance, in pool
-  # conformance), from fresh VMs of DISCO_VM_BASE, a Daytona snapshot of a
-  # container, or of Daytona's default snapshot where it is empty. It makes
-  # billable sandboxes, and removes them.
-  # internal/e2e does not run the daytona driver yet.
+  # conformance) and internal/e2e (in pool e2e, or DISCO_VM_E2E_POOL's), from
+  # fresh VMs of DISCO_VM_BASE (DISCO_VM_E2E_IMAGE for e2e), a Daytona
+  # snapshot of a container, or of Daytona's default snapshot where it is
+  # empty. It makes billable sandboxes and snapshots, and removes them.
   test:daytona:
-    desc: Run the daytona conformance suite against Daytona itself (needs DAYTONA_API_KEY and DAYTONA_REGION)
+    desc: Run the daytona conformance suite and internal/e2e against Daytona itself (needs DAYTONA_API_KEY and DAYTONA_REGION)
     preconditions:
       - sh: '[ -n "${DAYTONA_API_KEY}" ]'
         msg: set DAYTONA_API_KEY to a key of the Daytona account to run VMs in
@@ -450,6 +450,7 @@ tasks:
         msg: set DAYTONA_REGION to the Daytona region to run VMs in, such as us
     cmds:
       - go test -count=1 -timeout 60m -v -run '^TestConformance$' ./pkg/machine/daytona
+      - DISCO_VM_DRIVER=daytona go test -count=1 -timeout 90m -v ./internal/e2e
 
   # The archil driver against its fake, each sandbox a Docker container of
   # UBUNTU_IMAGE (no systemd, its apt reading the mirror list) whose PID 1 is sh,
