@@ -110,8 +110,9 @@ Each is refused or left off in `Capabilities` rather than faked:
   expiry, and nothing revokes one: rotating the sandbox's signing key left
   them honored, after 70 s too. A commit gives the VM a new sandbox, so an
   old token reaches a sandbox gone, which Daytona answers 404; a stopped
-  VM's answers 409. The conformance suite's `credentialed-url` wants 401
-  there, and fails on that line alone.
+  VM's answers 409. The conformance suite wants 401 of a revoked
+  credential; its `GoneStatus`, which the daytona runs set to 404, takes a
+  machine gone instead.
 - **Close-dns** (above).
 - **Issued keys.** v2 makes a project key only for a signed-in person's
   session, and refuses an API key that asks (its API keys page). `IssueKey`
