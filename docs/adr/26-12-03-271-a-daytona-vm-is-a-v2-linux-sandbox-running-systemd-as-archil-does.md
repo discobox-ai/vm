@@ -1,9 +1,12 @@
 # 26-12-03-271 — A daytona VM is a Daytona v2 Linux sandbox, a Firecracker VM, running systemd as archil's does
 
 - **Status**: Proposed
-- **Date**: 2026-12-03, rewritten 2026-12-05
+- **Date**: 2026-12-03
 
 ## Context
+
+Rewritten on 2026-12-05, before anything shipped against it, when the
+driver moved to Daytona's v2 platform.
 
 #262 asks for a driver for Daytona. Its first version (#263, Dec 3 and 4,
 2026) was built on Daytona's v0 API (`app.daytona.io`, the OpenAPI document
@@ -110,9 +113,11 @@ with the organization's key and discobox's sandbox base:
 - The driver is archil's in shape: `systemd.go` and the copy scripts are
   archil's, copied with notes of Daytona's.
 - A VM runs at most 24 h between starts before Daytona pauses it.
-- The conformance suite's `credentialed-url` fails at its check after a
-  commit: an old token gets 404 from Daytona (the sandbox it names is gone),
-  where the suite wants 401. Nothing reaches the guest.
+- After a commit an old token gets 404 from Daytona (the sandbox it names is
+  gone), not the 401 the conformance suite wants of a revoked credential.
+  The suite takes a per-driver `GoneStatus` for it, which the daytona runs
+  set to 404; every other driver keeps 401. Nothing reaches the guest
+  either way.
 - Create, Commit, and Destroy wait out Daytona's listing lag, seconds each.
 
 ## Deferred
