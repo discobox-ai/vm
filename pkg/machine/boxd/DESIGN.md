@@ -58,7 +58,8 @@ machines and snapshots (the root
   as boxd's own user: `sudo -n -H -u USER -- env -C DIR -- K=V... ARGV...`,
   every word quoted, root unless the request names a user. Stdin, stdout,
   stderr and the exit code are Exec's own; the driver asks for no TTY.
-  A copy in is `tar -x` reading the stream, and a copy out writes one ready
+  A copy in is `copyin.Script` reading what `copyin.Stream` made of the
+  caller's tar (ADR 26-12-03-849), and a copy out writes one ready
   byte once it has found the path and then `tar -c`, so a missing path is an
   error, not an empty tar. Info is `uname -m` and `hostname`. Boot and
   Start return once boxd says the machine is `running`, and wait for

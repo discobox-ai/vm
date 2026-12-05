@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/discobox-ai/vm/pkg/machine"
+	"github.com/discobox-ai/vm/pkg/machine/copyin"
 )
 
 // An archil guest's operations are Archil's process API, with no agent of
@@ -24,16 +25,9 @@ import (
 // another account is runuser's. Copies are tar over a process, and a
 // shutdown is a flush and Archil's stop.
 
-// The scripts the copies and Info run, with sh, as root. Each takes its path
-// as $1.
+// The scripts a copy out and Info run, with sh, as root, each taking its
+// path as $1. A copy in runs copyin.Script (ADR 26-12-03-849).
 const (
-	// copyInScript extracts stdin into a directory it creates. What it
-	// unpacks is root's. GNU tar keeps the mode of a directory already
-	// there; BusyBox's tar, which has no --no-overwrite-dir, is given only
-	// what it takes.
-	copyInScript = `mkdir -p -- "$1" || exit
-if tar --no-overwrite-dir --help >/dev/null 2>&1; then exec tar -x -f - --no-same-owner --no-overwrite-dir -C "$1"; fi
-exec tar -x -o -f - -C "$1"`
 	// copyOutScript tars the path into a file of its own, then writes
 	// copyOutReady, so a missing path or a failed tar is an error before any
 	// stream. It sends the tar a chunk at a time, as Archil's SDK downloads a
@@ -172,8 +166,13 @@ func (e *execProcess) Close() error {
 }
 
 func (m *guestMachine) CopyTo(ctx context.Context, dir string, tarStream io.Reader) error {
+	in, err := copyin.Stream(ctx, tarStream)
+	if err != nil {
+		return fmt.Errorf("archil: copy into %s: %w", dir, err)
+	}
+	defer in.Close()
 	var stderr bytes.Buffer
-	code, err := machine.Run(ctx, m, script(copyInScript, dir), tarStream, io.Discard, &stderr)
+	code, err := machine.Run(ctx, m, script(copyin.Script, dir), in, io.Discard, &stderr)
 	if err == nil && code != 0 {
 		err = fmt.Errorf("exit %d: %s", code, bytes.TrimSpace(stderr.Bytes()))
 	}

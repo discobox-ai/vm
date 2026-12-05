@@ -33,6 +33,7 @@ import (
 	"github.com/discobox-ai/vm/internal/fsutil"
 	"github.com/discobox-ai/vm/pkg/guest"
 	"github.com/discobox-ai/vm/pkg/machine"
+	"github.com/discobox-ai/vm/pkg/machine/copyin"
 )
 
 // fakeAPI is Archil's control plane and process API with no cloud behind
@@ -1321,8 +1322,8 @@ func runCommand(ctx context.Context, req startRequest, root, hostname string, la
 	case len(argv) == 2 && argv[0] == "systemctl" && argv[1] == "is-system-running":
 		_, _ = io.WriteString(stdout, "starting\n")
 		return 1, nil
-	case isScript(argv, copyInScript):
-		if err := guest.Unpack(stdin, arg()); err != nil {
+	case isScript(argv, copyin.Script):
+		if err := copyin.Unpack(stdin, arg()); err != nil {
 			_, _ = io.WriteString(stderr, err.Error())
 			return 2, nil
 		}
