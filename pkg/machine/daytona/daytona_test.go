@@ -286,3 +286,25 @@ func TestADestroyedVMListedAgainIsGone(t *testing.T) {
 		t.Fatalf("a VM made again under a destroyed one's name: %v", err)
 	}
 }
+
+// TestAttachOutlivesARefusedRenew: Attach restarts the lifecycle countdown
+// where Daytona takes it, and a renew it refuses fails no guest operation.
+func TestAttachOutlivesARefusedRenew(t *testing.T) {
+	f := newFakeAPI(t, t.TempDir())
+	d := f.driver(t, "p", "")
+	ctx := t.Context()
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "a", Start: &machine.BootOptions{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	f.refuseRenew = true
+	f.mu.Unlock()
+	m, err := d.Attach(ctx, inst)
+	if err != nil {
+		t.Fatalf("attach with the renew refused: %v", err)
+	}
+	if code, err := machine.Run(ctx, m, machine.ExecRequest{Argv: []string{"true"}}, nil, nil, nil); err != nil || code != 0 {
+		t.Fatalf("exec: %d, %v", code, err)
+	}
+}

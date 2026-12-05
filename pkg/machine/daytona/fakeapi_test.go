@@ -61,6 +61,8 @@ type fakeAPI struct {
 	// (a create's run included) hang every call until the sandbox is
 	// restarted, as one started fork in eight was seen to.
 	deafStarts int
+	// refuseRenew answers every lifecycle change 503.
+	refuseRenew bool
 	// relist lists a deleted sandbox again, as it was, for good, as
 	// Daytona's search was seen to after once leaving it out.
 	relist bool
@@ -637,6 +639,10 @@ func (f *fakeAPI) setLifecycle(w http.ResponseWriter, r *http.Request) {
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.refuseRenew {
+		fail(w, http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "the fake refuses lifecycle changes")
+		return
+	}
 	if s := f.sandbox(w, r); s != nil {
 		s.lifecycle = req
 		reply(w, http.StatusOK, map[string]any{"id": s.id, "lifecycle_policy": req})

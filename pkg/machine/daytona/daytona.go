@@ -702,7 +702,7 @@ func (d *Driver) State(ctx context.Context, inst machine.Instance) (machine.Stat
 }
 
 // Attach is the running sandbox's machine, and restarts its timeout's
-// countdown. One paused (or pausing) is machine.ErrPaused, and is left
+// countdown where it can. One paused (or pausing) is machine.ErrPaused, and is left
 // paused: Start alone resumes it.
 func (d *Driver) Attach(ctx context.Context, inst machine.Instance) (machine.Machine, error) {
 	sb, err := d.sandboxOf(ctx, inst)
@@ -719,9 +719,10 @@ func (d *Driver) Attach(ctx context.Context, inst machine.Instance) (machine.Mac
 	default:
 		return nil, fmt.Errorf("daytona: %s is %s: %w", inst.Name, sb.Status, machine.ErrNotRunning)
 	}
-	if err := d.api.renew(ctx, sb.ID); err != nil {
-		return nil, fmt.Errorf("daytona: %s's lifecycle: %w", inst.Name, err)
-	}
+	// The countdown is restarted where Daytona takes it: a renew that fails
+	// leaves the VM running as it is, its last start's 24 h still to run,
+	// and fails no guest operation.
+	_ = d.api.renew(ctx, sb.ID)
 	return newMachine(d.api, sb, inst.Name, d.poll), nil
 }
 
