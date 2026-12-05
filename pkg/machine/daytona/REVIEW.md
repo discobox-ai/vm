@@ -72,3 +72,10 @@
   anywhere in a name, so `api.snapshots` checks the prefix itself. A change
   that lists a snapshot not yet active, or trusts the filter, lists a VM
   twice or another pool's.
+- **A VM is found by its ID first.** Daytona's lookup by name lagged a
+  create, and `internal/e2e` failed a VM made started and attached at once
+  as not found. `findInstance` reads the instance's ID, checks the labels
+  are the pool's and the name's, and only where the ID finds nothing falls
+  back to the name (a committed VM's ID is its snapshot's). `Instance(name)`
+  has only a name, so a lookup of a VM made a moment before can still miss
+  it there.
