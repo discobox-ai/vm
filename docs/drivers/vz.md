@@ -319,11 +319,15 @@ guests has none and is macOS.
   panic=5 nmi_watchdog=panic,1 systemd.machine_id=<id>`, plus
   `disco-vm.nic=0` when the instance is fenced to nothing (`panic=5` resets
   a panicked kernel, and `nmi_watchdog=panic,1` makes a hard lockup a panic,
-  which Debian's kernel leaves a warning, so a wedged guest resets rather
-  than reporting as running; soft lockups and RCU stalls stay warnings, since
-  the host can deschedule a vCPU past their thresholds; on an Intel Mac,
-  Debian's amd64 kernel detects hard lockups through a guest PMU that
-  Virtualization.framework may not give, which is unverified); virtio block
+  which Ubuntu's kernel leaves a warning; soft lockups and RCU stalls stay
+  warnings, since the host can deschedule a vCPU past their thresholds.
+  The guest image built from this tree boots Ubuntu's kernel, which detects
+  hard lockups only through a guest PMU, which Virtualization.framework is
+  not known to give, so on vz no hard-lockup detector is expected to run and
+  a hard-locked guest does not reset: the owner's choice of Ubuntu's kernel
+  unchanged, #185. The pinned `DefaultBase`, `linux/v2`, is still Debian
+  sid's, whose buddy detector resets one, until the next `linux/v*` is
+  pinned); virtio block
   (cached, fsync: see [Disks](#disks)), a socket device, the serial console
   appended to `console.log`, entropy, a balloon, the NAT unless fenced, and
   tagged virtiofs shares. Once the agent answers, a Linux guest whose

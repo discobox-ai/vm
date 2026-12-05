@@ -15,13 +15,15 @@
 # that way in an otherwise empty filesystem, so a runtime missing a library
 # fails here. linux/amd64 only (§10).
 
-# Debian sid at the Taskfile's snapshot (the root DESIGN.md, Debian), with
-# sid's own Rust: there is no Rust image on sid. Build through go tool task,
-# which passes DEBIAN_IMAGE and DEBIAN_SNAPSHOT.
-# DEBIAN_IMAGE has no default, so the Taskfile names it alone (the check
+# Ubuntu 26.04 LTS (resolute), its apt reading the mirror list every stage on
+# the pin writes alike (the root DESIGN.md, Ubuntu), with Ubuntu's own rustc
+# and cargo: the owner's choice (2026-12-01), so Rust moves with the LTS and
+# carries no pin of its own. Build through go tool task, which passes
+# UBUNTU_IMAGE.
+# UBUNTU_IMAGE has no default, so the Taskfile names it alone (the check
 # directive above skips the warning that gives).
-ARG DEBIAN_IMAGE
-FROM ${DEBIAN_IMAGE} AS build
+ARG UBUNTU_IMAGE
+FROM ${UBUNTU_IMAGE} AS build
 # Every source is pinned by its SHA-256: a tag can move, and a tarball can
 # change under its name.
 ARG LIBKRUN_VERSION=1.19.7
@@ -29,12 +31,24 @@ ARG LIBKRUN_SHA256=d4541fcd959ad43fb073bff61bc91b645ea6413a10b8319e9b61664a6102d
 ARG PASST_VERSION=2026_10_02.cba3570
 ARG PASST_SHA256=7b81892b1070521ed217de672cdce43d7a37436e6f850cd04f2b63919ac484b6
 ARG RUNTIME_VERSION=dev
-ARG DEBIAN_SNAPSHOT
-# apt reads sid at the snapshot, and the stage is upgraded to it whole, so a
-# build is the same on any day.
-RUN : "${DEBIAN_SNAPSHOT:?build through go tool task, which passes the Debian snapshot}" \
-    && sed -i "s|^URIs: .*|URIs: http://snapshot.debian.org/archive/debian/${DEBIAN_SNAPSHOT}/|" /etc/apt/sources.list.d/debian.sources \
-    && printf '%s\n' 'Acquire::Check-Valid-Until "false";' 'Acquire::Retries "5";' >/etc/apt/apt.conf.d/10-disco-vm-snapshot \
+RUN set -eu \
+    && case "$(dpkg --print-architecture)" in \
+        amd64) first=http://mirrors.edge.kernel.org/ubuntu second=http://ftp.osuosl.org/pub/ubuntu third=http://azure.archive.ubuntu.com/ubuntu ;; \
+        arm64) first=http://mirrors.mit.edu/ubuntu-ports second=http://azure.ports.ubuntu.com/ubuntu-ports third=http://ports.ubuntu.com/ubuntu-ports ;; \
+        *) echo "no Ubuntu mirror for $(dpkg --print-architecture)" >&2; exit 1 ;; \
+    esac \
+    && mkdir -p /etc/apt/mirrors \
+    && printf '%s\tpriority:1\n%s\tpriority:2\n%s\tpriority:3\n' "$first" "$second" "$third" > /etc/apt/mirrors/ubuntu.list \
+    && printf '%s\n' 'Types: deb' 'URIs: mirror+file:/etc/apt/mirrors/ubuntu.list' \
+        'Suites: resolute' 'Components: main universe' \
+        'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg' '' \
+        'Types: deb' 'URIs: mirror+file:/etc/apt/mirrors/ubuntu.list' \
+        'Suites: resolute-updates resolute-security' 'Components: main universe' \
+        'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg' 'Valid-Until-Max: 604800' \
+        > /etc/apt/sources.list.d/ubuntu.sources \
+    && printf '%s\n' 'Acquire::Retries "5";' 'Acquire::http::Timeout "5";' > /etc/apt/apt.conf.d/80-disco-vm-apt \
+    && echo "apt reads $first, then $second, then $third"
+RUN cat /etc/apt/mirrors/ubuntu.list \
     && apt-get update \
     && apt-get -y full-upgrade \
     && apt-get install -y --no-install-recommends \
