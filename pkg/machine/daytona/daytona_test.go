@@ -286,6 +286,9 @@ func (f *fakeAPI) serve(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, `{"message":"no sandbox"}`, http.StatusNotFound)
 			return
 		}
+		if op == "" && r.Method == http.MethodDelete {
+			f.finishCommits(sb.Name)
+		}
 		switch {
 		case op == "" && r.Method == http.MethodGet:
 			if next := f.settle[sb.ID]; len(next) > 0 {
@@ -985,5 +988,61 @@ func TestAVMIsFoundByItsIDRightAfterItsCreate(t *testing.T) {
 	}
 	if state, err := d.State(ctx, inst); err != nil || state != machine.StateRunning {
 		t.Fatalf("state right after the create: %s, %v", state, err)
+	}
+}
+
+// TestACommitInFlightGoesWithItsVM: a snapshot of the VM's name that wasn't
+// active when the VM was destroyed is its own commit in flight, and goes
+// with it, even if it turns active meanwhile; a commit tried again after
+// one that failed takes the name back.
+func TestACommitInFlightGoesWithItsVM(t *testing.T) {
+	f := newFake(t)
+	d := f.driver(t)
+	ctx := context.Background()
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A commit given up: its snapshot is pending, and turns active at the
+	// next listing, as Daytona finishes it.
+	f.mu.Lock()
+	f.next++
+	f.snaps = map[string]*snapshot{"snapx": {ID: "snapx", Name: "dvm-p--a", State: "pending", Class: classContainer}}
+	f.pending = map[string]bool{"snapx": true}
+	f.mu.Unlock()
+	if err := d.Destroy(ctx, inst); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	left := len(f.snaps)
+	f.mu.Unlock()
+	if left != 0 {
+		t.Fatalf("destroying a VM left %d snapshots of its commit in flight", left)
+	}
+	if listed, err := d.Instances(ctx); err != nil || len(listed) != 0 {
+		t.Fatalf("listed after the destroy: %+v, %v", listed, err)
+	}
+	// A commit tried again over a failed one's snapshot.
+	inst, err = d.Create(ctx, machine.InstanceSpec{Name: "b"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	f.snaps["snapy"] = &snapshot{ID: "snapy", Name: "dvm-p--b", State: "error", Class: classContainer}
+	f.mu.Unlock()
+	committed, err := d.Commit(ctx, inst)
+	if err != nil || committed.ID == "snapy" {
+		t.Fatalf("a commit over a failed one's snapshot: %+v, %v", committed, err)
+	}
+}
+
+// finishCommits makes a pending snapshot of name active, as Daytona may
+// finish a commit while its sandbox is deleted.
+func (f *fakeAPI) finishCommits(name string) {
+	for id, s := range f.snaps {
+		if s.Name == name && f.pending[id] {
+			delete(f.pending, id)
+			s.State = snapshotActive
+		}
 	}
 }

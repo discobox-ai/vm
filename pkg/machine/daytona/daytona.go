@@ -321,17 +321,26 @@ func (d *Driver) Destroy(ctx context.Context, inst machine.Instance) error {
 	if err != nil {
 		return err
 	}
+	// A snapshot of the name active before the sandbox goes is a Commit
+	// that finished, the committed VM, which stays. Anything else is the
+	// sandbox's own Commit in flight, which nothing lists, and goes with
+	// it, even if it turns active meanwhile, as boxd's does.
+	before, ok, err := d.api.snapshotNamed(ctx, d.sandboxName(inst.Name))
+	if err != nil {
+		return err
+	}
+	committed := ok && before.State == snapshotActive
 	if err := d.api.deleteSandbox(ctx, sb.ID); err != nil && !isNotFound(err) {
 		return fmt.Errorf("daytona: destroy %s: %w", inst.Name, err)
 	}
 	if err := d.waitGone(ctx, sb.ID); err != nil {
 		return err
 	}
-	// A snapshot of the name that isn't active is the sandbox's own Commit
-	// in flight, which nothing lists: it goes with the sandbox. An active
-	// one is a Commit that finished, the committed VM, which stays.
+	if committed {
+		return nil
+	}
 	snap, ok, err := d.api.snapshotNamed(ctx, d.sandboxName(inst.Name))
-	if err != nil || !ok || snap.State == snapshotActive {
+	if err != nil || !ok {
 		return err
 	}
 	return d.deleteSnapshot(ctx, inst.Name, snap.ID)
@@ -476,6 +485,16 @@ func (d *Driver) Commit(ctx context.Context, inst machine.Instance) (machine.Ins
 		return machine.Instance{}, fmt.Errorf("daytona: commit needs a stopped VM; %s is %s", inst.Name, sb.State)
 	}
 	name := d.sandboxName(inst.Name)
+	// A snapshot of the name already there is a commit of this VM that
+	// failed or was given up (one that finished deleted the sandbox): it
+	// goes, so this one can take the name.
+	if old, ok, err := d.api.snapshotNamed(ctx, name); err != nil {
+		return machine.Instance{}, fmt.Errorf("daytona: commit %s: %w", inst.Name, err)
+	} else if ok {
+		if err := d.deleteSnapshot(ctx, inst.Name, old.ID); err != nil {
+			return machine.Instance{}, fmt.Errorf("daytona: commit %s: a failed commit's snapshot: %w", inst.Name, err)
+		}
+	}
 	if err := d.api.snapshotSandbox(ctx, sb.ID, name); err != nil {
 		return machine.Instance{}, fmt.Errorf("daytona: commit %s: %w", inst.Name, err)
 	}
@@ -556,7 +575,7 @@ func (*Driver) DeleteCache(context.Context, string) error {
 
 // IssueKey is not done yet. Daytona can make a key that expires and can't
 // make keys (POST /api/api-keys, expiresAt and permissions without
-// manage:api_keys), reaching the whole organization: ADR 26-12-03-271 §5
+// manage:api_keys), reaching the whole organization: ADR 26-12-03-271 §6
 // proposes issuing one.
 func (*Driver) IssueKey(context.Context, machine.IssueRequest) (machine.Key, error) {
 	return machine.Key{}, fmt.Errorf("daytona: issuing keys: %w", machine.ErrCannotIssue)
