@@ -1,0 +1,83 @@
+# Remote drivers (any host, VMs in a provider's cloud)
+
+**Scope:** what boxd and archil share: drivers whose VMs run in a
+provider's cloud, behind its API, so the host runs no hypervisor and any
+host OS will do (ADR 26-11-03-676). Each driver's own page says what its
+provider is and what it does:
+[boxd.md](boxd.md), [archil.md](archil.md).
+
+## Choosing one
+
+| Flag | Environment | What it is |
+|---|---|---|
+| `--driver` | `DISCO_VM_DRIVER` | The driver, such as `boxd` or `archil`. `disco-vm drivers` lists those in the build. |
+| `--pool` | `DISCO_VM_POOL` | The pool, which scopes every VM and everything the driver makes for it: its resources are named `dvm-<pool>--<name>`. Default `default`. |
+| | `DISCO_VM_BASE` | What a fresh VM starts from (`machine.Config.Base`): an image of the provider's, or an OCI image where the driver takes one. Empty is the provider's default. |
+| `--debug` | `DISCO_VM_DEBUG` | One line on stderr for every call to the provider's API, and how long it took. |
+
+## Configuration
+
+Each driver declares its configuration (`machine.Definition`, ADR
+26-11-11-215): a region, which every remote driver requires, so where a VM
+is billed is never a default that changed, and fields for a test, such as
+another API's URL. The command line reads each field from its environment
+variable, or from its flag, `--<driver>-<field>` (`disco-vm
+--help=archil` lists them), or reads the whole configuration as JSON from
+`--driver-config`, and then no environment variable. The driver itself never
+reads the environment.
+
+A field marked privileged, such as a base URL, is sent the key, so a
+program that embeds the engine shouldn't take it from someone it doesn't
+trust.
+
+## Keys
+
+The provider's key is a secret of the driver's (`machine.SecretField`): the
+command line takes it from the driver's variable (`BOXD_API_KEY` or
+`BOXD_TOKEN`, `ARCHIL_API_KEY`), and a program that embeds the engine gives
+a `machine.KeySource` instead (`machine.Config.Keys`), asked on each call.
+The definition says where each key is sent (`machine.SecretSends`): which
+hosts, which paths, in which header. A driver sends it nowhere else, and
+each driver's tests hold it to that. Never commit a key, nor put one in a
+GitHub secret: the provider runs below are run where the key is held.
+
+## Nothing is kept on the host
+
+A remote driver keeps every fact about a VM in its provider: names,
+labels, and what the API reports (ADR 26-10-23-417). Every host with the
+key and the pool sees the same VMs, and a host can be thrown away.
+
+## Embedding
+
+A program that embeds the engine builds the driver with `machine.New`, and
+a `machine.Config`: `Pool`, `Base`, `Keys`, and `DriverConfig`, the
+configuration's JSON; `Dial`, a dialer every connection to the provider goes
+through; and `RootCAs`, what it trusts in place of the system's roots.
+
+## Running against the real provider
+
+Each remote driver has a task that runs its conformance suite
+(`TestConformance`, in pool `conformance`) and `internal/e2e` (in pool
+`e2e`, or `DISCO_VM_E2E_POOL`'s) against the provider itself, from any host.
+They make billable VMs and remove them. CI doesn't run them, since it holds
+no key; they are for a scheduled run where the key is held.
+
+| Task | Needs | Optional |
+|---|---|---|
+| `go tool task test:boxd` | `BOXD_API_KEY` (or `BOXD_TOKEN`), `BOXD_REGION` | `DISCO_VM_BOXD_FROM`, `DISCO_VM_E2E_IMAGE` |
+| `go tool task test:archil` | `ARCHIL_API_KEY`, `ARCHIL_REGION`, `DISCO_VM_ARCHIL_IMAGE` (a base with systemd) | `DISCO_VM_E2E_IMAGE` |
+
+Each task checks what it needs before it runs, and its comment in
+`Taskfile.yml` says what each variable is. A run cleans up after itself, and
+fails if it left anything. One that is interrupted can leave VMs in those
+pools, named for the run (`conformance-<hex>`, `e2e`'s by test): list them
+with `disco-vm --driver <driver> --pool conformance ls -a`, and the same for
+`e2e`, and remove them with `rm -f`.
+
+## Adding one
+
+A new remote driver needs a brief in `docs/drivers`, a definition whose
+secret says where its key is sent, a fake of its provider's API for
+`TestConformanceFakeAPI` in CI, a `TestConformance` that skips without a key,
+a target in `internal/e2e`, a `test:<driver>` task, and a row here and in
+the root `DESIGN.md`'s proof table.
