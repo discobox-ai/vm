@@ -614,6 +614,16 @@ func (d *Driver) Start(ctx context.Context, inst machine.Instance, opts machine.
 	if err := d.api.renew(ctx, sb.ID); err != nil {
 		return nil, fmt.Errorf("daytona: %s's lifecycle: %w", inst.Name, err)
 	}
+	// A fence set while the sandbox was stopped is applied as it starts:
+	// it runs with it in place, or is not left running.
+	if fence, err := d.fence(ctx, sb.ID); err != nil {
+		return nil, err
+	} else if _, err := d.waitFence(ctx, sb.ID, fence); err != nil {
+		stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
+		defer cancel()
+		_ = d.stopAndWait(stopCtx, sb.ID)
+		return nil, fmt.Errorf("daytona: start %s: %w", inst.Name, err)
+	}
 	if opts.Console != nil {
 		fmt.Fprintf(opts.Console, "daytona: %s (%s) is running\n", inst.Name, sb.Name)
 	}

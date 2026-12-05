@@ -92,6 +92,9 @@ type fakeSandbox struct {
 	desired, applied *networkRules
 	rev              int64
 	pending          bool
+	// waiting is a policy set while the sandbox was stopped, not applied
+	// until it starts.
+	waiting bool
 	// systemd is set while the sandbox's systemdProcess runs.
 	systemd bool
 	// deaf is set while the sandbox's toolbox hangs every call.
@@ -486,7 +489,7 @@ func (f *fakeAPI) startSandbox(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusConflict, "CONFLICT", "the sandbox is "+s.status)
 	default:
 		s.status = statusRunning
-		s.applied = s.desired
+		s.applied, s.waiting = s.desired, false
 		s.deaf = f.takeDeaf()
 		reply(w, http.StatusAccepted, map[string]string{"id": s.id, "status": "assigned"})
 	}
@@ -644,6 +647,10 @@ func (s *fakeSandbox) policy() map[string]any {
 		s.pending = false
 	}
 	v := map[string]any{"desired": s.desired, "desired_revision": s.rev, "status": nil}
+	if s.waiting {
+		v["status"], v["error"] = "pending", "waiting for running state (current status "+s.status+")"
+		return v
+	}
 	if s.rev > 0 {
 		v["status"] = status
 		if status == "applied" {
@@ -689,9 +696,15 @@ func (f *fakeAPI) putNetwork(w http.ResponseWriter, r *http.Request) {
 	s.rev++
 	if req.BlockAll || len(req.AllowDomains) > 0 || len(req.AllowCIDRs) > 0 {
 		rules := req
-		s.desired, s.applied = &rules, &rules
+		s.desired = &rules
 	} else {
-		s.desired, s.applied = nil, nil
+		s.desired = nil
+	}
+	// Daytona applies a policy to a running sandbox alone; a stopped one's
+	// waits for its start.
+	s.waiting = s.status != statusRunning
+	if !s.waiting {
+		s.applied = s.desired
 	}
 	s.pending = f.pendingFence
 	w.Header().Set("Etag", fmt.Sprintf(`"np-%d"`, s.rev))

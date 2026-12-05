@@ -133,8 +133,18 @@ func (d *Driver) waitFence(ctx context.Context, id string, fence *machine.Egress
 			return nil, err
 		}
 		switch {
-		case p.Error != "":
+		case p.Error != "" && !stopped(ctx, d.api, id):
 			return nil, fmt.Errorf("daytona: the fence was not applied: %s", p.Error)
+		case p.Error != "" || p.Status != "applied" && stopped(ctx, d.api, id):
+			// Daytona applies a policy only to a running sandbox, and to a
+			// stopped one at its next start ("waiting for running state
+			// (current status stopped)", Dec 5, 2026), which Start waits
+			// for. Until then the policy asked for is what it holds.
+			got := fenceOf(p.Desired)
+			if !sameRules(p.Desired, rulesOf(fence)) {
+				return got, fmt.Errorf("daytona: fenced to %v, and Daytona was asked for %v", fence, got)
+			}
+			return got, nil
 		case p.applied():
 			got := fenceOf(p.Applied)
 			if !sameRules(p.Applied, rulesOf(fence)) {
@@ -148,6 +158,12 @@ func (d *Driver) waitFence(ctx context.Context, id string, fence *machine.Egress
 		case <-time.After(d.poll):
 		}
 	}
+}
+
+// stopped reports whether the sandbox is stopped, as Daytona has it now.
+func stopped(ctx context.Context, a *api, id string) bool {
+	sb, err := a.sandbox(ctx, id)
+	return err == nil && sb.Status == statusStopped
 }
 
 // applied reports whether the policy Daytona holds is the one asked for:
