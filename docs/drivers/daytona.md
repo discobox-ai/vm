@@ -15,7 +15,8 @@ each entering the guest's systemd.
 
 Status: rewritten on Daytona's v2 platform on Dec 5, 2026, where every Linux
 sandbox is a Firecracker VM: systemd runs as on archil, pause, the egress
-fence, and credentialed URLs are done. See
+fence, and credentialed URLs are done. The conformance suite and
+`internal/e2e` pass against Daytona itself (Dec 5, 2026). See
 [pkg/machine/daytona/DESIGN.md](../../pkg/machine/daytona/DESIGN.md) for what
 it does, what was seen on Daytona, and what is not done, and the root
 [DESIGN.md](../../DESIGN.md#what-is-proven-and-where)'s proof table.
