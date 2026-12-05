@@ -257,3 +257,32 @@ func TestADeafToolboxIsRestarted(t *testing.T) {
 		t.Fatalf("exec after the restart: %d, %v", code, err)
 	}
 }
+
+// TestADestroyedVMListedAgainIsGone: Daytona's listing was seen to show a
+// sandbox deleted after it had once left it out, so a VM is what the
+// listing shows and a read by ID confirms: one destroyed is not found,
+// whatever the listing says.
+func TestADestroyedVMListedAgainIsGone(t *testing.T) {
+	f := newFakeAPI(t, t.TempDir())
+	d := f.driver(t, "p", "")
+	ctx := t.Context()
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Destroy(ctx, inst); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	f.relist = true
+	f.mu.Unlock()
+	if _, err := d.Instance(ctx, "a"); !errors.Is(err, machine.ErrNotFound) {
+		t.Fatalf("a VM destroyed and listed again: %v, want ErrNotFound", err)
+	}
+	if all, err := d.Instances(ctx); err != nil || len(all) != 0 {
+		t.Fatalf("instances: %+v, %v", all, err)
+	}
+	if _, err := d.Create(ctx, machine.InstanceSpec{Name: "a"}); err != nil {
+		t.Fatalf("a VM made again under a destroyed one's name: %v", err)
+	}
+}

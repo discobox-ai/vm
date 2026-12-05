@@ -61,6 +61,9 @@ type fakeAPI struct {
 	// (a create's run included) hang every call until the sandbox is
 	// restarted, as one started fork in eight was seen to.
 	deafStarts int
+	// relist lists a deleted sandbox again, as it was, for good, as
+	// Daytona's search was seen to after once leaving it out.
+	relist bool
 	// closing is closed when the fake closes, ending the calls a deaf
 	// toolbox holds.
 	closing chan struct{}
@@ -418,7 +421,7 @@ func (f *fakeAPI) searchSandboxes(w http.ResponseWriter, r *http.Request) {
 		}
 		v := f.withToolbox(s)
 		if !s.deleted.IsZero() {
-			if now.After(s.deleted.Add(f.lag)) {
+			if now.After(s.deleted.Add(f.lag)) && !f.relist {
 				continue
 			}
 			v["status"] = s.lastListed
