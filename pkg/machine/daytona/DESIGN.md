@@ -163,6 +163,11 @@ On Dec 4, 2026, by hand and then by the conformance suite
 - A deleted sandbox read 404 by its ID while the listing still showed it
   half a second later, so `Destroy` waits for the listing too
   (`api.listed`, `TestDestroyWaitsForTheListing`).
+- A sandbox just made read 404 by its name, while its ID found it: a VM
+  made started and attached at once by `internal/e2e` was not found. Every
+  call given an instance finds it by its ID first, and by its name where
+  the ID finds none (`findInstance`,
+  `TestAVMIsFoundByItsIDRightAfterItsCreate`).
 - `GET /api/sandbox` answers `{items, nextCursor}`.
 - A sandbox reports `sandboxClass`, and its `toolboxProxyUrl` in `us` is
   `https://proxy.app.daytona.io/toolbox`.
@@ -184,6 +189,13 @@ On Dec 4, 2026, by hand and then by the conformance suite
   class 'linux-vm'" (400), the same in `us-west-4`, and `eu` "is not
   available to the organization" (403). An organization runs Linux VMs
   only where Daytona has given it VM runners, which a key can't change.
+
+Not understood yet: twice in `internal/e2e` (Dec 4, 2026), a VM a `run`
+had just made was not found by the next command (`stop`), neither by its
+name nor in the pool's listing. Each time it was `e2e-base`, made again
+under the name of a committed VM the previous test had removed. The same
+sequence by hand, four times, found it every time, and the conformance
+suite, which makes and finds VMs in one process, passed alongside it.
 
 ## Not checked against Daytona
 
