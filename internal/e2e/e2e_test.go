@@ -957,7 +957,7 @@ func TestURL(t *testing.T) {
 	} else if code != 0 || !strings.Contains(answer, " 200 ") {
 		t.Fatalf("dial svc %d: exit %d\n%s", guest.AgentPort, code, answer)
 	}
-	// The ingress URL: boxd's lasting HTTPS URL; a loopback port fake's
+	// The ingress URL: boxd's, archil's, or daytona's lasting HTTPS URL; a loopback port fake's
 	// shim serves, or the Docker daemon publishes; or, on vz, libkrun, and
 	// hcs, an owner-only socket the shim serves.
 	url := strings.TrimSpace(e.ok("url", "svc"))
@@ -965,7 +965,7 @@ func TestURL(t *testing.T) {
 		t.Fatalf("url --scope ingress svc = %q, and url svc %q", scoped, url)
 	}
 	switch tg.driver {
-	case "boxd", "archil":
+	case "boxd", "archil", "daytona":
 		if url != stopped[machine.URLIngress] {
 			t.Fatalf("url svc = %q running, and %q stopped", url, stopped[machine.URLIngress])
 		}
@@ -1016,7 +1016,7 @@ func TestURL(t *testing.T) {
 		t.Fatal(err)
 	}
 	address := strings.TrimSpace(string(data))
-	want := map[string]string{"vz": "vsock:7302", "hcs": "vsock:7302", "docker": "tcp:0.0.0.0:7302", "boxd": "tcp:0.0.0.0:7302", "archil": "tcp:0.0.0.0:7302"}[tg.driver]
+	want := map[string]string{"vz": "vsock:7302", "hcs": "vsock:7302", "docker": "tcp:0.0.0.0:7302", "boxd": "tcp:0.0.0.0:7302", "archil": "tcp:0.0.0.0:7302", "daytona": "tcp:0.0.0.0:7302"}[tg.driver]
 	if want != "" && address != want {
 		t.Fatalf("service file says %q, want %q", address, want)
 	}
