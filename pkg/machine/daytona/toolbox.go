@@ -475,6 +475,13 @@ func (p *process) Wait(stdout, stderr io.Writer) (int, error) {
 	if stderr == nil {
 		stderr = io.Discard
 	}
+	// The two copies run at once, and a caller may give one writer for
+	// both (the conformance suite does), so every write goes through one
+	// lock, as a Write alone: io.Copy into a bytes.Buffer is its ReadFrom,
+	// which holds a slice of the buffer while it waits to read, and the
+	// other copy's writes were lost under it.
+	var mu sync.Mutex
+	stdout, stderr = &lockedWriter{mu: &mu, w: stdout}, &lockedWriter{mu: &mu, w: stderr}
 	var wg sync.WaitGroup
 	wg.Add(2)
 	// A writer that fails is read past, so the process's output never
@@ -483,6 +490,18 @@ func (p *process) Wait(stdout, stderr io.Writer) (int, error) {
 	go func() { defer wg.Done(); _, _ = io.Copy(stderr, p.stderr); _, _ = io.Copy(io.Discard, p.stderr) }()
 	wg.Wait()
 	return p.result()
+}
+
+// lockedWriter writes to w under mu, which writers of one process share.
+type lockedWriter struct {
+	mu *sync.Mutex
+	w  io.Writer
+}
+
+func (l *lockedWriter) Write(b []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.w.Write(b)
 }
 
 // result waits for the process to end and returns its exit code. Its output
