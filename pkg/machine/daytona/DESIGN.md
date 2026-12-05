@@ -157,6 +157,10 @@ project, by hand:
 - `go tool task test:daytona` passed: the conformance suite (every subtest
   of a capability the driver reports) and `internal/e2e` (TestURL reaching
   a server in the guest with the token), in us.
+- A sandbox with `cpu_arch: arm64` was refused in the project's default
+  region, in us, and in earth ("no eligible source-local edge"): this
+  organization has no arm64 sandboxes. The driver asks for no
+  architecture, so its VMs are amd64.
 - From this host, each exec took about 2 s (TLS to Daytona's hosts was slow
   here); the driver's calls reuse connections.
 
@@ -174,5 +178,4 @@ sandbox once (`guestMachine.ready`). Not reported to Daytona yet.
 
 - Whether a fence survives a stop and a start (Daytona says it applies the
   policy at each start: `applied_start_id`).
-- `cpu_arch: arm64`.
 - How a commit's fork and its delete fare under load, or with a large disk.
