@@ -18,7 +18,10 @@
 // is a fresh VM of debian:sid, or the image $DISCO_VM_E2E_IMAGE names, which
 // has systemd installed at its Create, committed as its stopped sandbox, so
 // every VM made from it, fenced or not, runs systemd with nothing to
-// install. It needs $ARCHIL_API_KEY and $ARCHIL_REGION.
+// install. It needs $ARCHIL_API_KEY and $ARCHIL_REGION. Nor does daytona:
+// e2e-base is a fresh VM of Daytona's default snapshot, or the container
+// snapshot $DISCO_VM_E2E_IMAGE names, committed as a snapshot. It needs
+// $DAYTONA_API_KEY and $DAYTONA_REGION.
 //
 // A driver that does not report Capabilities.Commit (ADR 26-11-03-868) has
 // no e2e-base: every VM is fresh, the cases that commit are skipped, and
@@ -165,6 +168,17 @@ func targetFromEnv() target {
 			dir:        "/srv",
 			root:       os.Getenv("DISCO_VM_E2E_ROOT"),
 			lastingURL: true,
+		}
+	case "daytona":
+		if os.Getenv("DAYTONA_API_KEY") == "" || os.Getenv("DAYTONA_REGION") == "" {
+			fmt.Fprintln(os.Stderr, "e2e: driver daytona needs $DAYTONA_API_KEY, a key of the Daytona organization to run VMs in, and $DAYTONA_REGION, such as us")
+			os.Exit(2)
+		}
+		return target{
+			driver: "daytona",
+			base:   os.Getenv("DISCO_VM_E2E_IMAGE"),
+			dir:    "/srv",
+			root:   os.Getenv("DISCO_VM_E2E_ROOT"),
 		}
 	case "hcs":
 		iso := os.Getenv("DISCO_VM_E2E_ISO")
@@ -889,6 +903,21 @@ func TestURL(t *testing.T) {
 		if out, code := e.run(args...); code == 0 {
 			t.Fatalf("%s: exit 0, want refused\n%s", strings.Join(args, " "), out)
 		}
+	}
+	if e.caps.URLs.Ingress == machine.URLNever && e.caps.URLs.Pool == machine.URLNever {
+		// A driver that gives no URL in either scope (daytona, for now)
+		// refuses url, stopped or running, saying so.
+		for _, running := range []bool{false, true} {
+			if running {
+				e.ok("start", "svc")
+			}
+			for _, scope := range machine.URLScopes {
+				if out, code := e.run("url", "--scope", string(scope), "svc"); code == 0 || !strings.Contains(out, "gives none") {
+					t.Fatalf("url --scope %s svc on %s (running %v): exit %d, want refused\n%s", scope, tg.driver, running, code, out)
+				}
+			}
+		}
+		t.Skip("the driver gives no URL")
 	}
 	// stopped is what url --scope SCOPE answers while svc is stopped, on a
 	// driver whose URL outlives a stop.
