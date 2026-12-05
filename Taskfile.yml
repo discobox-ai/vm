@@ -447,7 +447,7 @@ tasks:
       - sh: '[ -n "${DAYTONA_API_KEY}" ]'
         msg: set DAYTONA_API_KEY to a key of the Daytona account to run VMs in
       - sh: '[ -n "${DAYTONA_REGION}" ]'
-        msg: set DAYTONA_REGION to the Daytona region to run VMs in, such as us
+        msg: set DAYTONA_REGION to the Daytona region to run VMs in, such as us-east
     cmds:
       - go test -count=1 -timeout 60m -v -run '^TestConformance$' ./pkg/machine/daytona
       - DISCO_VM_DRIVER=daytona go test -count=1 -timeout 90m -v ./internal/e2e

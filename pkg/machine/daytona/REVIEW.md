@@ -1,81 +1,56 @@
 # pkg/machine/daytona review notes
 
-- **Output made whole from a command's log is text only.** The toolbox
-  gives a command's output twice: streamed as raw bytes over a WebSocket,
-  and as its logs, JSON strings in which `encoding/json` writes every byte
-  that isn't UTF-8 as U+FFFD (3 bytes). The first version topped up a
-  stream that stopped early by offsetting the streamed byte count into the
-  logs. For binary output (`cat /bin/ls`, a `tar` to stdout) the two
-  lengths differ, so it appended replacement characters after output that
-  was already whole, or cut the tail at the wrong place, and exited 0.
-  `streamed` now follows the stream in the log's form (each invalid byte a
-  U+FFFD, a rune split across messages held until it is whole) and keeps a
-  hash of it. The log is used only past what the stream gave, only where it
-  agrees with it, and only for text. A rest after output that wasn't UTF-8,
-  or one with U+FFFD in it, fails the exec instead
-  (`TestBinaryOutputIsWholeOrAnError`).
-- **The listing shows every sandbox of the pool, to its last page.** It is
-  how `Check` and `Instances` see the pool, and the only way a reaper finds
-  a VM to remove. Daytona leaves a sandbox in `error` out of
-  `GET /api/sandbox` unless asked (`includeErroredDeleted`), so a VM whose
-  sandbox failed was found by its name but never listed, and never
-  removed. The driver asks for it. A cursor that comes back again fails the
-  listing, since each page has a timeout but the loop didn't, as archil's
-  does. The fake pages two at a time under the conformance suite, and hides
-  errored sandboxes as Daytona does (`TestListingReadsEveryPage`).
-- **The fake reads command lines with sh, and runs the driver's scripts.**
-  The first fake split each line with a Go parser and acted the info and
-  copy scripts out in Go, so none of the three scripts the driver sends had
-  run in a test, and a quoting mistake would have been agreed with (the root
-  `REVIEW.md`, from boxd's fake). `parseCommand` now gives the line to `sh`
-  (`TestCommandLinesAreWhatShRuns` round-trips words that need quoting),
-  and `runScript` runs each script with `sh`, its paths resolved below the
-  guest's root and a `hostname` stub first on `PATH`; breaking any of the
-  three scripts fails `TestConformanceFakeAPI`. `sudo -n` and `env -C`,
-  which wrap every line, are read but not run, since the test's host has no
-  root to give: DESIGN.md lists them as not checked against Daytona.
-- **Exec's output can't carry the toolbox's marker runs.** The stream marks
-  stdout and stderr in-band (`01 01 01`, `02 02 02`), so binary output that
-  holds either run is split at it. The toolbox's logs come from the same
-  framed log, so they likely agree and the exec ends 0 (an inference, not
-  seen on Daytona). This is Daytona's framing, not the
-  driver's: DESIGN.md and docs/drivers/daytona.md say exec's output is for
-  text and files go through `cp` (the files API). A change that sends
-  binary data through exec, rather than `CopyFrom`, brings this back.
-- **A create sends every idle interval, by name.** Daytona stops a sandbox
-  idle for 15 minutes, and pauses an idle linux-vm one after 60 when
-  neither interval is given, so a VM left running would stop or pause
-  behind its caller's back. `createSandbox` always sends
-  `autoStopInterval: 0`, `autoPauseInterval: 0` and `autoDeleteInterval: -1`,
-  without `omitempty` (`TestASandboxIsMadeToKeepItsPower`). A field added
-  with `omitempty`, or dropped, brings Daytona's default back.
-- **A copy out's tar is private, and the toolbox's.** It is made as root
-  under `umask 077` (a copy of a root-only path stays so), then given to
-  the user sudo was run by (`SUDO_USER`), since the toolbox downloads as
-  that user: root's alone, Daytona answered 403 "permission denied" and the
-  copy failed, on the first real run. A tar that can't be given is removed
-  (`TestCopyOutGivesTheTarToTheToolbox`). That 403 is `fs.ErrPermission`,
-  not a refused key (`TestStatusErrors`).
-- **Destroy waits for the listing, not only the read.** Daytona's listing
-  lags its reads: on a run against Daytona (Dec 4, 2026), a deleted
-  sandbox read 404 by its ID and was still listed half a second later, and
-  the suite's sweep failed the run for a VM left behind. `waitGone` now
-  waits until `api.listed` no longer shows the sandbox
-  (`TestDestroyWaitsForTheListing`, whose fake keeps a deleted sandbox in
-  its listings). A path that deletes a sandbox and returns at the 404
-  brings the leftover back.
-- **A committed VM is found by its snapshot's name, nothing else.**
-  Daytona's snapshots take no labels, so `Instances` and `findCommitted`
-  read the pool's prefix (`dvm-<pool>--`), and only active snapshots: a
-  pending one is a commit in flight, which its sandbox still stands for,
-  and which that sandbox's `Destroy` deletes. Daytona's name filter matches
-  anywhere in a name, so `api.snapshots` checks the prefix itself. A change
-  that lists a snapshot not yet active, or trusts the filter, lists a VM
-  twice or another pool's.
-- **A VM is found by its ID first.** Daytona's lookup by name lagged a
-  create, and `internal/e2e` failed a VM made started and attached at once
-  as not found. `findInstance` reads the instance's ID, checks the labels
-  are the pool's and the name's, and only where the ID finds nothing falls
-  back to the name (a committed VM's ID is its snapshot's). `Instance(name)`
-  has only a name, so a lookup of a VM made a moment before can still miss
-  it there.
+The driver was rewritten on Daytona's v2 API on Dec 5, 2026. The notes on
+the v0 version (its log stitching, its idle intervals, its snapshot commit,
+its copy-out tar) went with the code they were about. These are the v2
+version's.
+
+- **The client speaks HTTP/1.1 alone.** Over HTTP/2, every process's
+  output stream to a toolbox host shares one connection. A stream whose
+  reader has not drained it (a copy's tar while its consumer is slow, a
+  `pipeBuffer` at its limit) fills the connection's flow-control window, and
+  every other call on it waits, a new process's start among them. The first
+  full runs against Daytona hung that way during concurrent copies, every
+  later start timing out. `newAPI` turns HTTP/2 off on its transport's
+  clone (`TestTheClientSpeaksHTTP1`). A change that gives the toolbox a
+  shared HTTP/2 client brings the hang back.
+- **Every create sends a lifecycle, and every start renews it.** With none,
+  Daytona deletes a sandbox 300 s after it is made, and pauses a persistent
+  one after 300 s with a timeout and no action; the plan allows 86400 s at
+  most. `createSandbox.Lifecycle` has no `omitempty`, `vmLifecycle` pauses
+  at 86400 s, and Start and Attach restart the countdown
+  (`TestEveryVMHasItsLifecycle`, which checks forks and commits too, since
+  Daytona copies a fork's from its source).
+- **Create, Commit, and Destroy wait for the listing.** Daytona's search
+  lagged a create by about 4 s and a delete by about 14 s. A create checks
+  for an older sandbox of its name only once its own is listed, and a
+  destroy returns once its sandboxes aren't (`TestCreateWaitsForTheListing`,
+  on a fake that lags). Calls given an instance read its sandbox by ID
+  first, which doesn't lag (`sandboxOf`); `Instance(name)` has only the
+  listing.
+- **Names aren't unique.** Two creates of one name both made a sandbox. The
+  oldest live sandbox labeled for a VM is the VM, and a create that finds
+  an older one gives way and removes its own
+  (`TestASecondCreateOfANameGivesWay`).
+- **A commit forks, and deletes the original.** Daytona revokes no token it
+  signs, so a committed VM kept as its own stopped sandbox would answer its
+  old service tokens if it were started. Forking it gives it a sandbox the
+  tokens don't name. The conformance suite's `credentialed-url` still fails
+  at its check after a commit: Daytona answers an old token 404 (the sandbox
+  it names is gone), not the 401 the suite wants. That is the only line of
+  the suite the fake fails.
+- **The key goes to Daytona's API alone.** The toolbox's host is per region
+  and comes from the API, so it is called with a token minted for one
+  sandbox (`api.accessToken`), and the definition declares the key for
+  `api.daytona.com` alone (`TestTheKeyGoesWhereTheDefinitionSays`, whose
+  fake refuses the key on its toolbox).
+- **Output streams resume.** A stream that breaks is opened again from its
+  last cursor, and one silent for 20 s too, without counting against the
+  retries (`TestOutputStreamResumes`, `TestASilentProcessOutlivesTheIdleCut`).
+  Daytona keeps 8 MiB of a process's output; past that a reader fails with
+  `CURSOR_EXPIRED` rather than lose bytes.
+- **The fake plays the driver's scripts, not sh.** Like archil's, it runs a
+  request's argv on the host and acts out `ensureScript`, `haltScript`, the
+  copies, and Info in Go, so the scripts themselves run only against
+  Daytona. They are archil's, which archil's container test runs in a real
+  guest.
