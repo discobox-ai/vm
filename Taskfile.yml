@@ -436,6 +436,23 @@ tasks:
       - go test -count=1 -timeout 60m -v -run '^TestConformance$' ./pkg/machine/archil
       - DISCO_VM_DRIVER=archil go test -count=1 -timeout 90m -v ./internal/e2e
 
+  # Daytona itself, from any host: machinetest (TestConformance, in pool
+  # conformance) and internal/e2e (in pool e2e, or DISCO_VM_E2E_POOL's), from
+  # fresh VMs of DISCO_VM_BASE, an OCI image, or of Daytona's default image
+  # where it is empty (e2e: DISCO_VM_E2E_IMAGE, or debian:sid). It makes
+  # billable sandboxes, and removes them, and pulls the base into the
+  # project as an image, which it keeps.
+  test:daytona:
+    desc: Run the daytona conformance suite and internal/e2e against Daytona itself (needs DAYTONA_API_KEY and DAYTONA_REGION)
+    preconditions:
+      - sh: '[ -n "${DAYTONA_API_KEY}" ]'
+        msg: set DAYTONA_API_KEY to a key of the Daytona account to run VMs in
+      - sh: '[ -n "${DAYTONA_REGION}" ]'
+        msg: set DAYTONA_REGION to the Daytona region to run VMs in, such as us-east
+    cmds:
+      - go test -count=1 -timeout 60m -v -run '^TestConformance$' ./pkg/machine/daytona
+      - DISCO_VM_DRIVER=daytona go test -count=1 -timeout 90m -v ./internal/e2e
+
   # The archil driver against its fake, each sandbox a Docker container of
   # DEBIAN_IMAGE (no systemd, its apt at DEBIAN_SNAPSHOT) whose PID 1 is sh,
   # as an Archil guest's is Archil's own init: systemd installed at Create,

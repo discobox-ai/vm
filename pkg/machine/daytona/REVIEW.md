@@ -1,0 +1,57 @@
+# pkg/machine/daytona review notes
+
+The driver was rewritten on Daytona's v2 API on Dec 5, 2026. The notes on
+the v0 version (its log stitching, its idle intervals, its snapshot commit,
+its copy-out tar) went with the code they were about. These are the v2
+version's.
+
+- **The client speaks HTTP/1.1 alone.** Over HTTP/2, every process's
+  output stream to a toolbox host shares one connection. A stream whose
+  reader has not drained it (a copy's tar while its consumer is slow, a
+  `pipeBuffer` at its limit) fills the connection's flow-control window, and
+  every other call on it waits, a new process's start among them. The first
+  full runs against Daytona hung that way during concurrent copies, every
+  later start timing out. `newAPI` turns HTTP/2 off on its transport's
+  clone (`TestTheClientSpeaksHTTP1`). A change that gives the toolbox a
+  shared HTTP/2 client brings the hang back.
+- **Every create sends a lifecycle, and every start renews it.** With none,
+  Daytona deletes a sandbox 300 s after it is made, and pauses a persistent
+  one after 300 s with a timeout and no action; the plan allows 86400 s at
+  most. `createSandbox.Lifecycle` has no `omitempty`, `vmLifecycle` pauses
+  at 86400 s, and Start and Attach restart the countdown
+  (`TestEveryVMHasItsLifecycle`, which checks forks and commits too, since
+  Daytona copies a fork's from its source).
+- **Create, Commit, and Destroy wait for the listing.** Daytona's search
+  lagged a create by about 4 s and a delete by about 14 s. A create checks
+  for an older sandbox of its name only once its own is listed, and a
+  destroy returns once its sandboxes aren't (`TestCreateWaitsForTheListing`,
+  on a fake that lags). Calls given an instance read its sandbox by ID
+  first, which doesn't lag (`sandboxOf`); `Instance(name)` has only the
+  listing.
+- **Names aren't unique.** Two creates of one name both made a sandbox. The
+  oldest live sandbox labeled for a VM is the VM, and a create that finds
+  an older one gives way and removes its own
+  (`TestASecondCreateOfANameGivesWay`).
+- **A commit forks, and deletes the original.** Daytona revokes no token it
+  signs, so a committed VM kept as its own stopped sandbox would answer its
+  old service tokens if it were started. Forking it gives it a sandbox the
+  tokens don't name. Daytona answers an old token 404 (the sandbox it names
+  is gone), not the 401 the suite wants of a revoked credential, so the
+  daytona runs set `machinetest.Config.GoneStatus` to 404, a field added
+  for it; every other driver's runs keep 401. A change that keeps the
+  committed VM's old sandbox makes it 409, which fails.
+- **The key goes to Daytona's API alone.** The toolbox's host is per region
+  and comes from the API, so it is called with a token minted for one
+  sandbox (`api.accessToken`), and the definition declares the key for
+  `api.daytona.com` alone (`TestTheKeyGoesWhereTheDefinitionSays`, whose
+  fake refuses the key on its toolbox).
+- **Output streams resume.** A stream that breaks is opened again from its
+  last cursor, and one silent for 20 s too, without counting against the
+  retries (`TestOutputStreamResumes`, `TestASilentProcessOutlivesTheIdleCut`).
+  Daytona keeps 8 MiB of a process's output; past that a reader fails with
+  `CURSOR_EXPIRED` rather than lose bytes.
+- **The fake plays the driver's scripts, not sh.** Like archil's, it runs a
+  request's argv on the host and acts out `ensureScript`, `haltScript`, the
+  copies, and Info in Go, so the scripts themselves run only against
+  Daytona. They are archil's, which archil's container test runs in a real
+  guest.

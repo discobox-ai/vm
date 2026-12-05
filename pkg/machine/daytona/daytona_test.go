@@ -1,0 +1,310 @@
+package daytona
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/discobox-ai/vm/pkg/machine"
+)
+
+// TestFenceRules maps a fence to Daytona's policy and back: names to
+// allowed domains, IPv4 addresses and ranges to allowed CIDRs, every fence
+// blocking the rest; none, no policy.
+func TestFenceRules(t *testing.T) {
+	for _, tc := range []struct {
+		fence   *machine.Egress
+		domains []string
+		cidrs   []string
+		back    []string
+	}{
+		{fence: &machine.Egress{}, back: nil},
+		{fence: &machine.Egress{Allow: []string{"Example.COM.", "*.github.com"}}, domains: []string{"example.com", "*.github.com"}, back: []string{"example.com", "*.github.com"}},
+		{fence: &machine.Egress{Allow: []string{"10.0.0.0/8", "1.1.1.1", "example.com"}}, domains: []string{"example.com"}, cidrs: []string{"10.0.0.0/8", "1.1.1.1"}, back: []string{"example.com", "10.0.0.0/8", "1.1.1.1"}},
+	} {
+		r := rulesOf(tc.fence)
+		if r == nil || !r.BlockAll || !slices.Equal(r.AllowDomains, tc.domains) || !slices.Equal(r.AllowCIDRs, tc.cidrs) {
+			t.Errorf("%+v maps to %+v", *tc.fence, r)
+			continue
+		}
+		if got := fenceOf(r); got == nil || !slices.Equal(got.Allow, tc.back) {
+			t.Errorf("%+v reads back as %+v", *tc.fence, got)
+		}
+	}
+	if rulesOf(nil) != nil || fenceOf(nil) != nil || fenceOf(&networkRules{}) != nil {
+		t.Error("no fence is no policy, and no policy no fence")
+	}
+	for _, bad := range []string{"2001:db8::/32", "::1", "10.0.0.1/8"} {
+		if err := checkFence(&machine.Egress{Allow: []string{bad}}); err == nil {
+			t.Errorf("a fence allowing %s was taken", bad)
+		}
+	}
+	many := make([]string, maxAllow+1)
+	for i := range many {
+		many[i] = "h" + strings.Repeat("x", i%5) + ".example.com"
+	}
+	if err := checkFence(&machine.Egress{Allow: many}); !errors.Is(err, machine.ErrUnsupported) {
+		t.Errorf("a fence of %d hosts: %v, want ErrUnsupported", len(many), err)
+	}
+}
+
+// TestCloseDNSIsRefused: Daytona's resolver answers an allowed name, so a
+// fence that closes DNS is refused before anything is made.
+func TestCloseDNSIsRefused(t *testing.T) {
+	f := newFakeAPI(t, t.TempDir())
+	d := f.driver(t, "p", "")
+	_, err := d.Create(t.Context(), machine.InstanceSpec{Name: "a", Egress: &machine.Egress{Allow: []string{"example.com"}, CloseDNS: true}})
+	if !errors.Is(err, machine.ErrUnsupported) {
+		t.Fatalf("create closing DNS: %v, want ErrUnsupported", err)
+	}
+	if len(f.sandboxes) != 0 {
+		t.Fatal("a refused create made a sandbox")
+	}
+}
+
+// TestCreateWaitsForTheListing: Daytona's listing lags a create and a
+// delete, and a VM made is listed, and one destroyed is not, once the call
+// returns.
+func TestCreateWaitsForTheListing(t *testing.T) {
+	f := newFakeAPI(t, t.TempDir())
+	f.lag = 300 * time.Millisecond
+	d := f.driver(t, "p", "")
+	ctx := t.Context()
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	all, err := d.Instances(ctx)
+	if err != nil || len(all) != 1 || all[0].Name != "a" {
+		t.Fatalf("instances once created: %+v, %v", all, err)
+	}
+	if err := d.Destroy(ctx, inst); err != nil {
+		t.Fatal(err)
+	}
+	if all, err := d.Instances(ctx); err != nil || len(all) != 0 {
+		t.Fatalf("instances once destroyed: %+v, %v", all, err)
+	}
+}
+
+// TestASecondCreateOfANameGivesWay: Daytona keeps no name unique, so a
+// create that finds an older sandbox labeled for its VM once it has made
+// its own is refused, ErrExists, and removes its own.
+func TestASecondCreateOfANameGivesWay(t *testing.T) {
+	f := newFakeAPI(t, t.TempDir())
+	d := f.driver(t, "p", "")
+	ctx := t.Context()
+	// The older sandbox is listed only once this create's own is made, as
+	// a racing create's would be.
+	f.lag = 200 * time.Millisecond
+	older := &fakeSandbox{id: "sbx_older", name: "dvm-p--a", status: statusStopped, root: t.TempDir(),
+		labels: map[string]string{labelPool: "p", labelInstance: "a"}, cores: 1, memoryMiB: 1024,
+		created: time.Now().Add(-time.Minute), listedFrom: time.Now().Add(100 * time.Millisecond), gateways: map[uint32]string{}}
+	f.mu.Lock()
+	f.sandboxes = append(f.sandboxes, older)
+	f.mu.Unlock()
+	if _, err := d.Create(ctx, machine.InstanceSpec{Name: "a"}); !errors.Is(err, machine.ErrExists) {
+		t.Fatalf("a second create of a: %v, want ErrExists", err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, s := range f.sandboxes {
+		if s.id != older.id && s.status != statusDeleted {
+			t.Errorf("the create that gave way left %s (%s)", s.id, s.status)
+		}
+	}
+}
+
+// TestOutputStreamResumes: an output stream that breaks before the process
+// ends is opened again from its last cursor, and the output comes whole,
+// once, into one writer given for both streams.
+func TestOutputStreamResumes(t *testing.T) {
+	f := newFakeAPI(t, t.TempDir())
+	f.breakStreams = true
+	d := f.driver(t, "p", "")
+	ctx := t.Context()
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "a", Start: &machine.BootOptions{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := d.Attach(ctx, inst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	code, err := machine.Run(ctx, m, machine.ExecRequest{Argv: []string{"sh", "-c", "echo one; sleep 0.2; echo two; sleep 0.2; echo three"}}, nil, &out, &out)
+	if err != nil || code != 0 || out.String() != "one\ntwo\nthree\n" {
+		t.Fatalf("exec over a broken stream: %d, %v, %q", code, err, out.String())
+	}
+}
+
+// TestASilentProcessOutlivesTheIdleCut: a process that writes nothing for
+// longer than streamIdle has its stream opened again, which is not a
+// failure, however often it happens.
+func TestASilentProcessOutlivesTheIdleCut(t *testing.T) {
+	old := streamIdle
+	streamIdle = 50 * time.Millisecond
+	t.Cleanup(func() { streamIdle = old })
+	f := newFakeAPI(t, t.TempDir())
+	d := f.driver(t, "p", "")
+	ctx := t.Context()
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "a", Start: &machine.BootOptions{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := d.Attach(ctx, inst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	code, err := machine.Run(ctx, m, machine.ExecRequest{Argv: []string{"sh", "-c", "sleep 0.8; echo done"}}, nil, &out, &out)
+	if err != nil || code != 0 || out.String() != "done\n" {
+		t.Fatalf("a silent process: %d, %v, %q", code, err, out.String())
+	}
+}
+
+// TestTheBaseIsPulledOnce: a base is pulled into the project under a name of
+// its own, which every create of it shares.
+func TestTheBaseIsPulledOnce(t *testing.T) {
+	f := newFakeAPI(t, t.TempDir())
+	d := f.driver(t, "p", "debian:sid")
+	ctx := t.Context()
+	for _, name := range []string{"a", "b"} {
+		if _, err := d.Create(ctx, machine.InstanceSpec{Name: name}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.images) != 1 || f.images[0].ref != "debian:sid" || f.images[0].name != baseImageName("debian:sid") {
+		t.Fatalf("images: %+v", f.images)
+	}
+	for _, s := range f.sandboxes {
+		if image, _ := readFile(s.root, imageMarker); image != "debian:sid" {
+			t.Errorf("%s runs %q", s.name, image)
+		}
+	}
+}
+
+// TestEveryVMHasItsLifecycle: a VM's sandbox is made persistent, paused
+// rather than deleted when its timeout runs out, with no idle expiry, and
+// a fork, which Daytona gives its source's policy, is given it too.
+func TestEveryVMHasItsLifecycle(t *testing.T) {
+	f := newFakeAPI(t, t.TempDir())
+	d := f.driver(t, "p", "")
+	ctx := t.Context()
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	committed, err := d.Commit(ctx, inst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if committed.ID == inst.ID {
+		t.Fatal("a commit kept the sandbox's identity, which old tokens name")
+	}
+	if _, err := d.Create(ctx, machine.InstanceSpec{Name: "b", From: &committed}); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, s := range f.sandboxes {
+		if s.status != statusDeleted && s.lifecycle != vmLifecycle {
+			t.Errorf("%s holds %+v, want %+v", s.name, s.lifecycle, vmLifecycle)
+		}
+	}
+}
+
+// TestConfigNeedsARegion: a configuration with no region is refused, naming
+// what to set.
+func TestConfigNeedsARegion(t *testing.T) {
+	if err := Validate(json.RawMessage(`{}`)); err == nil || !strings.Contains(err.Error(), "region is required") {
+		t.Fatalf("no region: %v", err)
+	}
+	if err := Validate(json.RawMessage(`{"region":"us-east"}`)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestADeafToolboxIsRestarted: a sandbox that runs with a toolbox that
+// never answers is restarted once, and the create, or start, goes on.
+func TestADeafToolboxIsRestarted(t *testing.T) {
+	oldLimit, oldAttempt := readyLimit, readyAttempt
+	readyLimit, readyAttempt = 300*time.Millisecond, 100*time.Millisecond
+	t.Cleanup(func() { readyLimit, readyAttempt = oldLimit, oldAttempt })
+	f := newFakeAPI(t, t.TempDir())
+	d := f.driver(t, "p", "")
+	ctx := t.Context()
+	f.mu.Lock()
+	f.deafStarts = 1
+	f.mu.Unlock()
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "a"})
+	if err != nil {
+		t.Fatalf("create with a deaf toolbox: %v", err)
+	}
+	f.mu.Lock()
+	f.deafStarts = 1
+	f.mu.Unlock()
+	m, err := d.Start(ctx, inst, machine.BootOptions{})
+	if err != nil {
+		t.Fatalf("start with a deaf toolbox: %v", err)
+	}
+	if code, err := machine.Run(ctx, m, machine.ExecRequest{Argv: []string{"true"}}, nil, nil, nil); err != nil || code != 0 {
+		t.Fatalf("exec after the restart: %d, %v", code, err)
+	}
+}
+
+// TestADestroyedVMListedAgainIsGone: Daytona's listing was seen to show a
+// sandbox deleted after it had once left it out, so a VM is what the
+// listing shows and a read by ID confirms: one destroyed is not found,
+// whatever the listing says.
+func TestADestroyedVMListedAgainIsGone(t *testing.T) {
+	f := newFakeAPI(t, t.TempDir())
+	d := f.driver(t, "p", "")
+	ctx := t.Context()
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Destroy(ctx, inst); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	f.relist = true
+	f.mu.Unlock()
+	if _, err := d.Instance(ctx, "a"); !errors.Is(err, machine.ErrNotFound) {
+		t.Fatalf("a VM destroyed and listed again: %v, want ErrNotFound", err)
+	}
+	if all, err := d.Instances(ctx); err != nil || len(all) != 0 {
+		t.Fatalf("instances: %+v, %v", all, err)
+	}
+	if _, err := d.Create(ctx, machine.InstanceSpec{Name: "a"}); err != nil {
+		t.Fatalf("a VM made again under a destroyed one's name: %v", err)
+	}
+}
+
+// TestAttachOutlivesARefusedRenew: Attach restarts the lifecycle countdown
+// where Daytona takes it, and a renew it refuses fails no guest operation.
+func TestAttachOutlivesARefusedRenew(t *testing.T) {
+	f := newFakeAPI(t, t.TempDir())
+	d := f.driver(t, "p", "")
+	ctx := t.Context()
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "a", Start: &machine.BootOptions{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	f.refuseRenew = true
+	f.mu.Unlock()
+	m, err := d.Attach(ctx, inst)
+	if err != nil {
+		t.Fatalf("attach with the renew refused: %v", err)
+	}
+	if code, err := machine.Run(ctx, m, machine.ExecRequest{Argv: []string{"true"}}, nil, nil, nil); err != nil || code != 0 {
+		t.Fatalf("exec: %d, %v", code, err)
+	}
+}

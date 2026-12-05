@@ -80,6 +80,7 @@ func TestPrivileged(t *testing.T) {
 	want := map[string][]string{
 		"archil":  {"baseUrl"},
 		"boxd":    {"addr", "inMachine", "tokenUrl"},
+		"daytona": {"baseUrl"},
 		"docker":  {"agent", "host", "root"},
 		"fake":    {"agent"},
 		"hcs":     nil,
@@ -118,8 +119,9 @@ func TestPrivileged(t *testing.T) {
 // image name; fake's a name; hcs takes none.
 func TestBaseFormat(t *testing.T) {
 	want := map[string]machine.ImageFormat{
-		"archil": machine.OCIImage,
-		"docker": machine.OCIImage,
+		"archil":  machine.OCIImage,
+		"daytona": machine.OCIImage,
+		"docker":  machine.OCIImage,
 	}
 	for _, name := range machine.Names() {
 		if name == testDriver {

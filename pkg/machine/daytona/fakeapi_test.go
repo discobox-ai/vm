@@ -1,0 +1,1257 @@
+package daytona
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/tls"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/discobox-ai/vm/pkg/guest"
+	"github.com/discobox-ai/vm/pkg/machine"
+)
+
+// fakeAPI is Daytona's v2 API and toolbox with no cloud behind them, as the
+// driver calls them, and as they answered on Dec 5, 2026. A sandbox is a
+// directory standing in for its disk, and a fork a copy of it. Memory is not
+// modeled: a pause is a status. The toolbox runs the argv the driver sends
+// on this host, in the sandbox's directory, and plays the driver's own
+// scripts (systemd, copies, info) instead.
+//
+// Its listing pages pageSize at a time, and lags as Daytona's did: a
+// sandbox made is listed lag after, and one deleted is listed, as it was,
+// for lag more.
+type fakeAPI struct {
+	dir string
+	srv *httptest.Server
+
+	mu        sync.Mutex
+	sandboxes []*fakeSandbox
+	procs     map[string]*fakeProc
+	images    []*fakeImage
+	tokens    []*fakeToken
+	seq       int
+	pageSize  int
+	lag       time.Duration
+	// pendingFence answers a fence pending once before it is applied, as
+	// Daytona did for a couple of seconds after a change.
+	pendingFence bool
+	// breakStreams cuts each process's first output stream after its first
+	// frame, with no eof, as a connection that breaks does.
+	breakStreams bool
+	// deafStarts makes the toolbox of each of that many sandbox starts
+	// (a create's run included) hang every call until the sandbox is
+	// restarted, as one started fork in eight was seen to.
+	deafStarts int
+	// refuseRenew answers every lifecycle change 503.
+	refuseRenew bool
+	// relist lists a deleted sandbox again, as it was, for good, as
+	// Daytona's search was seen to after once leaving it out.
+	relist bool
+	// closing is closed when the fake closes, ending the calls a deaf
+	// toolbox holds.
+	closing chan struct{}
+	// gateways serve each sandbox port's preview URL, over TLS.
+	gateways   []*httptest.Server
+	gatewayTLS *tls.Config
+	// requests are every request's host, path, and Authorization, for the
+	// test of where the key goes.
+	requests []fakeRequest
+}
+
+type fakeRequest struct{ host, path, auth string }
+
+type fakeSandbox struct {
+	id, name   string
+	status     string
+	labels     map[string]string
+	root       string
+	cores      float64
+	memoryMiB  uint64
+	created    time.Time
+	deleted    time.Time
+	listedFrom time.Time
+	// lastListed is the sandbox as the listing shows it while it lags a
+	// delete.
+	lastListed string
+	forkedFrom string
+	// desired and applied are the policy's rules, rev its revision.
+	desired, applied *networkRules
+	rev              int64
+	pending          bool
+	// waiting is a policy set while the sandbox was stopped, not applied
+	// until it starts.
+	waiting bool
+	// systemd is set while the sandbox's systemdProcess runs.
+	systemd bool
+	// deaf is set while the sandbox's toolbox hangs every call.
+	deaf      bool
+	gateways  map[uint32]string
+	lifecycle lifecycle
+}
+
+type fakeImage struct{ id, name, ref string }
+
+// fakeToken is a toolbox token (toolbox), or a service's (port).
+type fakeToken struct {
+	sandbox string
+	secret  string
+	toolbox bool
+	port    uint32
+	expires time.Time
+}
+
+// fakeProc is a process the fake runs: its output's frames, its stdin, and
+// its end.
+type fakeProc struct {
+	id, sandbox string
+	mu          sync.Mutex
+	cond        *sync.Cond
+	frames      []fakeFrame
+	done        bool
+	code        int
+	reason      string
+	stdin       *io.PipeWriter
+	cancel      context.CancelFunc
+	// broken is set once breakStreams has cut a stream of it.
+	broken bool
+}
+
+type fakeFrame struct {
+	channel string
+	data    []byte
+}
+
+// fakeDefaultImage is what Daytona runs when a create names no image.
+const fakeDefaultImage = "daytona-base"
+
+// imageMarker is a file in a fresh sandbox's root naming the image it was
+// made from, which a fork carries.
+const imageMarker = ".daytona-image"
+
+// fakeNoSystemd are the images the fake has no systemd in and no apt-get
+// to install it with.
+var fakeNoSystemd = []string{"alpine"}
+
+func newFakeAPI(t *testing.T, dir string) *fakeAPI {
+	t.Helper()
+	f := &fakeAPI{dir: dir, procs: map[string]*fakeProc{}, pageSize: 2, closing: make(chan struct{})}
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /sandboxes", f.createSandbox)
+	mux.HandleFunc("GET /sandboxes/search", f.searchSandboxes)
+	mux.HandleFunc("GET /sandboxes", func(w http.ResponseWriter, _ *http.Request) {
+		fail(w, http.StatusGone, "GONE", "GET /sandboxes is not served on this deployment; use GET /sandboxes/search")
+	})
+	mux.HandleFunc("GET /sandboxes/{id}", f.getSandbox)
+	mux.HandleFunc("DELETE /sandboxes/{id}", f.deleteSandbox)
+	mux.HandleFunc("POST /sandboxes/{id}/start", f.startSandbox)
+	mux.HandleFunc("POST /sandboxes/{id}/stop", f.stopSandbox)
+	mux.HandleFunc("POST /sandboxes/{id}/pause", f.pauseSandbox)
+	mux.HandleFunc("POST /sandboxes/{id}/resume", f.resumeSandbox)
+	mux.HandleFunc("POST /sandboxes/{id}/restart", f.restartSandbox)
+	mux.HandleFunc("POST /sandboxes/{id}/fork", f.forkSandbox)
+	mux.HandleFunc("PUT /sandboxes/{id}/labels", f.setLabels)
+	mux.HandleFunc("PATCH /sandboxes/{id}/lifecycle-policy", f.setLifecycle)
+	mux.HandleFunc("GET /sandboxes/{id}/network-policy", f.getNetwork)
+	mux.HandleFunc("PUT /sandboxes/{id}/network-policy", f.putNetwork)
+	mux.HandleFunc("POST /sandboxes/{id}/access-token", f.mintToken)
+	mux.HandleFunc("POST /sandboxes/{id}/ports/{port}/preview-url", f.previewURL)
+	mux.HandleFunc("POST /images", f.createImage)
+	mux.HandleFunc("GET /images/{id}", f.getImage)
+	mux.HandleFunc("POST /toolbox/{id}/processes", f.startProcess)
+	mux.HandleFunc("GET /toolbox/{id}/processes/{pid}/logs", f.processLogs)
+	mux.HandleFunc("POST /toolbox/{id}/processes/{pid}/stdin", f.processStdin)
+	mux.HandleFunc("POST /toolbox/{id}/processes/{pid}/signals", f.processSignal)
+	mux.HandleFunc("GET /toolbox/{id}/processes/{pid}/wait", f.processWait)
+	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		f.requests = append(f.requests, fakeRequest{host: r.Host, path: r.URL.Path, auth: r.Header.Get("Authorization")})
+		f.mu.Unlock()
+		if !f.authorized(r) {
+			fail(w, http.StatusUnauthorized, "UNAUTHORIZED", "missing or invalid authentication")
+			return
+		}
+		if f.deafToolbox(r) {
+			// The call hangs until its client gives it up, or the fake
+			// closes.
+			select {
+			case <-r.Context().Done():
+			case <-f.closing:
+			}
+			return
+		}
+		mux.ServeHTTP(w, r)
+	}))
+	gw := httptest.NewUnstartedServer(nil)
+	gw.StartTLS()
+	f.gatewayTLS = &tls.Config{RootCAs: gw.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs} //nolint:gosec // G402: the test's own CA
+	gw.Close()
+	t.Cleanup(func() {
+		close(f.closing)
+		f.mu.Lock()
+		for _, p := range f.procs {
+			p.cancel()
+		}
+		gateways := f.gateways
+		f.mu.Unlock()
+		for _, g := range gateways {
+			g.Close()
+		}
+		f.srv.Close()
+	})
+	return f
+}
+
+// fakeKey is the key the fake's control plane takes.
+const fakeKey = "dtn_fake"
+
+// authorized checks a request's bearer: the key on the control plane, and
+// a toolbox token of the sandbox on its toolbox, never the key.
+func (f *fakeAPI) authorized(r *http.Request) bool {
+	bearer, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !ok {
+		return false
+	}
+	rest, isToolbox := strings.CutPrefix(r.URL.Path, "/toolbox/")
+	if !isToolbox {
+		return bearer == fakeKey
+	}
+	id, _, _ := strings.Cut(rest, "/")
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.ContainsFunc(f.tokens, func(t *fakeToken) bool {
+		return t.toolbox && t.sandbox == id && t.secret == bearer && time.Now().Before(t.expires)
+	})
+}
+
+// deafToolbox reports whether r is a call to a deaf sandbox's toolbox.
+func (f *fakeAPI) deafToolbox(r *http.Request) bool {
+	rest, ok := strings.CutPrefix(r.URL.Path, "/toolbox/")
+	if !ok {
+		return false
+	}
+	id, _, _ := strings.Cut(rest, "/")
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, s := range f.sandboxes {
+		if s.id == id {
+			return s.deaf
+		}
+	}
+	return false
+}
+
+// driver is a daytona driver of pool whose fresh VMs run base, calling the
+// fake.
+func (f *fakeAPI) driver(t *testing.T, pool, base string) *Driver {
+	t.Helper()
+	config := json.RawMessage(`{"region":"us-east","baseUrl":"` + f.srv.URL + `"}`)
+	d, err := New(machine.Config{Pool: pool, Base: base, DriverConfig: config, Keys: machine.StaticKey(machine.Key{Secret: fakeKey})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.poll = 10 * time.Millisecond
+	return d
+}
+
+func reply(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	if v != nil {
+		_ = json.NewEncoder(w).Encode(v) //nolint:errchkjson // the fake's own answers, which encode
+	}
+}
+
+func fail(w http.ResponseWriter, status int, code, msg string) {
+	reply(w, status, map[string]string{"code": code, "message": msg, "source": "FAKE"})
+}
+
+func randomHex(n int) string {
+	b := make([]byte, n)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+func (s *fakeSandbox) view() map[string]any {
+	v := map[string]any{
+		"id": s.id, "name": s.name, "status": s.status, "class": "linux", "labels": s.labels,
+		"persistent": true, "cores_max": s.cores, "cpu": s.cores, "memory_mib": s.memoryMiB,
+		"memory_max_mib": s.memoryMiB, "created_at": s.created, "toolbox_proxy_url": "",
+		"lifecycle_policy": map[string]any{"timeout_seconds": s.lifecycle.TimeoutSeconds, "on_timeout": s.lifecycle.OnTimeout},
+	}
+	if s.forkedFrom != "" {
+		v["forked_from"] = s.forkedFrom
+	}
+	return v
+}
+
+// withToolbox is a sandbox's view with its toolbox URL, the fake's own.
+func (f *fakeAPI) withToolbox(s *fakeSandbox) map[string]any {
+	v := s.view()
+	v["toolbox_proxy_url"] = f.srv.URL + "/toolbox"
+	return v
+}
+
+// sandbox is the sandbox of r's id, or nil after answering 404. A deleted
+// one stays readable, as Daytona's did. The caller holds mu.
+func (f *fakeAPI) sandbox(w http.ResponseWriter, r *http.Request) *fakeSandbox {
+	for _, s := range f.sandboxes {
+		if s.id == r.PathValue("id") {
+			return s
+		}
+	}
+	fail(w, http.StatusNotFound, "NOT_FOUND", "sandbox not found")
+	return nil
+}
+
+// newRoot makes a sandbox's directory.
+func (f *fakeAPI) newRoot() (string, error) {
+	f.seq++
+	root := filepath.Join(f.dir, fmt.Sprintf("sb%d", f.seq))
+	return root, os.MkdirAll(root, 0o755)
+}
+
+func (f *fakeAPI) createSandbox(w http.ResponseWriter, r *http.Request) {
+	var req createSandbox
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		fail(w, http.StatusBadRequest, "BAD_REQUEST", err.Error())
+		return
+	}
+	switch {
+	case !req.Persistent:
+		fail(w, http.StatusBadRequest, "BAD_REQUEST", "the fake makes persistent sandboxes alone")
+		return
+	case req.Lifecycle.TimeoutSeconds > runLimit:
+		fail(w, http.StatusBadRequest, "BAD_REQUEST", "timeout_seconds exceeds the organization's plan maximum (86400)")
+		return
+	case req.IdempotencyKey == "":
+		fail(w, http.StatusBadRequest, "IDEMPOTENCY_KEY_REQUIRED", "creates in this region require an idempotency key")
+		return
+	case req.Region == "":
+		fail(w, http.StatusBadRequest, "BAD_REQUEST", "the fake wants a region")
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	image := fakeDefaultImage
+	if req.Image != "" {
+		i := slices.IndexFunc(f.images, func(img *fakeImage) bool { return img.id == req.Image || img.name == req.Image })
+		if i < 0 {
+			fail(w, http.StatusNotFound, "IMAGE_NOT_FOUND", "image not found")
+			return
+		}
+		image = f.images[i].ref
+	}
+	root, err := f.newRoot()
+	if err == nil {
+		err = os.WriteFile(filepath.Join(root, imageMarker), []byte(image), 0o644) //nolint:gosec // G306: the fake's own marker
+	}
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "INTERNAL_SERVER_ERROR", err.Error())
+		return
+	}
+	now := time.Now()
+	s := &fakeSandbox{
+		id: "sbx_" + randomHex(8), name: req.Name, status: statusRunning, labels: req.Labels, root: root,
+		cores: req.CoresMax, memoryMiB: req.MemoryMaxMiB, created: now, listedFrom: now.Add(f.lag),
+		gateways: map[uint32]string{}, lifecycle: req.Lifecycle, deaf: f.takeDeaf(),
+	}
+	if s.cores == 0 {
+		s.cores = 1
+	}
+	if s.memoryMiB == 0 {
+		s.memoryMiB = 1024
+	}
+	if req.Network != nil {
+		rules := *req.Network
+		s.desired, s.applied, s.rev, s.pending = &rules, &rules, 1, f.pendingFence
+	}
+	if s.labels == nil {
+		s.labels = map[string]string{}
+	}
+	f.sandboxes = append(f.sandboxes, s)
+	t := &fakeToken{sandbox: s.id, secret: "tbx_" + randomHex(16), toolbox: true, expires: now.Add(time.Hour)}
+	f.tokens = append(f.tokens, t)
+	reply(w, http.StatusAccepted, map[string]any{
+		"id": s.id, "name": s.name, "status": "pending", "toolbox_proxy_url": f.srv.URL + "/toolbox",
+		"access_token": t.secret, "access_token_expires_at": t.expires, "wait_cap_seconds": 0,
+	})
+}
+
+func (f *fakeAPI) getSandbox(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if s := f.sandbox(w, r); s != nil {
+		reply(w, http.StatusOK, f.withToolbox(s))
+	}
+}
+
+// searchSandboxes lists by labels, oldest first, as the listing lags.
+func (f *fakeAPI) searchSandboxes(w http.ResponseWriter, r *http.Request) {
+	var want map[string]string
+	if q := r.URL.Query().Get("labels"); q != "" {
+		if err := json.Unmarshal([]byte(q), &want); err != nil {
+			fail(w, http.StatusBadRequest, "BAD_REQUEST", "labels is not an object")
+			return
+		}
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	now := time.Now()
+	var match []map[string]any
+	for _, s := range f.sandboxes {
+		if now.Before(s.listedFrom) {
+			continue
+		}
+		v := f.withToolbox(s)
+		if !s.deleted.IsZero() {
+			if now.After(s.deleted.Add(f.lag)) && !f.relist {
+				continue
+			}
+			v["status"] = s.lastListed
+		}
+		ok := true
+		for k, val := range want {
+			ok = ok && s.labels[k] == val
+		}
+		if ok {
+			match = append(match, v)
+		}
+	}
+	from := 0
+	if c := r.URL.Query().Get("cursor"); c != "" {
+		n, err := strconv.Atoi(c)
+		if err != nil || n < 0 || n > len(match) {
+			fail(w, http.StatusBadRequest, "BAD_REQUEST", "bad cursor")
+			return
+		}
+		from = n
+	}
+	to := min(from+f.pageSize, len(match))
+	page := map[string]any{"sandboxes": match[from:to], "total": len(match), "total_relation": "eq", "next_cursor": nil}
+	if to < len(match) {
+		page["next_cursor"] = strconv.Itoa(to)
+	}
+	if page["sandboxes"] == nil {
+		page["sandboxes"] = []any{}
+	}
+	reply(w, http.StatusOK, page)
+}
+
+// halt ends a sandbox's processes, and with them its systemd. The caller
+// holds mu.
+func (f *fakeAPI) halt(s *fakeSandbox) {
+	for _, p := range f.procs {
+		if p.sandbox == s.id {
+			p.cancel()
+		}
+	}
+	s.systemd = false
+}
+
+func (f *fakeAPI) deleteSandbox(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	s := f.sandbox(w, r)
+	if s == nil {
+		return
+	}
+	if s.status != statusDeleted {
+		f.halt(s)
+		s.lastListed, s.status, s.deleted = s.status, statusDeleted, time.Now()
+		_ = os.RemoveAll(s.root)
+	}
+	reply(w, http.StatusAccepted, map[string]string{"id": s.id, "status": statusDeleting})
+}
+
+func (f *fakeAPI) startSandbox(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	s := f.sandbox(w, r)
+	switch {
+	case s == nil:
+	case s.status == statusRunning:
+		reply(w, http.StatusAccepted, map[string]string{"id": s.id, "status": s.status})
+	case s.status != statusStopped:
+		fail(w, http.StatusConflict, "CONFLICT", "the sandbox is "+s.status)
+	default:
+		s.status = statusRunning
+		s.applied, s.waiting = s.desired, false
+		s.deaf = f.takeDeaf()
+		reply(w, http.StatusAccepted, map[string]string{"id": s.id, "status": "assigned"})
+	}
+}
+
+// takeDeaf reports whether a start is one of deafStarts, and counts it.
+// The caller holds mu.
+func (f *fakeAPI) takeDeaf() bool {
+	if f.deafStarts <= 0 {
+		return false
+	}
+	f.deafStarts--
+	return true
+}
+
+// restartSandbox restarts a running sandbox: its processes end, and its
+// toolbox answers.
+func (f *fakeAPI) restartSandbox(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	s := f.sandbox(w, r)
+	switch {
+	case s == nil:
+	case s.status != statusRunning:
+		fail(w, http.StatusConflict, "CONFLICT", "the sandbox is "+s.status)
+	default:
+		f.halt(s)
+		s.deaf = false
+		reply(w, http.StatusAccepted, map[string]string{"id": s.id, "status": "assigned"})
+	}
+}
+
+func (f *fakeAPI) stopSandbox(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	s := f.sandbox(w, r)
+	switch {
+	case s == nil:
+	case s.status != statusRunning && s.status != statusPaused:
+		fail(w, http.StatusConflict, "CONFLICT", "the sandbox is "+s.status)
+	default:
+		f.halt(s)
+		s.status = statusStopped
+		reply(w, http.StatusAccepted, map[string]string{"id": s.id, "status": statusStopping})
+	}
+}
+
+// pauseSandbox pauses a running sandbox. Its guest keeps running: the
+// fake's pause is its status alone.
+func (f *fakeAPI) pauseSandbox(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	s := f.sandbox(w, r)
+	switch {
+	case s == nil:
+	case s.status != statusRunning:
+		fail(w, http.StatusConflict, "CONFLICT", "the sandbox is not running")
+	default:
+		s.status = statusPaused
+		reply(w, http.StatusAccepted, map[string]string{"id": s.id, "status": statusPausing})
+	}
+}
+
+func (f *fakeAPI) resumeSandbox(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	s := f.sandbox(w, r)
+	switch {
+	case s == nil:
+	case s.status != statusPaused:
+		fail(w, http.StatusConflict, "CONFLICT", "the sandbox is not paused")
+	default:
+		s.status = statusRunning
+		reply(w, http.StatusAccepted, map[string]string{"id": s.id, "status": "assigned"})
+	}
+}
+
+// forkSandbox copies a stopped sandbox's disk into one left stopped, with
+// its size and policy and none of its labels, as Daytona's fork did.
+func (f *fakeAPI) forkSandbox(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Name   string `json:"name"`
+		Memory *bool  `json:"memory"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		fail(w, http.StatusBadRequest, "BAD_REQUEST", err.Error())
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	src := f.sandbox(w, r)
+	switch {
+	case src == nil:
+		return
+	case src.status != statusStopped && src.status != statusRunning:
+		fail(w, http.StatusConflict, "CONFLICT", "the sandbox is "+src.status)
+		return
+	}
+	root, err := f.newRoot()
+	if err == nil {
+		err = os.CopyFS(root, os.DirFS(src.root))
+	}
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "INTERNAL_SERVER_ERROR", err.Error())
+		return
+	}
+	now := time.Now()
+	s := &fakeSandbox{
+		id: "sbx_" + randomHex(8), name: req.Name, status: statusStopped, labels: map[string]string{}, root: root,
+		cores: src.cores, memoryMiB: src.memoryMiB, created: now, listedFrom: now.Add(f.lag), forkedFrom: src.id,
+		desired: src.desired, applied: src.applied, rev: src.rev, gateways: map[uint32]string{}, lifecycle: src.lifecycle,
+	}
+	f.sandboxes = append(f.sandboxes, s)
+	reply(w, http.StatusAccepted, map[string]string{"id": s.id, "forked_from": src.id, "status": "pending", "toolbox_proxy_url": f.srv.URL + "/toolbox"})
+}
+
+func (f *fakeAPI) setLabels(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Labels map[string]string `json:"labels"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		fail(w, http.StatusBadRequest, "BAD_REQUEST", err.Error())
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if s := f.sandbox(w, r); s != nil {
+		s.labels = req.Labels
+		reply(w, http.StatusOK, map[string]any{"id": s.id, "labels": s.labels})
+	}
+}
+
+func (f *fakeAPI) setLifecycle(w http.ResponseWriter, r *http.Request) {
+	var req lifecycle
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		fail(w, http.StatusBadRequest, "BAD_REQUEST", err.Error())
+		return
+	}
+	if req.TimeoutSeconds > runLimit {
+		fail(w, http.StatusBadRequest, "BAD_REQUEST", "timeout_seconds exceeds the organization's plan maximum (86400)")
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.refuseRenew {
+		fail(w, http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "the fake refuses lifecycle changes")
+		return
+	}
+	if s := f.sandbox(w, r); s != nil {
+		s.lifecycle = req
+		reply(w, http.StatusOK, map[string]any{"id": s.id, "lifecycle_policy": req})
+	}
+}
+
+func (s *fakeSandbox) policy() map[string]any {
+	status := "applied"
+	if s.pending {
+		status = "pending"
+		s.pending = false
+	}
+	v := map[string]any{"desired": s.desired, "desired_revision": s.rev, "status": nil}
+	if s.waiting {
+		v["status"], v["error"] = "pending", "waiting for running state (current status "+s.status+")"
+		return v
+	}
+	if s.rev > 0 {
+		v["status"] = status
+		if status == "applied" {
+			v["applied"], v["applied_revision"] = s.applied, s.rev
+		}
+	}
+	return v
+}
+
+func (f *fakeAPI) getNetwork(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if s := f.sandbox(w, r); s != nil {
+		w.Header().Set("Etag", fmt.Sprintf(`"np-%d"`, s.rev))
+		reply(w, http.StatusOK, s.policy())
+	}
+}
+
+// putNetwork replaces a sandbox's policy, refusing one without the ETag
+// of the policy it replaces, as Daytona did.
+func (f *fakeAPI) putNetwork(w http.ResponseWriter, r *http.Request) {
+	var req networkRules
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		fail(w, http.StatusBadRequest, "BAD_REQUEST", err.Error())
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	s := f.sandbox(w, r)
+	switch {
+	case s == nil:
+		return
+	case r.Header.Get("If-Match") == "":
+		fail(w, http.StatusPreconditionRequired, "IF_MATCH_REQUIRED", "if_match_required")
+		return
+	case r.Header.Get("If-Match") != fmt.Sprintf(`"np-%d"`, s.rev):
+		fail(w, http.StatusPreconditionFailed, "STALE_NETWORK_POLICY_REVISION", "stale revision")
+		return
+	case len(req.AllowDomains) > 0 && !req.BlockAll:
+		fail(w, http.StatusBadRequest, "NETWORK_POLICY_DOMAINS_REQUIRE_BLOCK_ALL", "domains require block_all")
+		return
+	}
+	s.rev++
+	if req.BlockAll || len(req.AllowDomains) > 0 || len(req.AllowCIDRs) > 0 {
+		rules := req
+		s.desired = &rules
+	} else {
+		s.desired = nil
+	}
+	// Daytona applies a policy to a running sandbox alone; a stopped one's
+	// waits for its start.
+	s.waiting = s.status != statusRunning
+	if !s.waiting {
+		s.applied = s.desired
+	}
+	s.pending = f.pendingFence
+	w.Header().Set("Etag", fmt.Sprintf(`"np-%d"`, s.rev))
+	reply(w, http.StatusOK, s.policy())
+}
+
+// mintToken mints a sandbox access token: a toolbox token, or one for a
+// port alone.
+func (f *fakeAPI) mintToken(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Operations []string `json:"operations"`
+		Ports      []uint32 `json:"ports"`
+		TTL        int      `json:"ttl_seconds"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		fail(w, http.StatusBadRequest, "BAD_REQUEST", err.Error())
+		return
+	}
+	if req.TTL == 0 {
+		req.TTL = 3600
+	}
+	if req.TTL > 86400 {
+		fail(w, http.StatusBadRequest, "BAD_REQUEST", "ttl_seconds above the cap")
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	s := f.sandbox(w, r)
+	switch {
+	case s == nil:
+		return
+	case !live(sandbox{Status: s.status}):
+		fail(w, http.StatusConflict, "CONFLICT", "the sandbox is in a terminal status")
+		return
+	}
+	t := &fakeToken{sandbox: s.id, secret: "tok_" + randomHex(16), toolbox: slices.Contains(req.Operations, "toolbox"), expires: time.Now().Add(time.Duration(req.TTL) * time.Second).Truncate(time.Second)}
+	if len(req.Ports) == 1 {
+		t.port = req.Ports[0]
+	}
+	f.tokens = append(f.tokens, t)
+	reply(w, http.StatusCreated, map[string]any{"access_token": t.secret, "expires_at": t.expires, "token_type": "Bearer", "operations": req.Operations})
+}
+
+// previewURL gives a sandbox port's preview URL, served from its first use
+// for as long as the fake runs, and a preview token the fake does not take
+// (the driver sends a port token).
+func (f *fakeAPI) previewURL(w http.ResponseWriter, r *http.Request) {
+	port, err := strconv.ParseUint(r.PathValue("port"), 10, 32)
+	if err != nil {
+		fail(w, http.StatusBadRequest, "BAD_REQUEST", "bad port")
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	s := f.sandbox(w, r)
+	if s == nil {
+		return
+	}
+	host, ok := s.gateways[uint32(port)]
+	if !ok {
+		id := s.id
+		g := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			f.serveGateway(w, r, id, uint32(port))
+		}))
+		g.StartTLS()
+		f.gateways = append(f.gateways, g)
+		host = g.Listener.Addr().String()
+		s.gateways[uint32(port)] = host
+	}
+	reply(w, http.StatusOK, map[string]string{"url": "https://" + host + "/", "token": "preview_" + randomHex(8)})
+}
+
+// serveGateway is Daytona's preview proxy, as it answered on Dec 5, 2026: a
+// request with no honored token for the port is refused (401) before the
+// sandbox sees it, and wakes nothing (wake_on_request is off); one with a
+// token is a 409 for a sandbox stopped, a 404 for one deleted, and for one
+// running a 502, since no guest service runs behind the fake.
+func (f *fakeAPI) serveGateway(w http.ResponseWriter, r *http.Request, id string, port uint32) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	token := r.Header.Get(tokenHeader)
+	if !slices.ContainsFunc(f.tokens, func(t *fakeToken) bool {
+		return t.sandbox == id && t.port == port && t.secret == token && time.Now().Before(t.expires)
+	}) {
+		http.Error(w, "a preview token is required", http.StatusUnauthorized)
+		return
+	}
+	for _, s := range f.sandboxes {
+		switch {
+		case s.id != id:
+		case s.status == statusDeleted:
+			http.Error(w, "no such sandbox", http.StatusNotFound)
+			return
+		case s.status != statusRunning:
+			http.Error(w, "the sandbox is "+s.status, http.StatusConflict)
+			return
+		}
+	}
+	http.Error(w, "nothing serves the port", http.StatusBadGateway)
+}
+
+// honoredTokens are the service tokens of a sandbox that still reach it:
+// unexpired, of a sandbox live and running, since one stopped serves
+// nothing and a request does not wake it.
+func (f *fakeAPI) honoredTokens(id string) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []string
+	for _, s := range f.sandboxes {
+		if s.id != id || s.status != statusRunning {
+			continue
+		}
+		for _, t := range f.tokens {
+			if t.sandbox == id && t.port != 0 && time.Now().Before(t.expires) {
+				out = append(out, t.secret)
+			}
+		}
+	}
+	return out
+}
+
+func (f *fakeAPI) gatewayClient() *http.Client {
+	return &http.Client{Transport: &http.Transport{TLSClientConfig: f.gatewayTLS}}
+}
+
+func (f *fakeAPI) createImage(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Name   string `json:"name"`
+		Source struct {
+			Type string `json:"type"`
+			Ref  string `json:"ref"`
+		} `json:"source"`
+		Region string `json:"region_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		fail(w, http.StatusBadRequest, "BAD_REQUEST", err.Error())
+		return
+	}
+	if req.Region != "" {
+		fail(w, http.StatusBadRequest, "BAD_REQUEST", "region_id '"+req.Region+"' is too broad for an image; name a narrower region")
+		return
+	}
+	if req.Source.Type != "registry" || req.Source.Ref == "" {
+		fail(w, http.StatusBadRequest, "BAD_REQUEST", "the fake pulls registry images alone")
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, img := range f.images {
+		if img.name == req.Name {
+			if img.ref != req.Source.Ref {
+				fail(w, http.StatusConflict, "IMAGE_NAME_TAKEN", "the image name is taken")
+				return
+			}
+			reply(w, http.StatusAccepted, map[string]string{"id": img.id, "status": "ready"})
+			return
+		}
+	}
+	img := &fakeImage{id: "img_" + randomHex(8), name: req.Name, ref: req.Source.Ref}
+	f.images = append(f.images, img)
+	reply(w, http.StatusAccepted, map[string]string{"id": img.id, "status": "pending"})
+}
+
+func (f *fakeAPI) getImage(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, img := range f.images {
+		if img.id == r.PathValue("id") {
+			reply(w, http.StatusOK, map[string]string{"id": img.id, "name": img.name, "status": "ready"})
+			return
+		}
+	}
+	fail(w, http.StatusNotFound, "IMAGE_NOT_FOUND", "image not found")
+}
+
+// startProcess runs a process in a running sandbox. A named one is the
+// sandbox's one live process of the name: the fake knows systemdProcess
+// alone, which it plays.
+func (f *fakeAPI) startProcess(w http.ResponseWriter, r *http.Request) {
+	var req startRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		fail(w, http.StatusUnprocessableEntity, "UNPROCESSABLE_ENTITY", err.Error())
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	s := f.sandbox(w, r)
+	switch {
+	case s == nil:
+		return
+	case s.status != statusRunning:
+		fail(w, http.StatusConflict, "CONFLICT", "the sandbox is "+s.status)
+		return
+	case len(req.Argv) == 0:
+		fail(w, http.StatusBadRequest, "BAD_REQUEST", "no argv")
+		return
+	}
+	if req.Name != "" {
+		if req.Name != systemdProcess || len(req.Argv) != 3 || req.Argv[2] != systemdScript {
+			fail(w, http.StatusBadRequest, "BAD_REQUEST", "the fake runs no named process but systemd")
+			return
+		}
+		if s.systemd {
+			fail(w, http.StatusConflict, "NAME_CONFLICT", `a live process named "`+req.Name+`" already exists`)
+			return
+		}
+		s.systemd = true
+		reply(w, http.StatusCreated, map[string]any{"id": "p_systemd", "state": "running"})
+		return
+	}
+	f.seq++
+	ctx, cancel := context.WithCancel(context.Background())
+	stdinR, stdinW := io.Pipe()
+	p := &fakeProc{id: fmt.Sprintf("p_%d", f.seq), sandbox: s.id, stdin: stdinW, cancel: cancel}
+	p.cond = sync.NewCond(&p.mu)
+	if req.Stdin != "open" {
+		_ = stdinW.Close()
+	}
+	f.procs[p.id] = p
+	sb := *s
+	go func() {
+		defer cancel()
+		code, err := f.run(ctx, &sb, req, stdinR, p.writer("stdout"), p.writer("stderr"))
+		_ = stdinR.Close()
+		p.mu.Lock()
+		switch {
+		case ctx.Err() != nil:
+			p.reason, p.code = "signaled", -1
+		case err != nil:
+			p.frames = append(p.frames, fakeFrame{"stderr", []byte("fake daytona: " + err.Error())})
+			p.reason, p.code = "exited", 127
+		default:
+			p.reason, p.code = "exited", code
+		}
+		p.done = true
+		p.cond.Broadcast()
+		p.mu.Unlock()
+	}()
+	reply(w, http.StatusCreated, map[string]any{"id": p.id, "state": "running", "stdin": req.Stdin})
+}
+
+type procWriter struct {
+	p       *fakeProc
+	channel string
+}
+
+func (p *fakeProc) writer(channel string) io.Writer { return procWriter{p, channel} }
+
+func (w procWriter) Write(b []byte) (int, error) {
+	w.p.mu.Lock()
+	defer w.p.mu.Unlock()
+	w.p.frames = append(w.p.frames, fakeFrame{w.channel, bytes.Clone(b)})
+	w.p.cond.Broadcast()
+	return len(b), nil
+}
+
+// proc is the process of r's pid, or nil after answering 404.
+func (f *fakeAPI) proc(w http.ResponseWriter, r *http.Request) *fakeProc {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	p := f.procs[r.PathValue("pid")]
+	if p == nil || p.sandbox != r.PathValue("id") {
+		fail(w, http.StatusNotFound, "PROCESS_NOT_FOUND", "no such process")
+		return nil
+	}
+	return p
+}
+
+// processLogs follows a process's output as server-sent events, from
+// after Last-Event-ID, each frame's id its index.
+func (f *fakeAPI) processLogs(w http.ResponseWriter, r *http.Request) {
+	p := f.proc(w, r)
+	if p == nil {
+		return
+	}
+	if r.URL.Query().Get("follow") != "true" || r.URL.Query().Get("encoding") != "base64" {
+		fail(w, http.StatusBadRequest, "BAD_REQUEST", "the fake follows base64 alone")
+		return
+	}
+	next := 0
+	if id := r.Header.Get("Last-Event-ID"); id != "" {
+		n, err := strconv.Atoi(id)
+		if err != nil {
+			fail(w, http.StatusBadRequest, "INVALID_CURSOR", "bad cursor")
+			return
+		}
+		next = n + 1
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.WriteHeader(http.StatusOK)
+	flusher, _ := w.(http.Flusher)
+	stop := context.AfterFunc(r.Context(), func() { p.mu.Lock(); p.cond.Broadcast(); p.mu.Unlock() })
+	defer stop()
+	send := func(name string, id int, data any) {
+		raw, _ := json.Marshal(data) //nolint:errchkjson // the fake's own events, which encode
+		fmt.Fprintf(w, "event: %s\nid: %d\ndata: %s\n\n", name, id, raw)
+		if flusher != nil {
+			flusher.Flush()
+		}
+	}
+	f.mu.Lock()
+	cut := f.breakStreams && !p.broken
+	p.broken = p.broken || cut
+	f.mu.Unlock()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for r.Context().Err() == nil {
+		for ; next < len(p.frames); next++ {
+			fr := p.frames[next]
+			p.mu.Unlock()
+			send("log", next, map[string]any{"channel": fr.channel, "cursor": strconv.Itoa(next), "data": base64.StdEncoding.EncodeToString(fr.data)})
+			p.mu.Lock()
+			if cut {
+				// The handler returns with no eof: the stream ends early.
+				return
+			}
+		}
+		if p.done {
+			last := len(p.frames) - 1
+			state := map[string]any{"id": p.id, "state": "terminal", "reason": p.reason}
+			if p.reason == "exited" {
+				state["exitCode"] = p.code
+			} else {
+				state["signal"] = "SIGKILL"
+			}
+			p.mu.Unlock()
+			send("state", last, state)
+			send("eof", last, map[string]any{})
+			p.mu.Lock()
+			return
+		}
+		p.cond.Wait()
+	}
+}
+
+func (f *fakeAPI) processStdin(w http.ResponseWriter, r *http.Request) {
+	var req stdinRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		fail(w, http.StatusBadRequest, "BAD_REQUEST", err.Error())
+		return
+	}
+	p := f.proc(w, r)
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	done := p.done
+	p.mu.Unlock()
+	if done {
+		fail(w, http.StatusConflict, "PROCESS_TERMINAL", "the process has exited")
+		return
+	}
+	if req.Data != "" {
+		b, err := base64.StdEncoding.DecodeString(req.Data)
+		if err != nil || req.Encoding != "base64" {
+			fail(w, http.StatusBadRequest, "BAD_REQUEST", "the fake takes base64 alone")
+			return
+		}
+		if _, err := p.stdin.Write(b); err != nil {
+			fail(w, http.StatusConflict, "STDIN_CLOSED", "stdin is closed")
+			return
+		}
+	}
+	if req.EOF {
+		_ = p.stdin.Close()
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (f *fakeAPI) processSignal(w http.ResponseWriter, r *http.Request) {
+	p := f.proc(w, r)
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	done := p.done
+	p.mu.Unlock()
+	if done {
+		fail(w, http.StatusConflict, "PROCESS_TERMINAL", "the process has exited")
+		return
+	}
+	p.cancel()
+	_ = p.stdin.CloseWithError(errors.New("killed"))
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (f *fakeAPI) processWait(w http.ResponseWriter, r *http.Request) {
+	p := f.proc(w, r)
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	for !p.done {
+		p.cond.Wait()
+	}
+	out := map[string]any{"reason": p.reason}
+	if p.reason == "exited" {
+		out["exitCode"] = p.code
+	}
+	p.mu.Unlock()
+	reply(w, http.StatusOK, out)
+}
+
+// isScript reports whether argv runs the driver's script text.
+func isScript(argv []string, text string) bool {
+	return len(argv) >= 3 && argv[0] == "sh" && argv[1] == "-c" && argv[2] == text
+}
+
+// fakeStops is the file in a sandbox's root where the fake logs each
+// haltScript, a line each.
+const fakeStops = ".daytona-stops"
+
+func fileExists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}
+
+// run plays a process in a sandbox's root and returns its exit code. An
+// entered command fails while the sandbox's systemd does not run, and
+// otherwise writes enteredMarker first, as enterScript does. The fake's
+// systemd never finishes booting: systemctl is-system-running says
+// starting.
+func (f *fakeAPI) run(ctx context.Context, s *fakeSandbox, req startRequest, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
+	argv, root := req.Argv, s.root
+	switch {
+	case len(argv) == 1 && argv[0] == "true":
+		return 0, nil
+	case isScript(argv, ensureScript):
+		image, _ := os.ReadFile(filepath.Join(root, imageMarker))
+		if !fileExists(filepath.Join(root, "lib/systemd/systemd")) {
+			for _, no := range fakeNoSystemd {
+				if strings.HasPrefix(string(image), no) {
+					_, _ = io.WriteString(stderr, "the base has no /lib/systemd/systemd, and no apt-get to install it")
+					return 3, nil
+				}
+			}
+		}
+		if err := os.MkdirAll(filepath.Join(root, "lib/systemd"), 0o755); err != nil {
+			return 1, err
+		}
+		return 0, os.WriteFile(filepath.Join(root, "lib/systemd/systemd"), nil, 0o755) //nolint:gosec // G306: the fake's systemd, an executable
+	case isScript(argv, haltScript):
+		f.mu.Lock()
+		for _, o := range f.sandboxes {
+			if o.id == s.id {
+				o.systemd = false
+			}
+		}
+		f.mu.Unlock()
+		log, err := os.OpenFile(filepath.Join(root, fakeStops), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644) //nolint:gosec // G302: the fake's own log
+		if err != nil {
+			return 1, err
+		}
+		_, err = fmt.Fprintln(log, "halt")
+		return 0, errors.Join(err, log.Close())
+	case !isScript(argv, enterScript):
+		return 0, fmt.Errorf("an argv that enters no namespace: %q", argv)
+	case len(argv) < 7:
+		return 0, fmt.Errorf("an entered argv with no command: %q", argv)
+	}
+	dir, argv := argv[4], argv[6:]
+	f.mu.Lock()
+	running := false
+	for _, o := range f.sandboxes {
+		if o.id == s.id {
+			running = o.systemd
+		}
+	}
+	f.mu.Unlock()
+	if !running || !fileExists(filepath.Join(root, "lib/systemd/systemd")) {
+		_, _ = io.WriteString(stderr, "systemd is not running in the guest")
+		return 125, nil
+	}
+	_, _ = io.WriteString(stdout, enteredMarker)
+	arg := func() string { return guest.Resolve(root, argv[len(argv)-1]) }
+	switch {
+	case isScript(argv, infoScript):
+		arch := map[string]string{"amd64": "x86_64", "arm64": "aarch64"}[runtime.GOARCH]
+		_, _ = io.WriteString(stdout, arch+"\n"+s.name+"\n")
+		return 0, nil
+	case len(argv) == 2 && argv[0] == "systemctl" && argv[1] == "is-system-running":
+		_, _ = io.WriteString(stdout, "starting\n")
+		return 1, nil
+	case isScript(argv, copyInScript):
+		if err := guest.Unpack(stdin, arg()); err != nil {
+			_, _ = io.WriteString(stderr, err.Error())
+			return 2, nil
+		}
+		return 0, nil
+	case isScript(argv, copyOutScript):
+		return copyOut(arg(), stdin, stdout, stderr), nil
+	}
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...) //nolint:gosec // G204: the test's own commands
+	cmd.Dir = guest.Resolve(root, dir)
+	cmd.Env = append(os.Environ(), guest.RootEnv+"="+root)
+	for k, v := range req.Env {
+		cmd.Env = append(cmd.Env, k+"="+v)
+	}
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, stderr
+	// Its stdin is a pipe the client may never close.
+	cmd.WaitDelay = 5 * time.Second
+	err := cmd.Run()
+	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
+		return exitErr.ExitCode(), nil
+	}
+	return 0, err
+}
+
+// copyOut plays copyOutScript: R once the path is tarred, then a chunk for
+// each count stdin asks for, a short one last.
+func copyOut(path string, stdin io.Reader, stdout, stderr io.Writer) int {
+	if _, err := os.Lstat(path); err != nil {
+		_, _ = io.WriteString(stderr, err.Error())
+		return 1
+	}
+	var tarred bytes.Buffer
+	if err := guest.Pack(&tarred, path, false); err != nil {
+		_, _ = io.WriteString(stderr, err.Error())
+		return 2
+	}
+	_, _ = stdout.Write([]byte{copyOutReady})
+	asks := bufio.NewScanner(stdin)
+	for asks.Scan() {
+		count, err := strconv.Atoi(strings.TrimSpace(asks.Text()))
+		if err != nil {
+			return 2
+		}
+		chunk := tarred.Next(count)
+		_, _ = fmt.Fprintf(stdout, "%d\n", len(chunk))
+		_, _ = stdout.Write(chunk)
+		if len(chunk) < count {
+			return 0
+		}
+	}
+	return 0
+}
+
+func readFile(dir, name string) (string, error) {
+	b, err := os.ReadFile(filepath.Join(dir, name))
+	return string(b), err
+}
