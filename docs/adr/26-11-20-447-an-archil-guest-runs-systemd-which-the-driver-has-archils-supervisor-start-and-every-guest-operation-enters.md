@@ -1,6 +1,7 @@
 # 26-11-20-447 — An archil guest runs systemd, which the driver has Archil's supervisor start, and every guest operation enters
 
-- **Status**: Accepted
+- **Status**: Accepted (§3's terminals superseded by
+  [26-12-03-648](26-12-03-648-exec-has-no-terminal.md))
 - **Date**: 2026-11-20
 - **Amended**: 2026-11-23, by the owner on #219, before a release shipped
   it: Create and Start wait for systemd to be launched, not to settle (§2,
