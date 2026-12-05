@@ -438,9 +438,10 @@ tasks:
 
   # Daytona itself, from any host: machinetest (TestConformance, in pool
   # conformance) and internal/e2e (in pool e2e, or DISCO_VM_E2E_POOL's), from
-  # fresh VMs of DISCO_VM_BASE (DISCO_VM_E2E_IMAGE for e2e), a Daytona
-  # snapshot of a container, or of Daytona's default snapshot where it is
-  # empty. It makes billable sandboxes and snapshots, and removes them.
+  # fresh VMs of DISCO_VM_BASE, an OCI image, or of Daytona's default image
+  # where it is empty (e2e: DISCO_VM_E2E_IMAGE, or debian:sid). It makes
+  # billable sandboxes, and removes them, and pulls the base into the
+  # project as an image, which it keeps.
   test:daytona:
     desc: Run the daytona conformance suite and internal/e2e against Daytona itself (needs DAYTONA_API_KEY and DAYTONA_REGION)
     preconditions:
