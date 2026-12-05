@@ -146,12 +146,16 @@ func TestACutShortCopyInKeepsADirectorysMode(t *testing.T) {
 // and a file where the archive has a directory is replaced.
 func TestScriptExtractsAsAnAgentDoes(t *testing.T) {
 	// A tree past one batch of a mode, runs of other modes between, and a
-	// parent whose mode its children do not share.
+	// parent whose mode its children do not share. Keep read-only directories
+	// as leaves because user-namespace root may lack DAC override on the
+	// filesystem holding TempDir.
 	many := []entry{{name: "tree/", mode: 0o755, typ: tar.TypeDir}}
 	modes := map[string]os.FileMode{"tree": 0o755}
 	for i := range 600 {
 		name, mode := fmt.Sprintf("tree/d%03d", i), os.FileMode(0o755)
 		switch {
+		case i < 300:
+			// Keep the first 300 entries at one mode to cross a batch boundary.
 		case i%100 < 3:
 			mode = 0o700
 		case i%100 == 50:
@@ -159,7 +163,7 @@ func TestScriptExtractsAsAnAgentDoes(t *testing.T) {
 		}
 		many = append(many, entry{name: name + "/", mode: int64(mode), typ: tar.TypeDir})
 		modes[name] = mode
-		if mode == 0o500 {
+		if i >= 300 && i%100 == 2 {
 			many = append(many, entry{name: name + "/sub/", mode: 0o750, typ: tar.TypeDir})
 			modes[name+"/sub"] = 0o750
 		}
