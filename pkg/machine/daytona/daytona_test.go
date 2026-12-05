@@ -120,7 +120,7 @@ func TestASecondCreateOfANameGivesWay(t *testing.T) {
 
 // TestOutputStreamResumes: an output stream that breaks before the process
 // ends is opened again from its last cursor, and the output comes whole,
-// once.
+// once, into one writer given for both streams.
 func TestOutputStreamResumes(t *testing.T) {
 	f := newFakeAPI(t, t.TempDir())
 	f.breakStreams = true
