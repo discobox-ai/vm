@@ -151,6 +151,12 @@ project, by hand:
   .../images`) refused a stopped VM ("image capture requires a running vm").
 - `allow_domains: [example.com]` let example.com through, refused
   www.google.com, and left github.com unresolved.
+- A lifecycle timeout of 60 s with `on_timeout: pause` paused a sandbox by
+  itself after about 60 s; a resume brought it back with a process started
+  before still running, and the countdown restarted.
+- `go tool task test:daytona` passed: the conformance suite (every subtest
+  of a capability the driver reports) and `internal/e2e` (TestURL reaching
+  a server in the guest with the token), in us.
 - From this host, each exec took about 2 s (TLS to Daytona's hosts was slow
   here); the driver's calls reuse connections.
 
