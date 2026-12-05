@@ -35,10 +35,11 @@ version's.
 - **A commit forks, and deletes the original.** Daytona revokes no token it
   signs, so a committed VM kept as its own stopped sandbox would answer its
   old service tokens if it were started. Forking it gives it a sandbox the
-  tokens don't name. The conformance suite's `credentialed-url` still fails
-  at its check after a commit: Daytona answers an old token 404 (the sandbox
-  it names is gone), not the 401 the suite wants. That is the only line of
-  the suite the fake fails.
+  tokens don't name. Daytona answers an old token 404 (the sandbox it names
+  is gone), not the 401 the suite wants of a revoked credential, so the
+  daytona runs set `machinetest.Config.GoneStatus` to 404, a field added
+  for it; every other driver's runs keep 401. A change that keeps the
+  committed VM's old sandbox makes it 409, which fails.
 - **The key goes to Daytona's API alone.** The toolbox's host is per region
   and comes from the API, so it is called with a token minted for one
   sandbox (`api.accessToken`), and the definition declares the key for

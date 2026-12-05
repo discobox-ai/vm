@@ -2,6 +2,7 @@ package daytona
 
 import (
 	"context"
+	"net/http"
 	"os"
 	"runtime"
 	"testing"
@@ -34,6 +35,9 @@ func TestConformance(t *testing.T) {
 		Timeout:    5 * time.Minute,
 		ScratchDir: "/var/lib",
 		Pause:      d.pause,
+		// A commit forks the VM's sandbox and deletes it, and Daytona
+		// answers a token of a sandbox gone 404.
+		GoneStatus: http.StatusNotFound,
 	})
 }
 
@@ -86,5 +90,6 @@ func TestConformanceFakeAPI(t *testing.T) {
 		Pause:       d.pause,
 		URLClient:   f.gatewayClient(),
 		Credentials: func(_ context.Context, inst machine.Instance) ([]string, error) { return f.honoredTokens(inst.ID), nil },
+		GoneStatus:  http.StatusNotFound,
 	})
 }
