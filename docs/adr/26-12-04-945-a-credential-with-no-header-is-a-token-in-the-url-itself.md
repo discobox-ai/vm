@@ -22,8 +22,20 @@ providers' documents (read Dec 4, 2026, none yet seen on the providers):
 
 A signed URL meets 311 §4 as it stands: minted per call, finite,
 revocable. What it can't do is fit §3's shape, since there is no header to
-name. 26-12-03-271 §4 gives Daytona no URLs until this is settled. The owner
-asked on Dec 4, 2026 for a PR with a possible model.
+name. The owner asked for a better model than the current one if one
+turned up (Discord, Dec 3, 2026), and on Dec 4 for a PR with a possible one.
+
+Since then (Dec 5, 2026) the daytona driver moved to Daytona's v2 platform
+(#263, 26-12-03-271 as rewritten). There its URLs need no change of model:
+it gives the private preview URL with a sandbox access token minted per
+call for that port alone, in `X-Daytona-Preview-Token`, expiring after
+24 h. What that token can't be is revoked: Daytona revokes no token it
+signs. v2's signed preview URLs (`POST
+/sandboxes/{id}/ports/{port}/signed-preview-urls`, `https://{port}-{token}.{domain}`)
+are revoked together (`POST /sandboxes/{id}/signed-preview-urls/revoke`),
+and still carry their token in the hostname. So this ADR is what Daytona
+needs to give URLs whose credential a commit or a destroy revokes, no
+longer what it needs to give URLs at all.
 
 ## Decision
 
@@ -66,9 +78,10 @@ empty".
 - **The signed URL alone, with no `Credential`.** A holder couldn't tell
   that the URL is a secret that expires, nor when to ask for a new one,
   and `URLs.Credential` would be true with no credential to show for it.
-- **Daytona's plain preview token as a header credential.** It is one per
-  sandbox, never expires, and nothing revokes it short of the sandbox's
-  delete, which 311 §4 refuses.
+- **Daytona's plain preview token as a header credential.** On v0 it is one
+  per sandbox, never expires, and nothing revokes it short of the sandbox's
+  delete, which 311 §4 refuses. (v2's access tokens do expire, and the v2
+  driver gives one; see the Context.)
 
 ## Consequences
 
@@ -83,7 +96,8 @@ empty".
   discobox that hasn't learned this fails closed, refusing the URL,
   rather than sending the token anywhere. It must learn it (skip the header
   where the token is in the URL) before a driver that gives one serves it.
-- No driver gives one yet. Daytona's URLs (26-12-03-271 §4) can follow once
-  this is accepted, and the URL path of `credentialed-url` first runs
-  against a driver then; until then a stand-in edge proves it
+- No driver gives one yet. The daytona driver can move to signed preview
+  URLs once this is accepted, so a commit or a destroy revokes its
+  credentials, and the URL path of `credentialed-url` first runs against a
+  driver then; until then a stand-in edge proves it
   (`TestRefusedWithATokenInTheURL`).
