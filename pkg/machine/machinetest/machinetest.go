@@ -105,6 +105,13 @@ type Config struct {
 	// after a commit, of a machine still there, is the one that tells; a
 	// stand-in that keeps a deleted machine's credentials tells both.
 	Credentials func(ctx context.Context, inst machine.Instance) ([]string, error)
+	// GoneStatus is what a committed VM's URL answers a credential from
+	// before the commit, on a driver whose commit leaves that credential's
+	// machine gone, since its provider revokes no credential it signed
+	// (daytona: the commit forks the stopped machine and deletes it, and
+	// its provider answers 404 for a machine gone). Zero is 401, refused.
+	// Either way the request never reaches the guest.
+	GoneStatus int
 	// HostGuest, when set, says why the guest is no machine of its own: a
 	// stand-in whose guest is this host's process, on its network and its
 	// mounts. The suite then looks from inside it for nothing only a machine
@@ -848,6 +855,15 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 			none("once it is committed")
 			if reach {
 				for _, u := range urls {
+					// A header credential's provider may answer its gone
+					// VM otherwise than 401 (GoneStatus); a URL that holds
+					// the token is refused as any other.
+					if cfg.GoneStatus != 0 && !cred.InURL() {
+						if code, err := urlStatus(ctx, cfg.URLClient, u, cred); err != nil || code != cfg.GoneStatus {
+							t.Fatalf("GET %s of a committed VM with a credential from before: %d (failed to connect: %v), want %d", u, code, err != nil, cfg.GoneStatus)
+						}
+						continue
+					}
 					refused(ctx, t, cfg.URLClient, cred.InURL(), "of a committed VM with a credential from before", u, cred)
 				}
 				time.Sleep(5 * time.Second)
