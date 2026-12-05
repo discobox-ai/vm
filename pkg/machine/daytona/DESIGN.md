@@ -1,237 +1,171 @@
 # pkg/machine/daytona
 
-A VM is the sandbox its labels name, and the guest is reached through the
-toolbox's sessions. See [docs/drivers/daytona.md](../../../docs/drivers/daytona.md).
+A driver for Daytona's v2 platform (`https://api.daytona.com`), on which
+every Linux sandbox is a Firecracker microVM. It runs on every host OS: the
+hypervisor is Daytona's (ADR 26-11-03-676). ADR
+[26-12-03-271](../../../docs/adr/26-12-03-271-a-daytona-vm-is-a-v2-linux-sandbox-running-systemd-as-archil-does.md)
+(Proposed) records the decisions; this file records how they are carried out
+and what was seen on Daytona.
 
-Daytona's sandboxes sit behind a REST API (`https://app.daytona.io/api`,
-its OpenAPI document), with an in-guest API per sandbox, the toolbox, at the
-proxy URL Daytona reports for it (`toolboxProxyUrl`). The driver calls both
-with a client written from the OpenAPI documents, not Daytona's SDK. It has
-no agent in the guest and nothing on the host.
+Its first version (#263 before Dec 5, 2026) called Daytona's v0 API
+(`app.daytona.io`), where a Linux VM needs a `linux-vm` runner the
+organization had none of, so a VM was a container with no systemd. The
+owner's review of Dec 5 found v2, where every Linux sandbox is a VM; the
+driver was rewritten on it, along archil's lines.
 
-This is a first version. The conformance suite passes against Daytona
-itself (`TestConformance`, Dec 4, 2026: container sandboxes of Daytona's
-default snapshot in `us`, 14 subtests passed and 18 skipped for
-capabilities not reported), and against the fake in `daytona_test.go` and
-`fakeguest_test.go`, whose sandboxes run their commands on the host
-(`TestConformanceFakeAPI`).
+## How a VM is kept
 
-- **A driver makes its sandboxes in one region**, its configuration's
-  `region`, Daytona's `target` (`us`, `eu`), which is required, as archil's
-  and boxd's are. The region does not scope a pool: Daytona's API and its
-  sandbox names are the organization's, so a pool lists its VMs wherever
-  they are.
-- **A VM is the sandbox labeled with its pool and its name**
-  (`ai.discobox.vm.pool`, `ai.discobox.vm.instance`; `names.go`), named
-  `dvm-<pool>--<name>` when it is made, so a second create of the name is
-  refused (409, `machine.ErrExists`). Listing filters by the pool's label.
-- **A fresh VM** is a container sandbox of `Config.Base`, a Daytona
-  snapshot named in Daytona, or of Daytona's default snapshot
-  (`daytonaio/sandbox`) where it is empty (ADR 26-12-03-271 §1). Its size
-  is its snapshot's: Daytona refuses `cpu` and `memory` on a create from a
-  snapshot, so the driver reports no `Sizes` and sends none. Daytona
-  starts what it makes, so a create not
-  asked to start stops the sandbox again; one that fails after the sandbox
-  is made deletes it. Every sandbox is made with auto-stop off
-  (`autoStopInterval: 0`, against Daytona's default of 15 minutes),
-  auto-pause off (`autoPauseInterval: 0`, against the 60 minutes a Linux VM
-  gets when neither is given), auto-delete off (`-1`), and `public: false`.
-- **A commit is a snapshot, as boxd's is.** `Commit` snapshots the stopped
-  sandbox under the VM's own name (`POST /api/sandbox/{id}/snapshot`,
-  `dvm-<pool>--<name>`), waits for it to be active (`commitLimit`, 30
-  minutes), and deletes the sandbox: the snapshot is the committed VM.
-  Snapshots have no labels, so a pool's committed VMs are its active
-  snapshots of that prefix. A VM from one is a sandbox of the snapshot,
-  labeled with its source (`ai.discobox.vm.from`, `Instance.From`). A
-  committed VM reads stopped, attaches as `ErrNotRunning`, and refuses a
-  start (`ErrCommitted`). `Destroy` deletes its snapshot, and a sandbox's
-  `Destroy` deletes a snapshot of its name that isn't active yet, its own
-  commit in flight. A VM from another pool's committed VM is refused.
-- **Only a container.** A sandbox whose class (`sandboxClass`) isn't
-  `container` (a Linux VM, Windows), or that reports none, is deleted and
-  refused, naming its class, since the driver's capabilities are a
-  container's (ADR 26-12-03-271 §1). A container runs no systemd, and the
-  driver starts nothing in it.
-- **Power is Daytona's.** `started` reads running, `paused` and `pausing`
-  read paused, which Start resumes; anything else reads stopped. A start or
-  resume already under way is waited for, not asked again. Kill is a
-  forced stop (SIGKILL); Shutdown runs `sync` and then a stop. A machine's
-  watch reads the sandbox until it is no longer running or moving between
-  running states (`unknown` counts as running), and gives it up after a
-  minute of Daytona not answering.
-- **The guest's operations are toolbox sessions** (`guest.go`): one session
-  per process, the command started with `runAsync`. The command line is
-  boxd's: `sudo -n -H -u USER -- env -C DIR -- K=V... ARGV...`, every word
-  quoted, reading its stdin from a guest file.
-- **Every toolbox call names the toolbox release the client is written
-  against** (`X-Daytona-SDK-Version: 0.190.0`, `toolboxVersion`). To a
-  client that names none, the toolbox records a command's output with
-  stdout and stderr merged, and answers its logs as plain text; from
-  0.167.0 it answers JSON with the two apart. Logs in plain text fail the
-  exec (`TestLogsInPlainTextFail`) rather than pass merged output off as
-  stdout.
-- **Output streams, and is made whole at the end.** While the command
-  runs, `Wait` follows its log over a WebSocket (`.../logs?follow=true`):
-  binary messages of the log as written, each run of stdout or stderr after
-  a marker (`01 01 01`, `02 02 02`) that may be split across messages
-  (`demux`). Meanwhile it reads the command until it has an exit code, then
-  gives the stream `followGrace` (3 s) to end, closes it, and writes from
-  the command's full logs whatever the stream did not give. Daytona's
-  toolbox closes the stream about a second after a command ends, but not
-  always (two readers share its end-of-log signal), so the stream alone is
-  never trusted to be whole (`TestAStalledStreamLosesNothing`). The logs are
-  JSON strings, which carry a byte that isn't UTF-8 only as U+FFFD, so they
-  make text whole and nothing else: binary output comes through the stream
-  as it is, and a stream that stops early in it fails the exec rather than
-  end it with replacements (`REVIEW.md`).
-- **Exec's output is for text; files go through `cp`.** The stream marks
-  each run of stdout or stderr in-band, with `01 01 01` or `02 02 02`, so
-  output that holds either run is split at it as if it were a marker, and
-  those three bytes are lost. Text never holds them; binary data may (an
-  ELF file can). Daytona's toolbox frames its log that way, so the driver
-  can't tell the two apart. `CopyFrom` reads a file through the files API,
-  which carries any bytes.
-- **Stdin is staged, and a command starts once it is closed.** What a
-  caller writes is uploaded to `/var/tmp/dvm-stdin-*` as it is written;
-  `CloseStdin` starts the command reading it (or `/dev/null` where nothing
-  was written), and `Close` removes it. `machine.Run` always closes stdin,
-  so every caller through it gets its input, but a command sees none of it
-  until all of it has come, which an interactive program fed a line at a
-  time can't use. The toolbox's own input call (`.../command/{id}/input`)
-  takes text, and gives no end of input.
-- **Copies are a tar file in the guest's `/var/tmp`,** uploaded and
-  extracted, or made and downloaded, since the toolbox takes no binary
-  stdin. Info is `uname -m` and `hostname`.
-- **What is staged touches the guest's disk.** Stdin and a copy's tar sit
-  in `/var/tmp` until the command or the copy is done. A copy out's tar is
-  made with `umask 077`, so only its owner reads it. Staged stdin and a
-  copy in's tar are written by the toolbox's upload, with whatever mode it
-  gives them, so another user of the guest may read them meanwhile. A
-  directory of the driver's own (mode 0700) would close that, at the cost of
-  one more command before each upload; it isn't done.
-- **The key goes only where the definition's sends say**: the API below
-  `/api/`, and the toolbox below `https://proxy.app.daytona.io/toolbox/`, or
-  below `baseUrl`'s `/api/` and `/toolbox/` wherever `baseUrl` is set, even
-  to Daytona's own URL. A sandbox that reports any other toolbox URL is
-  refused, not called (`TestTheKeyGoesWhereTheDefinitionSays`,
-  `TestTheToolboxKeyGoesWhereTheDefinitionSays`).
-- **A 502, 503, or 504 is `machine.ErrUnavailable`,** and a 401 or 403
-  `machine.ErrUnauthorized`.
+- **A VM is a persistent sandbox** labeled `ai.discobox.vm.pool` and
+  `ai.discobox.vm.instance`, and named `dvm-<pool>--<name>` for someone
+  reading the dashboard (`names.go`). Daytona keeps labels but no name
+  unique (two creates of one name both succeeded, Dec 5, 2026), so the
+  oldest live sandbox labeled for a VM is the VM (`vms`), as on archil, and
+  a create that finds an older one once it has made its own gives way
+  (`ErrExists`) and removes its own.
+- **Persistent**, because Daytona stops, starts, pauses, and forks only a
+  persistent Linux sandbox, and keeps its disk across a stop.
+- **A lifecycle on every sandbox** (`vmLifecycle`). With none, Daytona
+  deletes a new sandbox 300 s after it is made; with a timeout and no action,
+  a persistent one is paused after 300 s; and the plan allows at most 86400 s
+  ("exceeds the organization's plan maximum"). So a VM runs at most 24 h
+  between starts, then is paused, which keeps its memory, and Start resumes
+  it, as a provider pause at a session's limit is. Every Start and Attach
+  restarts the countdown (`api.renew`). No idle expiry.
+- **A fresh VM** is a sandbox of the driver's base, an OCI image
+  (`Config.Base`, `Format: OCIImage`) pulled into the project once under a
+  name of its own (`baseImageName`, `POST /images`, replayed by a second
+  pull), or of Daytona's default image (`daytona-base`, Debian 13). It is
+  sized as asked: `cpu` and `cores_max` (cores of two vCPUs each) and
+  `memory_mib` and `memory_max_mib`, both the size asked for, so it never
+  boots bigger than it reports. Unsized, Daytona boots it at 16 cores.
+- **A committed VM is a stopped sandbox**, as on archil: nothing records
+  the commit (ADR 26-11-03-606). `Commit` forks the stopped sandbox (`POST
+  .../fork`, `memory: false`, about 3 s) under the VM's labels and fence and
+  deletes the sandbox, so the committed VM has an identity of its own and a
+  service token from before reaches a sandbox gone (see URLs). A VM created
+  from it is a fork of its disk too, which stands on its own: the committed
+  VM was deleted with its fork booting as before.
+- **Listing** is `GET /sandboxes/search` by labels (`GET /sandboxes` is not
+  served). It lags: a sandbox made was listed about 4 s later, and one
+  deleted listed for about 14 s more. A create, a commit, and a destroy wait
+  for it (`waitListed`), and a call given an instance reads its sandbox by
+  ID first, which never lags (`sandboxOf`).
 
-## Not done yet
+## The guest
 
-Each is refused or left off in `Capabilities` rather than faked. ADR
-[26-12-03-271](../../../docs/adr/26-12-03-271-a-daytona-vm-is-a-container-sandbox-and-a-commit-is-a-snapshot-of-it.md)
-(Proposed) decides which come next and how:
+- **systemd, as archil's** (`systemd.go`, ADR 26-11-20-447). Daytona's agent
+  is PID 1 (`init=/init` on the kernel's command line) and runs nothing of
+  the image's, so the driver runs systemd as PID 1 of a PID and mount
+  namespace of its own: archil's `systemdScript`, `enterScript`, and
+  `haltScript`, unchanged, started as the toolbox process named
+  `disco-vm-systemd`. Daytona has no supervisor to start it at boot, so
+  Create and every Start launch it; Daytona refuses a second live process of
+  the name (409 `NAME_CONFLICT`), so a start never runs two, and a resume
+  finds it still running. Create installs systemd with apt where the base
+  has none (`ensureScript`), under the VM's fence. Every guest operation
+  enters systemd's namespaces.
+- **Exec** is the toolbox's process API (`toolbox.go`): `POST .../processes`
+  with argv, environment, directory, and stdin open; stdin written in
+  base64 pieces and closed with `eof`; output followed as server-sent
+  events (`.../logs?follow=true&encoding=base64`), stdout and stderr apart,
+  exact bytes, and the exit code in the `state` event. A stream that breaks
+  is opened again from its last cursor (`Last-Event-ID`), and one silent for
+  20 s too, since one was seen to hang (`streamIdle`). Daytona keeps 8 MiB
+  of a process's output; a reader that falls further behind fails rather
+  than lose bytes.
+- **Copies** are tar over a process: in through stdin, out a chunk at a time
+  as the driver asks (`copyOutScript`, archil's), so nothing is sent that
+  Daytona might evict.
+- **The toolbox is called with a sandbox access token**, minted for that
+  sandbox with the `toolbox` operation alone (`api.accessToken`), never with
+  the key. The toolbox's host is per region (`proxy.ash-1.us-east.daytona.app`
+  for us-east), named by the API; only Daytona's API host is sent the key.
 
-- **Pause.** Daytona pauses only Linux VM sandboxes (`POST .../pause`), so
-  a container VM never pauses: it comes with Linux VM sandboxes, once the
-  organization has runners for them (ADR 26-12-03-271, Deferred).
-- **The service's URLs.** A preview URL (`https://{port}-{id}.{domain}`)
-  answers a token in `x-daytona-preview-token` that is one per sandbox and
-  never expires, which 26-11-17-311 §4 refuses. A signed preview URL
-  expires and can be expired early, but its secret is in its hostname,
-  which `Service.Credential` does not describe (ADR 26-12-03-271 §5);
-  26-12-04-945 (Proposed, #270) proposes the `Credential` that would.
-- **The egress fence.** `networkBlockAll`, `domainAllowList`, or
-  `networkAllowList`, one at a time; per-sandbox rules need Daytona's Tier 3
-  or 4, and Daytona's "essential services" are always reachable.
-- **Issued keys.** ADR 26-12-03-271 §6 plans a key per request (`POST
-  /api/api-keys`, expiring, without `manage:api_keys`); until it's built,
-  `IssueKey` is `ErrCannotIssue` and `Capabilities.Keys` reports none.
-- **Systemd.** A container's PID 1 is Daytona's agent, so systemd doesn't
-  run; started in namespaces of its own it reached `degraded` (Seen on
-  Daytona), archil's route, which the driver doesn't take yet.
+## The edge
+
+- **The fence** is Daytona's network policy, set at create and read back
+  until it is applied (it read pending for a couple of seconds, Dec 5,
+  2026): `block_all` for nothing beyond the VM, allowed domains and IPv4
+  ranges for a list. A change needs the policy's ETag (`If-Match`; 428
+  without). Root in the guest cannot loosen it.
+- **Not close-dns.** Under an allow list Daytona's resolver answers an
+  allowed name (an allowed example.com resolved and was reached), and Daytona
+  connects to nothing by name for the guest, so a fence that closes DNS
+  would cut its allowed names off. `Capabilities.Egress` lists none and
+  allow, and a fence asking for `CloseDNS` is refused.
+- **URLs.** `Service` gives the private preview URL of `guest.ServicePort`
+  (`POST .../ports/7302/preview-url`), which answers only a token in
+  `X-Daytona-Preview-Token`: none or a wrong one is a 401 before the guest,
+  and a stopped VM is not woken. The token is a sandbox access token minted
+  for that port alone, with no operation of the sandbox's (a toolbox call
+  with it was refused, 403), for 24 h, new at each call. It is both the
+  ingress URL, unless asked off (a label, since a preview URL has no such
+  setting), and the pool URL.
+
+## Not done
+
+Each is refused or left off in `Capabilities` rather than faked:
+
+- **Revoking a token.** Daytona's access tokens are JWTs it signs, with an
+  expiry, and nothing revokes one: rotating the sandbox's signing key left
+  them honored, after 70 s too. A commit gives the VM a new sandbox, so an
+  old token reaches a sandbox gone, which Daytona answers 404; a stopped
+  VM's answers 409. The conformance suite's `credentialed-url` wants 401
+  there, and fails on that line alone.
+- **Close-dns** (above).
+- **Issued keys.** v2 makes a project key only for a signed-in person's
+  session, and refuses an API key that asks (its API keys page). `IssueKey`
+  is `ErrCannotIssue`.
+- **Volumes.** v2 has disk volumes a sandbox mounts at a path, which could
+  be a data volume, and then `Upgrade`; not built. Daytona refuses to pause
+  a sandbox with volumes attached.
+- **Memory snapshots and a running fork.** They need `write:snapshots`,
+  which the organization's keys can't be given yet.
+- **Ports and networks.** A guest port is reached only at its preview URL;
+  `Dial` is `ErrUnsupported`, and a VM is placed on no network of the
+  caller's.
+- **Bare.** The guest holds `DAYTONA_SANDBOX_ID` and Daytona's daemon, and
+  nothing was checked that it holds no credential, so the driver claims
+  nothing (`BareNever`).
 
 ## Seen on Daytona
 
-On Dec 4, 2026, by hand and then by the conformance suite
-(`go tool task test:daytona`, which passed):
+On Dec 5, 2026, with discobox's sandbox base
+(`ghcr.io/discobox-ai/discobox-sandbox-base:v0.19.5`) in the default
+project, by hand:
 
-- The suite's runs: create, find by name (and a missing name not found),
-  list, start, stop, kill, destroy, exec as root and as another user, in a
-  directory, with variables, stdin, stdout and stderr apart, and exit
-  codes, and copies in and out, isolated and concurrent; and commit: a
-  write seen in VMs made from the committed VM, a copy of a copy, and the
-  committed VM listed and its name taken (17 subtests passed).
-- A commit is slow: the suite's first took about 7½ minutes to an active
-  snapshot and its VMs, a later one about 1½.
-- `sudo -n` and `env -C` work in Daytona's default snapshot, and the
-  toolbox proxy passes the driver's requests through.
-- Any OCI image makes a container snapshot (`POST /api/snapshots` with
-  `imageName`): discobox's sandbox base, archil's default, built in about
-  90 s and booted. Its PID 1 is Daytona's agent (`/usr/local/bin/daytona`),
-  so systemd, though installed, is `offline`. The container has every
-  capability (`CapEff` 000001ffffffffff, `cap_sys_admin` among them), and
-  systemd started as PID 1 of new PID and mount namespaces (`unshare
-  --pid --fork --mount --mount-proc`) reached `degraded`: running, with the
-  kernel filesystems' mounts and journald failed. So archil's route
-  (ADR 26-11-20-447) looks open here; the driver doesn't take it.
-- A deleted sandbox read 404 by its ID while the listing still showed it
-  half a second later, so `Destroy` waits for the listing too
-  (`api.listed`, `TestDestroyWaitsForTheListing`).
-- A sandbox just made read 404 by its name, while its ID found it: a VM
-  made started and attached at once by `internal/e2e` was not found. Every
-  call given an instance finds it by its ID first, and by its name where
-  the ID finds none (`findInstance`,
-  `TestAVMIsFoundByItsIDRightAfterItsCreate`).
-- `GET /api/sandbox` answers `{items, nextCursor}`.
-- A sandbox reports `sandboxClass`, and its `toolboxProxyUrl` in `us` is
-  `https://proxy.app.daytona.io/toolbox`.
-- A create with no snapshot makes a `container` sandbox, of
-  `daytonaio/sandbox:0.11.0`: the driver's default.
-- A create from a snapshot with `cpu` or `memory` is refused: "Cannot
-  specify Sandbox resources when using a snapshot" (400). A container
-  takes `autoStopInterval: 0`, `autoPauseInterval: 0` and
-  `autoDeleteInterval: -1`, and reads them back.
-- The toolbox downloads a guest file as the sandbox's own user, and
-  answers 403 "permission denied" for one that user can't open, so a copy
-  out's tar is given to it (`SUDO_USER`).
-- A delete was answered 200, and the sandbox read 404 at once after.
-- Daytona's shared Linux VM snapshots (`daytona-vm`, `daytona-vm-small`,
-  `-medium`, `-large`) were refused at create as "not available in region"
-  (400) in `us`, `eu` and `us-west-4`, and the driver passes that error on
-  and leaves nothing. A `linux-vm` snapshot of the organization's own was
-  refused too: "No runners are configured in region 'us' for sandbox
-  class 'linux-vm'" (400), the same in `us-west-4`, and `eu` "is not
-  available to the organization" (403). An organization runs Linux VMs
-  only where Daytona has given it VM runners, which a key can't change.
+- The organization's key works on v2 (`GET /api-keys/current`, 200), with
+  read, write, and delete on sandboxes, volumes, registries, secrets, and
+  images, and `read:limits`; no `write:snapshots`.
+- A sandbox is a VM: `Hypervisor detected: KVM`, its own 6.18 kernel, no
+  `/.dockerenv`, PID 1 Daytona's agent.
+- discobox's base pulled in 12 s and a sandbox of it ran in about 6 s;
+  archil's scripts gave `systemctl is-system-running` `running`, entered as
+  root and as `discobox` (uid 1000, its home).
+- Pause and resume kept a running VM's processes; its clock was within a
+  second of the host's after. Stop and start kept the disk; systemd needed
+  launching again.
+- A fork of a stopped VM took 3 s; the VM it came from was then deleted and
+  the fork booted with its files. `capture_image` (`POST
+  .../images`) refused a stopped VM ("image capture requires a running vm").
+- `allow_domains: [example.com]` let example.com through, refused
+  www.google.com, and left github.com unresolved.
+- From this host, each exec took about 2 s (TLS to Daytona's hosts was slow
+  here); the driver's calls reuse connections.
 
-Not understood yet: twice in `internal/e2e` (Dec 4, 2026), a VM a `run`
-had just made was not found by the next command (`stop`), neither by its
-name nor in the pool's listing. Each time it was `e2e-base`, made again
-under the name of a committed VM the previous test had removed. The same
-sequence by hand, four times, found it every time, and the conformance
-suite, which makes and finds VMs in one process, passed alongside it.
+## Started forks with a toolbox that never answers
+
+About one started fork in eight ran with a toolbox that never answered,
+from any client, its boot log as any other's (Dec 5, 2026: once in four
+copies started by the driver, and once in eight forks of a committed VM by
+hand; none in eight forks of a sandbox that never ran systemd). A restart
+(`POST .../restart`), or a stop and a start, brought it back. So a start
+or a create whose toolbox does not answer within a minute restarts the
+sandbox once (`guestMachine.ready`). Not reported to Daytona yet.
 
 ## Not checked against Daytona
 
-Each is read from Daytona's OpenAPI documents or from its last public
-source (v0.190.0, June 2026, after which its development went private), or
-assumed. Only the conformance suite against Daytona itself (`go tool task
-test:daytona`) will settle it:
-
-- `POST /api/sandbox` answers 409 to a name taken (the driver finds the
-  name first, so the suite didn't reach it).
-- A sandbox's name is at most 63 characters (`maxSandboxName`).
-- A snapshot of a Linux VM makes a `linux-vm` sandbox (no organization
-  could make one to see).
-- The mode the toolbox's upload gives a file (`POST /files/upload-v2`).
-- `autoPauseInterval: 0` is accepted on a `linux-vm` snapshot's create.
-- `GET /api/sandbox` answers `{items, nextCursor}`, pages by `cursor` and
-  `limit` (at most 200), and leaves out a sandbox in `error` unless asked
-  with `includeErroredDeleted` (OpenAPI `listSandboxes`, read Dec 4, 2026).
-  The fake pages two at a time under the conformance suite.
-- A command's `exitCode` is absent while it runs (in v0.190.0's source,
-  `*int` with `omitempty`).
-- The toolbox still behaves as v0.190.0's source does: the logs' JSON from
-  `X-Daytona-SDK-Version` 0.167.0, the stream's markers, and its close.
-- Daytona's toolbox proxy passes `X-Daytona-SDK-Version` and the WebSocket
-  upgrade through to the toolbox.
-- A base of the pool's own has `sudo` without a password and coreutils'
-  `env -C`, as Daytona's default snapshot does: every command runs
-  through them.
-- `POST .../start` resumes a paused sandbox.
-- A stop of a stopped sandbox is refused with an error, not accepted.
-- A toolbox's `toolboxProxyUrl` is `https://proxy.app.daytona.io/toolbox`
-  in every region (seen in `us`).
+- Whether a fence survives a stop and a start (Daytona says it applies the
+  policy at each start: `applied_start_id`).
+- `cpu_arch: arm64`.
+- How a commit's fork and its delete fare under load, or with a large disk.
