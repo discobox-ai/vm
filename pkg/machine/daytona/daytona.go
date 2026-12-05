@@ -269,7 +269,7 @@ func (d *Driver) create(ctx context.Context, spec machine.InstanceSpec, src *san
 	if err := d.waitListed(ctx, spec.Name, id, true); err != nil {
 		return machine.Instance{}, err
 	}
-	all, err := d.api.sandboxes(ctx, d.poolLabels(spec.Name))
+	all, err := d.listed(ctx, d.poolLabels(spec.Name))
 	if err != nil {
 		return machine.Instance{}, err
 	}
@@ -364,7 +364,7 @@ func (d *Driver) instance(name string, sb sandbox) machine.Instance {
 // instances reads the pool's VMs, a name's alone when name is not empty,
 // with their fences.
 func (d *Driver) instances(ctx context.Context, name string) ([]machine.Instance, error) {
-	all, err := d.api.sandboxes(ctx, d.poolLabels(name))
+	all, err := d.listed(ctx, d.poolLabels(name))
 	if err != nil {
 		return nil, fmt.Errorf("daytona: list sandboxes: %w", err)
 	}
@@ -425,7 +425,7 @@ func (d *Driver) sandboxOf(ctx context.Context, inst machine.Instance) (sandbox,
 			return sb, err
 		}
 	}
-	all, err := d.api.sandboxes(ctx, d.poolLabels(inst.Name))
+	all, err := d.listed(ctx, d.poolLabels(inst.Name))
 	if err != nil {
 		return sandbox{}, err
 	}
@@ -433,6 +433,34 @@ func (d *Driver) sandboxOf(ctx context.Context, inst machine.Instance) (sandbox,
 		return sb, nil
 	}
 	return sandbox{}, fmt.Errorf("daytona: VM %q: %w", inst.Name, machine.ErrNotFound)
+}
+
+// listed is Daytona's listing of the pool's sandboxes, a VM's alone with
+// its labels, each read again by its ID, which does not lag: the listing
+// was seen to show a sandbox deleted, and so read, after it had once left
+// it out (a VM destroyed was found again, Dec 5, 2026). A sandbox read gone
+// is dropped, and the rest are as the read has them.
+func (d *Driver) listed(ctx context.Context, labels map[string]string) ([]sandbox, error) {
+	all, err := d.api.sandboxes(ctx, labels)
+	if err != nil {
+		return nil, err
+	}
+	out := all[:0]
+	for _, sb := range all {
+		if !live(sb) {
+			continue
+		}
+		fresh, err := d.api.sandbox(ctx, sb.ID)
+		switch {
+		case isNotFound(err):
+			continue
+		case err != nil:
+			return nil, err
+		case live(fresh):
+			out = append(out, fresh)
+		}
+	}
+	return out, nil
 }
 
 // waitListed waits until Daytona's listing of the VM's sandboxes has the
@@ -469,7 +497,7 @@ func (d *Driver) Destroy(ctx context.Context, inst machine.Instance) error {
 	if valid := machine.ValidateName(inst.Name) == nil; !valid {
 		return nil
 	}
-	all, err := d.api.sandboxes(ctx, d.poolLabels(inst.Name))
+	all, err := d.listed(ctx, d.poolLabels(inst.Name))
 	if err != nil {
 		return err
 	}
