@@ -102,10 +102,10 @@ func TestSecretSends(t *testing.T) {
 			"control.green.us-west-2.aws.prod.archil.com:443")}}},
 		{"archil", `{"region":"aws-us-east-1","baseUrl":"https://archil.example:8443/v2/"}`, map[string][]machine.SecretSend{"apiKey": {
 			archil("/v2/api/", "archil.example:8443")}}},
-		{"daytona", `{"region":"us"}`, map[string][]machine.SecretSend{"apiKey": {
-			daytona("app.daytona.io:443", "/api/"), daytona("proxy.app.daytona.io:443", "/toolbox/")}}},
-		{"daytona", `{"region":"us","baseUrl":"https://daytona.example:8443/v2/"}`, map[string][]machine.SecretSend{"apiKey": {
-			daytona("daytona.example:8443", "/v2/api/"), daytona("daytona.example:8443", "/v2/toolbox/")}}},
+		{"daytona", `{"region":"us-east"}`, map[string][]machine.SecretSend{"apiKey": {
+			daytona("api.daytona.com:443", "/")}}},
+		{"daytona", `{"region":"us-east","baseUrl":"https://daytona.example:8443/v2/"}`, map[string][]machine.SecretSend{"apiKey": {
+			daytona("daytona.example:8443", "/v2/")}}},
 		{"fake", ``, map[string][]machine.SecretSend{"key": {}}},
 		{"docker", ``, map[string][]machine.SecretSend{}},
 	} {

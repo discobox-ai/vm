@@ -1,14 +1,22 @@
-// Package daytona is a driver for Daytona (https://daytona.io): sandboxes in
-// the cloud, behind Daytona's REST API. It runs on every host OS, because
-// the hypervisor is not on the host (ADR 26-11-03-676).
+// Package daytona is a driver for Daytona (https://daytona.com): Linux VMs
+// as sandboxes of Daytona's v2 platform, every one a Firecracker microVM,
+// behind its REST API (https://api.daytona.com). It runs on every host OS,
+// because the hypervisor is not on the host (ADR 26-11-03-676).
 //
-// A VM is the sandbox labeled with its pool and its name, and named
-// dvm-<pool>--<name> (names.go). A fresh VM is a container sandbox of the
-// driver's base, a Daytona snapshot (machine.Config.Base), or of Daytona's
-// default snapshot, which is one (ADR 26-12-03-271 §1). The guest's
-// operations are command lines over the toolbox's
-// sessions, Daytona's in-guest API (guest.go). See DESIGN.md for what this
-// first version does not do yet.
+// A VM is the persistent sandbox labeled with its pool and its name, and
+// named dvm-<pool>--<name> (names.go). A fresh VM is a sandbox of the
+// driver's base, an OCI image (machine.Config.Base) Daytona pulls into the
+// project once, or of Daytona's default image. A committed VM is a stopped
+// sandbox, which Daytona does not tell from any other: that it is committed
+// is the caller's to record. A VM created from one is a fork of its disk,
+// which stands on its own: the committed VM can be destroyed after.
+//
+// Daytona's agent is the VM's PID 1 and runs nothing of the image's, so the
+// driver runs systemd as PID 1 of namespaces of its own, as archil's does,
+// installed with apt at Create where the base has none, and started at
+// every start (systemd.go, ADR 26-11-20-447). The guest's operations are
+// the toolbox's processes, entering systemd's namespaces (guest.go). See
+// DESIGN.md for what Daytona does not offer.
 package daytona
 
 import (
@@ -17,11 +25,10 @@ import (
 	"fmt"
 	"io"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
-	"github.com/discobox-ai/vm/pkg/guest"
+	"github.com/discobox-ai/vm/internal/fsutil"
 	"github.com/discobox-ai/vm/pkg/machine"
 )
 
@@ -34,13 +41,14 @@ func init() {
 }
 
 const (
-	// waitLimit bounds each wait for a sandbox to change state.
+	// waitLimit bounds each wait for a sandbox to change status.
 	waitLimit = 10 * time.Minute
-	// commitLimit bounds a commit's wait for its snapshot, which copies
-	// the sandbox's filesystem.
-	commitLimit = 30 * time.Minute
 	// pollEvery is how often a wait reads the sandbox again.
 	pollEvery = time.Second
+	// listLimit bounds a wait for Daytona's listing to catch up with a
+	// create or a delete, which it lagged by about 4 s and 14 s (Dec 5,
+	// 2026).
+	listLimit = 2 * time.Minute
 )
 
 // Driver is the daytona driver.
@@ -48,19 +56,16 @@ type Driver struct {
 	api    *api
 	pool   string
 	region string
-	// base is the Daytona snapshot a fresh VM is made from; empty is
-	// Daytona's default, a container.
+	// base is the OCI image a fresh VM runs; empty is Daytona's default.
 	base string
 	// poll is pollEvery, shorter in a test.
 	poll time.Duration
-	// followGrace is followGrace, shorter in a test.
-	followGrace time.Duration
 }
 
 var _ machine.Driver = (*Driver)(nil)
 
 // New returns a driver for cfg's pool (machine.DefaultPool when empty)
-// whose fresh VMs are made from cfg.Base, in the region its configuration
+// whose fresh VMs run cfg.Base, in the region its configuration
 // (cfg.DriverConfig) names, and that calls Daytona with the key cfg.Keys
 // answers on each call. It calls nothing until it is used.
 func New(cfg machine.Config) (*Driver, error) {
@@ -76,111 +81,102 @@ func New(cfg machine.Config) (*Driver, error) {
 	if pool == "" {
 		pool = machine.DefaultPool
 	}
-	return &Driver{api: newAPI(conf, cfg.Keys, cfg.HTTPTransport()), pool: pool, region: conf.Region, base: cfg.Base, poll: pollEvery, followGrace: followGrace}, nil
+	return &Driver{api: newAPI(conf, cfg.Keys, cfg.HTTPTransport()), pool: pool, region: conf.Region, base: cfg.Base, poll: pollEvery}, nil
 }
 
 func (*Driver) Name() string { return "daytona" }
 
-// Capabilities are this first version's: a container sandbox made (fresh,
-// or from a committed VM), listed, started,
-// stopped, committed, and destroyed, and reached through its toolbox.
-// Pause, the egress fence, and the service's URLs are not done yet
-// (DESIGN.md).
 func (*Driver) Capabilities() machine.Capabilities {
 	return machine.Capabilities{
 		GuestOS: []machine.OS{machine.Linux},
-		Commit:  true,
 		Keys:    machine.KeyCapabilities{Mode: machine.KeysNone},
+		// Daytona's network policy, outside the VM: block_all for nothing,
+		// allowed domains and IPv4 ranges for a list (edge.go). Not
+		// close-dns: Daytona's resolver answers an allowed name (an
+		// allowed example.com resolved and was reached, Dec 5, 2026), and
+		// Daytona connects to nothing by name for the guest, so a fence
+		// that closes DNS would cut its allowed names off too.
+		Egress: []machine.EgressFence{machine.EgressNone, machine.EgressAllow},
+		// A committed VM is its stopped sandbox, and a copy a fork of its
+		// disk.
+		Commit: true,
+		// A pause is Daytona's (POST .../pause), which keeps the VM's
+		// memory, and Start's resume restores it; the guest's clock was
+		// within a second of the host's after one (Dec 5, 2026).
+		Pause: true,
+		// A preview URL answers only a token Service mints: the ingress
+		// URL, unless asked off, and the pool URL either way.
+		URLs: machine.URLCapabilities{Ingress: machine.URLOptional, Pool: machine.URLAlways, Credential: true},
 	}
 }
 
 // Check lists the pool's sandboxes, which needs a key.
 func (d *Driver) Check(ctx context.Context) error {
-	_, err := d.api.sandboxes(ctx, d.poolLabels())
+	_, err := d.api.sandboxes(ctx, d.poolLabels(""))
 	return err
 }
 
-// Install is not offered: a fresh VM is made from a Daytona snapshot.
+// Install is not offered: a fresh VM runs the driver's base instead.
 func (*Driver) Install(context.Context, machine.InstallSpec, string) (machine.Instance, error) {
-	return machine.Instance{}, fmt.Errorf("daytona: a fresh VM is made from a Daytona snapshot instead: %w", machine.ErrUnsupported)
+	return machine.Instance{}, fmt.Errorf("daytona: a fresh VM runs an OCI image instead: %w", machine.ErrUnsupported)
 }
 
-// Create makes the VM's sandbox, which Daytona starts, and stops it unless
-// spec.Start asks for it running. A create that fails after the sandbox is
-// made deletes it.
+// Create makes the VM's sandbox, fresh from the base or a fork of
+// spec.From's, labeled as the VM, at its size, with its fence in place;
+// has systemd run in it, under its fence, installed where a fresh one's
+// base has none; and stops it, or, with spec.Start, leaves it running,
+// systemd launched, as Start does. A create that fails removes what it
+// made.
 func (d *Driver) Create(ctx context.Context, spec machine.InstanceSpec) (machine.Instance, error) {
 	if err := d.refuse(spec); err != nil {
 		return machine.Instance{}, err
 	}
-	if _, err := d.Instance(ctx, spec.Name); err == nil {
-		return machine.Instance{}, fmt.Errorf("daytona: VM %s: %w", spec.Name, machine.ErrExists)
+	if _, err := d.sandboxOf(ctx, machine.Instance{Name: spec.Name}); err == nil {
+		return machine.Instance{}, fmt.Errorf("daytona: a VM named %q: %w", spec.Name, machine.ErrExists)
 	} else if !errors.Is(err, machine.ErrNotFound) {
 		return machine.Instance{}, err
 	}
-	base, labels := d.base, d.labels(spec.Name)
+	var src *sandbox
 	if spec.From != nil {
-		// A VM from a committed one is a sandbox of its snapshot.
-		snap, err := d.findCommitted(ctx, spec.From.Name)
+		from, err := d.source(ctx, *spec.From, spec.CPUs, spec.Memory)
 		if err != nil {
 			return machine.Instance{}, err
 		}
-		base, labels[labelFrom] = snap.Name, spec.From.Name
+		src = &from
 	}
-	sb, err := d.api.createSandbox(ctx, createSandbox{
-		Name:               d.sandboxName(spec.Name),
-		Snapshot:           base,
-		Labels:             labels,
-		Target:             d.region,
-		AutoStopInterval:   0,
-		AutoPauseInterval:  0,
-		AutoDeleteInterval: -1,
-	})
-	if isConflict(err) {
-		return machine.Instance{}, fmt.Errorf("daytona: VM %s: %w", spec.Name, machine.ErrExists)
-	}
+	made := ""
+	inst, err := d.create(ctx, spec, src, &made)
 	if err != nil {
-		return machine.Instance{}, fmt.Errorf("daytona: create %s: %w", spec.Name, err)
-	}
-	// undo deletes the sandbox and waits for it to go: Daytona deletes in
-	// the background, and a create that fails leaves nothing listed.
-	undo := func(cause error) (machine.Instance, error) {
-		ctx := context.WithoutCancel(ctx)
-		if err := d.api.deleteSandbox(ctx, sb.ID); err != nil && !isNotFound(err) {
-			return machine.Instance{}, fmt.Errorf("%w (and its sandbox %s is left: %w)", cause, sb.ID, err)
+		if made != "" {
+			undoCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
+			defer cancel()
+			derr := d.removeSandbox(undoCtx, made)
+			if derr == nil {
+				// The listing lags a delete: a VM whose create failed is
+				// not listed after.
+				derr = d.waitListed(undoCtx, spec.Name, made, false)
+			}
+			if derr != nil {
+				return machine.Instance{}, fmt.Errorf("%w (and its sandbox %s may be left: %w)", err, made, derr)
+			}
 		}
-		if err := d.waitGone(ctx, sb.ID); err != nil {
-			return machine.Instance{}, fmt.Errorf("%w (and its sandbox %s may be left: %w)", cause, sb.ID, err)
-		}
-		return machine.Instance{}, cause
+		return machine.Instance{}, err
 	}
-	if sb, err = d.waitFor(ctx, sb.ID, stateStarted); err != nil {
-		return undo(fmt.Errorf("daytona: create %s: %w", spec.Name, err))
-	}
-	if sb.Class != classContainer {
-		// The base is a snapshot of a Linux VM or of Windows, or Daytona
-		// didn't say: a VM is a container sandbox, whose capabilities are
-		// the driver's (ADR 26-12-03-271 §1).
-		return undo(fmt.Errorf("daytona: create %s: base %q makes a sandbox of class %q, not %s: %w", spec.Name, base, sb.Class, classContainer, machine.ErrUnsupported))
-	}
-	if spec.Start == nil {
-		if err := d.api.stop(ctx, sb.ID, false); err != nil {
-			return undo(fmt.Errorf("daytona: create %s: stop: %w", spec.Name, err))
-		}
-		if sb, err = d.waitFor(ctx, sb.ID, stateStopped); err != nil {
-			return undo(fmt.Errorf("daytona: create %s: %w", spec.Name, err))
-		}
-	}
-	return d.instance(sb), nil
+	return inst, nil
 }
 
-// refuse refuses what this version's Capabilities do not list, before
-// anything is made.
+// refuse refuses what the driver does not do, before anything is made.
 func (d *Driver) refuse(spec machine.InstanceSpec) error {
 	if err := machine.ValidateName(spec.Name); err != nil {
 		return err
 	}
+	if err := d.checkName(spec.Name); err != nil {
+		return err
+	}
 	caps := d.Capabilities()
 	switch {
+	case spec.Start != nil && spec.Start.GUI:
+		return fmt.Errorf("daytona: a window on the guest's display: %w", machine.ErrUnsupported)
 	case spec.From != nil && machine.OtherPool(spec.From.Pool, d.pool):
 		return fmt.Errorf("daytona: a VM from another pool's (%s): %w", spec.From.Pool, machine.ErrUnsupported)
 	case len(spec.Forwards) > 0:
@@ -190,347 +186,565 @@ func (d *Driver) refuse(spec machine.InstanceSpec) error {
 	case len(spec.Networks) > 0:
 		return fmt.Errorf("daytona: networks: %w", machine.ErrUnsupported)
 	case !caps.Fences(spec.Egress):
-		return fmt.Errorf("daytona: an egress fence: %w", machine.ErrUnsupported)
+		return fmt.Errorf("daytona: a fence of %+v: %w", *spec.Egress, machine.ErrUnsupported)
 	case spec.Data != nil:
 		return fmt.Errorf("daytona: a data volume: %w", machine.ErrUnsupported)
 	case spec.Cache != nil:
 		return fmt.Errorf("daytona: a cache volume: %w", machine.ErrUnsupported)
-	case spec.Start != nil && spec.Start.GUI:
-		return fmt.Errorf("daytona: a window: %w", machine.ErrUnsupported)
 	}
-	if len(d.sandboxName(spec.Name)) > maxSandboxName {
-		return fmt.Errorf("daytona: VM name %q is too long beside pool %q: a sandbox's name is at most %d characters", spec.Name, d.pool, maxSandboxName)
+	if err := checkFence(spec.Egress); err != nil {
+		return err
 	}
-	return spec.URLs.Check(caps.URLs)
+	if err := spec.URLs.Check(caps.URLs); err != nil {
+		return fmt.Errorf("daytona: %w", err)
+	}
+	return nil
 }
 
-// Instance is the pool's VM of a name: the sandbox of its name, labeled as
-// the pool's.
-func (d *Driver) Instance(ctx context.Context, name string) (machine.Instance, error) {
-	sb, err := d.find(ctx, name)
-	if errors.Is(err, machine.ErrNotFound) {
-		snap, cerr := d.findCommitted(ctx, name)
-		if cerr != nil {
-			return machine.Instance{}, cerr
-		}
-		return d.committed(snap), nil
+// source is the sandbox of the committed VM a VM is made from, refused
+// unless a fork of it is one: stopped, and of the size asked for (zero is
+// any), since a fork keeps its source's.
+func (d *Driver) source(ctx context.Context, from machine.Instance, cpus int, memory uint64) (sandbox, error) {
+	if from.GuestOS != "" && from.GuestOS != machine.Linux {
+		return sandbox{}, fmt.Errorf("daytona: VM %s is %s, and daytona's are linux: %w", from.Name, from.GuestOS, machine.ErrUnsupported)
 	}
+	sb, err := d.sandboxOf(ctx, from)
+	switch {
+	case err != nil:
+		return sb, err
+	case sb.Status != statusStopped:
+		return sb, fmt.Errorf("daytona: a VM is made from a stopped one; %s is %s", from.Name, sb.Status)
+	case (cpus != 0 && cpus != sb.vcpus()) || (memory != 0 && memory>>20 != sb.memory()>>20):
+		return sb, fmt.Errorf("daytona: a VM made from %s has its size, %d vCPUs and %d MiB: %w", from.Name, sb.vcpus(), sb.memory()>>20, machine.ErrUnsupported)
+	}
+	return sb, nil
+}
+
+func (d *Driver) create(ctx context.Context, spec machine.InstanceSpec, src *sandbox, made *string) (machine.Instance, error) {
+	name, labels := d.sandboxName(spec.Name), d.labels(spec)
+	var id string
+	if src == nil {
+		image, err := d.baseImage(ctx)
+		if err != nil {
+			return machine.Instance{}, err
+		}
+		body := createSandbox{
+			Name: name, Image: image, Labels: labels, Region: d.region, Persistent: true,
+			Lifecycle: vmLifecycle, Network: rulesOf(spec.Egress), IdempotencyKey: fsutil.RandomHex(16),
+		}
+		if spec.CPUs > 0 {
+			body.CPU = float64(spec.CPUs) / 2
+			body.CoresMax = body.CPU
+		}
+		if spec.Memory > 0 {
+			body.MemoryMiB = spec.Memory >> 20
+			body.MemoryMaxMiB = body.MemoryMiB
+		}
+		op, err := d.api.createSandbox(ctx, body)
+		if err != nil {
+			return machine.Instance{}, fmt.Errorf("daytona: create a sandbox of %s: %w", d.baseName(), err)
+		}
+		id, *made = op.ID, op.ID
+	} else {
+		var err error
+		if id, err = d.api.fork(ctx, src.ID, name); err != nil {
+			return machine.Instance{}, fmt.Errorf("daytona: fork %s: %w", spec.From.Name, err)
+		}
+		*made = id
+		// A fork carries none of its source's labels (seen Dec 5, 2026),
+		// and Daytona takes no labels with one.
+		if err := d.api.setLabels(ctx, id, labels); err != nil {
+			return machine.Instance{}, fmt.Errorf("daytona: label %s: %w", name, err)
+		}
+		if _, err := waitFor(ctx, d.api, id, d.poll, statusStopped); err != nil {
+			return machine.Instance{}, err
+		}
+		if err := d.api.renew(ctx, id); err != nil {
+			return machine.Instance{}, fmt.Errorf("daytona: %s's lifecycle: %w", name, err)
+		}
+	}
+	// Two creates of a name both passed their checks: the older sandbox is
+	// the VM, and the other's create gives way. The listing lags a create,
+	// so it is waited for first.
+	if err := d.waitListed(ctx, spec.Name, id, true); err != nil {
+		return machine.Instance{}, err
+	}
+	all, err := d.api.sandboxes(ctx, d.poolLabels(spec.Name))
 	if err != nil {
 		return machine.Instance{}, err
 	}
-	return d.instance(sb), nil
-}
-
-// findCommitted is the active snapshot of a committed VM, or
-// machine.ErrNotFound.
-func (d *Driver) findCommitted(ctx context.Context, name string) (snapshot, error) {
-	if machine.ValidateName(name) != nil {
-		return snapshot{}, fmt.Errorf("daytona: VM %s: %w", name, machine.ErrNotFound)
+	if vm, ok := d.vms(all)[spec.Name]; ok && vm.ID != id {
+		return machine.Instance{}, fmt.Errorf("daytona: a VM named %q: %w", spec.Name, machine.ErrExists)
 	}
-	snap, ok, err := d.api.snapshotNamed(ctx, d.sandboxName(name))
-	switch {
-	case err != nil:
-		return snapshot{}, err
-	case !ok || snap.State != snapshotActive:
-		return snapshot{}, fmt.Errorf("daytona: VM %s: %w", name, machine.ErrNotFound)
-	}
-	return snap, nil
-}
-
-// refuseCommitted is machine.ErrCommitted where inst is a committed VM,
-// which has no sandbox to run, and err otherwise.
-func (d *Driver) refuseCommitted(ctx context.Context, inst machine.Instance, err error) error {
-	if !errors.Is(err, machine.ErrNotFound) {
-		return err
-	}
-	if snap, cerr := d.findCommitted(ctx, inst.Name); cerr == nil && (inst.ID == "" || snap.ID == inst.ID) {
-		return fmt.Errorf("daytona: VM %s is a snapshot: %w", inst.Name, machine.ErrCommitted)
-	}
-	return err
-}
-
-// find is the sandbox of a VM, or machine.ErrNotFound.
-func (d *Driver) find(ctx context.Context, name string) (sandbox, error) {
-	if machine.ValidateName(name) != nil {
-		return sandbox{}, fmt.Errorf("daytona: VM %s: %w", name, machine.ErrNotFound)
-	}
-	sb, err := d.api.sandbox(ctx, d.sandboxName(name))
-	if isNotFound(err) || err == nil && (!d.ours(sb, name) || sb.State == stateDestroyed) {
-		return sandbox{}, fmt.Errorf("daytona: VM %s: %w", name, machine.ErrNotFound)
-	}
-	return sb, err
-}
-
-// findInstance is the sandbox of inst: by its ID where it has one, since
-// Daytona's lookup by name lagged a create (a VM made and attached at once
-// read not found by its name, seen Dec 4, 2026), and by its name where the
-// ID finds none (a committed VM's ID is its snapshot's).
-func (d *Driver) findInstance(ctx context.Context, inst machine.Instance) (sandbox, error) {
-	if inst.ID != "" && machine.ValidateName(inst.Name) == nil {
-		sb, err := d.api.sandbox(ctx, inst.ID)
-		switch {
-		case err == nil && d.ours(sb, inst.Name) && sb.State != stateDestroyed:
-			return sb, nil
-		case err != nil && !isNotFound(err):
-			return sandbox{}, err
-		}
-	}
-	return d.find(ctx, inst.Name)
-}
-
-// Instances lists the pool's VMs: its sandboxes, by their labels.
-func (d *Driver) Instances(ctx context.Context) ([]machine.Instance, error) {
-	sbs, err := d.api.sandboxes(ctx, d.poolLabels())
+	fence, err := d.setFence(ctx, id, spec.Egress)
 	if err != nil {
-		return nil, err
+		return machine.Instance{}, fmt.Errorf("daytona: fence %s: %w", spec.Name, err)
+	}
+	if src != nil {
+		// A fork stays stopped; it carries its source's systemd.
+		if spec.Start == nil {
+			return d.read(ctx, id, spec.Name, fence)
+		}
+		inst, err := d.read(ctx, id, spec.Name, fence)
+		if err != nil {
+			return inst, err
+		}
+		if _, err := d.Start(ctx, inst, *spec.Start); err != nil {
+			return machine.Instance{}, err
+		}
+		return d.read(ctx, id, spec.Name, fence)
+	}
+	sb, err := waitFor(ctx, d.api, id, d.poll, statusRunning)
+	if err != nil {
+		return machine.Instance{}, err
+	}
+	// Under the fence: a base without systemd that can't reach its mirror
+	// fails here.
+	m := newMachine(d.api, sb, spec.Name, d.poll)
+	if err := m.ready(ctx); err != nil {
+		return machine.Instance{}, err
+	}
+	if err := m.ensureSystemd(ctx, spec.Egress != nil); err != nil {
+		return machine.Instance{}, err
+	}
+	if err := m.launchSystemd(ctx); err != nil {
+		return machine.Instance{}, err
+	}
+	if spec.Start == nil {
+		if err := d.stopAndWait(ctx, id); err != nil {
+			return machine.Instance{}, err
+		}
+	} else if spec.Start.Console != nil {
+		fmt.Fprintf(spec.Start.Console, "daytona: %s (%s) is running\n", spec.Name, name)
+	}
+	return d.read(ctx, id, spec.Name, fence)
+}
+
+// read is the VM of a sandbox, as Daytona has it now, with the fence it
+// holds.
+func (d *Driver) read(ctx context.Context, id, name string, fence *machine.Egress) (machine.Instance, error) {
+	sb, err := d.api.sandbox(ctx, id)
+	if err != nil {
+		return machine.Instance{}, err
+	}
+	inst := d.instance(name, sb)
+	inst.Egress = fence
+	return inst, nil
+}
+
+// baseImage is the project image a fresh VM is made of: the base, pulled
+// once into the project under a name of its own (baseImageName), or "" for
+// Daytona's default.
+func (d *Driver) baseImage(ctx context.Context) (string, error) {
+	if d.base == "" {
+		return "", nil
+	}
+	img, err := d.api.pullImage(ctx, baseImageName(d.base), d.base)
+	if err != nil {
+		return "", fmt.Errorf("daytona: pull %s into the project: %w", d.base, err)
+	}
+	return img.ID, nil
+}
+
+func (d *Driver) baseName() string {
+	if d.base == "" {
+		return "Daytona's default image"
+	}
+	return d.base
+}
+
+// instance is a VM as its sandbox reports it, without its fence.
+func (d *Driver) instance(name string, sb sandbox) machine.Instance {
+	return machine.Instance{
+		ID: sb.ID, Name: name, Pool: d.pool, From: sb.Labels[labelFrom], GuestOS: machine.Linux,
+		CPUs: sb.vcpus(), Memory: sb.memory(), Created: sb.Created,
+	}
+}
+
+// instances reads the pool's VMs, a name's alone when name is not empty,
+// with their fences.
+func (d *Driver) instances(ctx context.Context, name string) ([]machine.Instance, error) {
+	all, err := d.api.sandboxes(ctx, d.poolLabels(name))
+	if err != nil {
+		return nil, fmt.Errorf("daytona: list sandboxes: %w", err)
 	}
 	var out []machine.Instance
-	for _, sb := range sbs {
-		name := sb.Labels[labelInstance]
-		if sb.State == stateDestroyed || !d.ours(sb, name) {
+	for n, sb := range d.vms(all) {
+		inst := d.instance(n, sb)
+		fence, err := d.fence(ctx, sb.ID)
+		if isNotFound(err) {
 			continue
 		}
-		out = append(out, d.instance(sb))
-	}
-	// The pool's committed VMs: its active snapshots. One that shares its
-	// name with a sandbox is a commit in flight, which only its sandbox
-	// stands for.
-	snaps, err := d.api.snapshots(ctx, d.sandboxName(""))
-	if err != nil {
-		return nil, err
-	}
-	for _, snap := range snaps {
-		name := strings.TrimPrefix(snap.Name, d.sandboxName(""))
-		if snap.State != snapshotActive || machine.ValidateName(name) != nil ||
-			slices.ContainsFunc(out, func(i machine.Instance) bool { return i.Name == name }) {
-			continue
+		if err != nil {
+			return nil, err
 		}
-		out = append(out, d.committed(snap))
+		inst.Egress = fence
+		out = append(out, inst)
 	}
-	slices.SortFunc(out, func(a, b machine.Instance) int { return strings.Compare(a.Name, b.Name) })
+	slices.SortFunc(out, func(a, b machine.Instance) int {
+		if c := a.Created.Compare(b.Created); c != 0 {
+			return c
+		}
+		return strings.Compare(a.Name, b.Name)
+	})
 	return out, nil
 }
 
-// Destroy deletes the VM's sandbox, and returns once Daytona no longer has
-// it. One already gone is not an error.
-func (d *Driver) Destroy(ctx context.Context, inst machine.Instance) error {
-	sb, err := d.findInstance(ctx, inst)
-	if errors.Is(err, machine.ErrNotFound) {
-		return d.destroyCommitted(ctx, inst)
+func (d *Driver) Instance(ctx context.Context, name string) (machine.Instance, error) {
+	if machine.ValidateName(name) != nil {
+		return machine.Instance{}, fmt.Errorf("daytona: VM %q: %w", name, machine.ErrNotFound)
 	}
+	all, err := d.instances(ctx, name)
 	if err != nil {
-		return err
+		return machine.Instance{}, err
 	}
-	// A snapshot of the name active before the sandbox goes is a Commit
-	// that finished, the committed VM, which stays. Anything else is the
-	// sandbox's own Commit in flight, which nothing lists, and goes with
-	// it, even if it turns active meanwhile, as boxd's does.
-	before, ok, err := d.api.snapshotNamed(ctx, d.sandboxName(inst.Name))
-	if err != nil {
-		return err
+	if len(all) == 0 {
+		return machine.Instance{}, fmt.Errorf("daytona: VM %q: %w", name, machine.ErrNotFound)
 	}
-	committed := ok && before.State == snapshotActive
-	if err := d.api.deleteSandbox(ctx, sb.ID); err != nil && !isNotFound(err) {
-		return fmt.Errorf("daytona: destroy %s: %w", inst.Name, err)
-	}
-	if err := d.waitGone(ctx, sb.ID); err != nil {
-		return err
-	}
-	if committed {
-		return nil
-	}
-	snap, ok, err := d.api.snapshotNamed(ctx, d.sandboxName(inst.Name))
-	if err != nil || !ok {
-		return err
-	}
-	return d.deleteSnapshot(ctx, inst.Name, snap.ID)
+	return all[0], nil
 }
 
-// destroyCommitted deletes a committed VM's snapshot, and returns once
-// Daytona no longer lists it; one already gone is not an error. A VM made
-// from it keeps a filesystem of its own (a sandbox is made from a snapshot,
-// not over it; not seen on Daytona).
-func (d *Driver) destroyCommitted(ctx context.Context, inst machine.Instance) error {
-	// A name no VM can have has no snapshot to delete.
-	if valid := machine.ValidateName(inst.Name) == nil; !valid {
-		return nil
-	}
-	snap, ok, err := d.api.snapshotNamed(ctx, d.sandboxName(inst.Name))
-	if err != nil || !ok || inst.ID != "" && snap.ID != inst.ID {
-		return err
-	}
-	return d.deleteSnapshot(ctx, inst.Name, snap.ID)
+func (d *Driver) Instances(ctx context.Context) ([]machine.Instance, error) {
+	return d.instances(ctx, "")
 }
 
-// deleteSnapshot deletes a snapshot and waits, up to waitLimit, until the
-// listing no longer has it.
-func (d *Driver) deleteSnapshot(ctx context.Context, name, id string) error {
-	if err := d.api.deleteSnapshot(ctx, id); err != nil && !isNotFound(err) {
-		return fmt.Errorf("daytona: destroy %s: delete its snapshot: %w", name, err)
+// sandboxOf is the sandbox that is the VM: by the instance's ID where it has
+// one and Daytona still has it, live and labeled as the VM, since a read by
+// ID never lags; else the oldest live sandbox labeled for it (vms), or
+// machine.ErrNotFound.
+func (d *Driver) sandboxOf(ctx context.Context, inst machine.Instance) (sandbox, error) {
+	if machine.ValidateName(inst.Name) != nil {
+		return sandbox{}, fmt.Errorf("daytona: VM %q: %w", inst.Name, machine.ErrNotFound)
 	}
-	ctx, cancel := context.WithTimeout(ctx, waitLimit)
+	if inst.ID != "" {
+		sb, err := d.api.sandbox(ctx, inst.ID)
+		switch {
+		case err == nil && live(sb) && sb.Labels[labelPool] == d.pool && sb.Labels[labelInstance] == inst.Name:
+			return sb, nil
+		case err != nil && !isNotFound(err):
+			return sb, err
+		}
+	}
+	all, err := d.api.sandboxes(ctx, d.poolLabels(inst.Name))
+	if err != nil {
+		return sandbox{}, err
+	}
+	if sb, ok := d.vms(all)[inst.Name]; ok {
+		return sb, nil
+	}
+	return sandbox{}, fmt.Errorf("daytona: VM %q: %w", inst.Name, machine.ErrNotFound)
+}
+
+// waitListed waits until Daytona's listing of the VM's sandboxes has the
+// sandbox id, live (listed), or does not (!listed).
+func (d *Driver) waitListed(ctx context.Context, name, id string, listed bool) error {
+	ctx, cancel := context.WithTimeout(ctx, listLimit)
 	defer cancel()
 	for {
-		_, ok, err := d.api.snapshotNamed(ctx, d.sandboxName(name))
-		if err != nil || !ok {
+		all, err := d.api.sandboxes(ctx, d.poolLabels(name))
+		if err != nil {
 			return err
+		}
+		has := slices.ContainsFunc(all, func(sb sandbox) bool { return sb.ID == id && live(sb) })
+		if has == listed {
+			return nil
 		}
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("daytona: destroy %s: its snapshot is still listed: %w", name, ctx.Err())
+			if listed {
+				return fmt.Errorf("daytona: Daytona's listing does not show sandbox %s yet: %w", id, ctx.Err())
+			}
+			return fmt.Errorf("daytona: Daytona's listing still shows sandbox %s: %w", id, ctx.Err())
 		case <-time.After(d.poll):
 		}
 	}
 }
 
-// Boot starts a stopped VM and returns once Daytona says it runs. A paused
-// one is machine.ErrPaused: Start alone resumes it.
-func (d *Driver) Boot(ctx context.Context, inst machine.Instance, opts machine.BootOptions) (machine.Machine, error) {
-	sb, err := d.findInstance(ctx, inst)
-	if err != nil {
-		return nil, d.refuseCommitted(ctx, inst, err)
+// Destroy deletes every sandbox labeled for the VM, the VM's own last, and
+// returns once Daytona no longer lists them. A VM already gone is not an
+// error. A VM made from it is a fork that stands on its own, so a
+// committed VM is destroyed whatever was made from it.
+func (d *Driver) Destroy(ctx context.Context, inst machine.Instance) error {
+	// A name no VM can have has nothing to destroy.
+	if valid := machine.ValidateName(inst.Name) == nil; !valid {
+		return nil
 	}
-	if paused(sb.State) {
-		return nil, fmt.Errorf("daytona: VM %s: %w", inst.Name, machine.ErrPaused)
+	all, err := d.api.sandboxes(ctx, d.poolLabels(inst.Name))
+	if err != nil {
+		return err
+	}
+	vm, isVM := d.vms(all)[inst.Name]
+	var order []sandbox
+	for _, sb := range all {
+		if live(sb) && sb.Labels[labelPool] == d.pool && (!isVM || sb.ID != vm.ID) {
+			order = append(order, sb)
+		}
+	}
+	if isVM {
+		order = append(order, vm)
+	}
+	if !isVM && inst.ID != "" {
+		// The listing lags a create: a VM made a moment ago may be read by
+		// its ID alone.
+		if sb, err := d.api.sandbox(ctx, inst.ID); err == nil && live(sb) && sb.Labels[labelPool] == d.pool && sb.Labels[labelInstance] == inst.Name {
+			order = append(order, sb)
+		}
+	}
+	for _, sb := range order {
+		if err := d.removeSandbox(ctx, sb.ID); err != nil {
+			return fmt.Errorf("daytona: destroy %s: %w", inst.Name, err)
+		}
+	}
+	for _, sb := range order {
+		if err := d.waitListed(ctx, inst.Name, sb.ID, false); err != nil {
+			return fmt.Errorf("daytona: destroy %s: %w", inst.Name, err)
+		}
+	}
+	return nil
+}
+
+// removeSandbox deletes a sandbox and waits until Daytona reads it deleted,
+// or gone. A running one is deleted as it is: nothing of it is kept.
+func (d *Driver) removeSandbox(ctx context.Context, id string) error {
+	if err := d.api.deleteSandbox(ctx, id); err != nil && !isNotFound(err) {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, waitLimit)
+	defer cancel()
+	for {
+		sb, err := d.api.sandbox(ctx, id)
+		switch {
+		case isNotFound(err) || err == nil && sb.Status == statusDeleted:
+			return nil
+		case err != nil:
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("sandbox %s is still %s: %w", id, sb.Status, ctx.Err())
+		case <-time.After(d.poll):
+		}
+	}
+}
+
+// stopAndWait stops a sandbox that runs and waits until it has. A running
+// one has systemd killed and its writes flushed first (haltScript); a
+// guest that does not answer is stopped all the same.
+func (d *Driver) stopAndWait(ctx context.Context, id string) error {
+	sb, err := d.api.sandbox(ctx, id)
+	if err != nil {
+		return err
+	}
+	switch sb.Status {
+	case statusStopped:
+		return nil
+	case statusStopping:
+	default:
+		m := newMachine(d.api, sb, sb.Labels[labelInstance], d.poll)
+		if sb.Status == statusRunning {
+			m.haltQuietly(ctx)
+		}
+		if err := m.stopSandbox(ctx); err != nil {
+			return err
+		}
+	}
+	_, err = waitFor(ctx, d.api, id, d.poll, statusStopped)
+	return err
+}
+
+// starting are the statuses of a sandbox on its way to running of its own.
+var starting = map[string]bool{"queued": true, "pending": true, "assigned": true, "booting": true}
+
+// waitFor reads the sandbox until it is in one of states, and fails on a
+// failed, lost, or deleted sandbox, or after waitLimit.
+func waitFor(ctx context.Context, a *api, id string, poll time.Duration, states ...string) (sandbox, error) {
+	ctx, cancel := context.WithTimeout(ctx, waitLimit)
+	defer cancel()
+	for {
+		sb, err := a.sandbox(ctx, id)
+		switch {
+		case err != nil:
+			return sb, err
+		case slices.Contains(states, sb.Status):
+			return sb, nil
+		case sb.Status == statusFailed || sb.Status == statusLost || !live(sb):
+			return sb, fmt.Errorf("daytona: sandbox %s is %s, not %s: %s", id, sb.Status, strings.Join(states, " or "), sb.Error)
+		}
+		select {
+		case <-ctx.Done():
+			return sb, fmt.Errorf("daytona: sandbox %s is still %s, not %s: %w", id, sb.Status, strings.Join(states, " or "), ctx.Err())
+		case <-time.After(poll):
+		}
+	}
+}
+
+// Start starts the stopped sandbox, or resumes one paused, waits until it
+// runs, restarts its timeout's countdown, and has systemd run in it, which
+// a resume finds still running and a start launches again, waiting until
+// it is launched, not for its boot to finish. Daytona runs the sandbox, so
+// Boot is Start. A committed VM is not refused: Daytona can't tell it from
+// any stopped one, and the caller never starts one.
+func (d *Driver) Start(ctx context.Context, inst machine.Instance, opts machine.BootOptions) (machine.Machine, error) {
+	if opts.GUI {
+		return nil, fmt.Errorf("daytona: a window on the guest's display: %w", machine.ErrUnsupported)
+	}
+	sb, err := d.sandboxOf(ctx, inst)
+	if err != nil {
+		return nil, err
+	}
+	if sb.Status == statusStopping || sb.Status == statusPausing {
+		if sb, err = waitFor(ctx, d.api, sb.ID, d.poll, statusStopped, statusPaused); err != nil {
+			return nil, err
+		}
+	}
+	switch {
+	case sb.Status == statusPaused:
+		if err := d.api.resume(ctx, sb.ID); err != nil {
+			return nil, fmt.Errorf("daytona: resume %s: %w", inst.Name, err)
+		}
+	case sb.Status == statusRunning || starting[sb.Status]:
+	default:
+		if err := d.api.start(ctx, sb.ID); err != nil {
+			return nil, fmt.Errorf("daytona: start %s: %w", inst.Name, err)
+		}
+	}
+	if sb, err = waitFor(ctx, d.api, sb.ID, d.poll, statusRunning); err != nil {
+		return nil, err
+	}
+	if err := d.api.renew(ctx, sb.ID); err != nil {
+		return nil, fmt.Errorf("daytona: %s's lifecycle: %w", inst.Name, err)
+	}
+	if opts.Console != nil {
+		fmt.Fprintf(opts.Console, "daytona: %s (%s) is running\n", inst.Name, sb.Name)
+	}
+	m := newMachine(d.api, sb, inst.Name, d.poll)
+	if err := m.ready(ctx); err != nil {
+		return nil, err
+	}
+	// One whose systemd is not launched is not left running.
+	if err := m.launchSystemd(ctx); err != nil {
+		stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
+		defer cancel()
+		_ = d.stopAndWait(stopCtx, sb.ID)
+		return nil, err
+	}
+	return m, nil
+}
+
+// Boot is Start, since Daytona runs the sandbox, but for one paused (or
+// pausing), which is machine.ErrPaused: it is held, and Start resumes it.
+func (d *Driver) Boot(ctx context.Context, inst machine.Instance, opts machine.BootOptions) (machine.Machine, error) {
+	sb, err := d.sandboxOf(ctx, inst)
+	if err != nil {
+		return nil, err
+	}
+	if sb.Status == statusPaused || sb.Status == statusPausing {
+		return nil, fmt.Errorf("daytona: %s is %s: %w", inst.Name, sb.Status, machine.ErrPaused)
 	}
 	return d.Start(ctx, inst, opts)
 }
 
-// Start starts a stopped VM, or resumes a paused one, and returns once
-// Daytona says it runs. The machine outlives this process: Daytona holds
-// it.
-func (d *Driver) Start(ctx context.Context, inst machine.Instance, opts machine.BootOptions) (machine.Machine, error) {
-	if opts.GUI {
-		return nil, fmt.Errorf("daytona: a window: %w", machine.ErrUnsupported)
-	}
-	sb, err := d.findInstance(ctx, inst)
-	if err != nil {
-		return nil, d.refuseCommitted(ctx, inst, err)
-	}
-	if sb.State != stateStarted {
-		// A start or resume already under way is waited for, not asked
-		// again.
-		if !starting[sb.State] {
-			if err := d.api.start(ctx, sb.ID); err != nil {
-				return nil, fmt.Errorf("daytona: start %s: %w", inst.Name, err)
-			}
-		}
-		if sb, err = d.waitFor(ctx, sb.ID, stateStarted); err != nil {
-			return nil, fmt.Errorf("daytona: start %s: %w", inst.Name, err)
-		}
-	}
-	return d.machine(sb), nil
-}
-
-// State is the sandbox's power state as Daytona has it: started is running,
-// paused or pausing is paused, and anything else is stopped, as a committed
-// VM is.
+// State is the sandbox's as Daytona has it: running, paused (or pausing),
+// which Start resumes, or else stopped. A VM gone is stopped.
 func (d *Driver) State(ctx context.Context, inst machine.Instance) (machine.State, error) {
-	sb, err := d.findInstance(ctx, inst)
-	if err != nil {
-		// A committed VM reads stopped: it never runs.
-		if errors.Is(d.refuseCommitted(ctx, inst, err), machine.ErrCommitted) {
-			return machine.StateStopped, nil
-		}
+	sb, err := d.sandboxOf(ctx, inst)
+	switch {
+	case errors.Is(err, machine.ErrNotFound):
+		return machine.StateStopped, nil
+	case err != nil:
 		return "", err
 	}
-	switch {
-	case sb.State == stateStarted:
+	switch sb.Status {
+	case statusRunning:
 		return machine.StateRunning, nil
-	case paused(sb.State):
+	case statusPaused, statusPausing:
 		return machine.StatePaused, nil
 	}
 	return machine.StateStopped, nil
 }
 
-// Attach is the VM's running machine, machine.ErrNotRunning (a committed
-// VM's too), or machine.ErrPaused.
+// Attach is the running sandbox's machine, and restarts its timeout's
+// countdown. One paused (or pausing) is machine.ErrPaused, and is left
+// paused: Start alone resumes it.
 func (d *Driver) Attach(ctx context.Context, inst machine.Instance) (machine.Machine, error) {
-	sb, err := d.findInstance(ctx, inst)
-	if err != nil {
-		// A committed VM is not running, and never will be.
-		if err := d.refuseCommitted(ctx, inst, err); errors.Is(err, machine.ErrCommitted) {
-			return nil, fmt.Errorf("%w: %w", machine.ErrNotRunning, err)
-		}
+	sb, err := d.sandboxOf(ctx, inst)
+	switch {
+	case errors.Is(err, machine.ErrNotFound):
+		return nil, fmt.Errorf("daytona: %s is gone: %w", inst.Name, machine.ErrNotRunning)
+	case err != nil:
 		return nil, err
 	}
-	switch {
-	case sb.State == stateStarted:
-		return d.machine(sb), nil
-	case paused(sb.State):
-		return nil, fmt.Errorf("daytona: VM %s: %w", inst.Name, machine.ErrPaused)
+	switch sb.Status {
+	case statusRunning:
+	case statusPaused, statusPausing:
+		return nil, fmt.Errorf("daytona: %s is %s: %w", inst.Name, sb.Status, machine.ErrPaused)
+	default:
+		return nil, fmt.Errorf("daytona: %s is %s: %w", inst.Name, sb.Status, machine.ErrNotRunning)
 	}
-	return nil, fmt.Errorf("daytona: VM %s: %w", inst.Name, machine.ErrNotRunning)
+	if err := d.api.renew(ctx, sb.ID); err != nil {
+		return nil, fmt.Errorf("daytona: %s's lifecycle: %w", inst.Name, err)
+	}
+	return newMachine(d.api, sb, inst.Name, d.poll), nil
 }
 
-// starting are the states of a sandbox on its way to started of its own.
-var starting = map[string]bool{
-	"creating": true, "restoring": true, "starting": true, "resuming": true,
-	"pulling_snapshot": true, "pending_build": true, "building_snapshot": true,
-}
-
-func paused(state string) bool { return state == statePaused || state == statePausing }
-
-// Commit snapshots the stopped VM's sandbox under its own name
-// (dvm-<pool>--<name>), waits for the snapshot to be active, and deletes the
-// sandbox: the snapshot is the committed VM, listed, found by its name, and
-// what VMs created from it are made of (ADR 26-12-03-271 §3). A running VM
-// is refused, and so is a committed one, which has no sandbox.
+// Commit makes the stopped VM's disk the committed VM: a fork of its
+// sandbox, labeled as the VM, holding its fence, and the sandbox itself
+// deleted, so the committed VM has an identity of its own. Daytona revokes
+// no token it signed, and a service token names its sandbox: a token from
+// before reaches a sandbox gone (404, Dec 5, 2026), never the committed
+// VM, even if it ran again. A fork of a stopped sandbox took 3 s. A VM
+// created from the committed one is a fork of its disk too. Nothing records
+// the commit (ADR 26-11-03-606).
 func (d *Driver) Commit(ctx context.Context, inst machine.Instance) (machine.Instance, error) {
-	sb, err := d.findInstance(ctx, inst)
+	sb, err := d.sandboxOf(ctx, inst)
 	if err != nil {
-		return machine.Instance{}, d.refuseCommitted(ctx, inst, err)
+		return machine.Instance{}, err
 	}
-	if sb.State != stateStopped {
-		return machine.Instance{}, fmt.Errorf("daytona: commit needs a stopped VM; %s is %s", inst.Name, sb.State)
+	if sb.Status != statusStopped {
+		return machine.Instance{}, fmt.Errorf("daytona: commit needs a stopped VM; %s is %s", inst.Name, sb.Status)
 	}
-	name := d.sandboxName(inst.Name)
-	// A snapshot of the name already there is a commit of this VM that
-	// failed or was given up (one that finished deleted the sandbox): it
-	// goes, so this one can take the name.
-	if old, ok, err := d.api.snapshotNamed(ctx, name); err != nil {
-		return machine.Instance{}, fmt.Errorf("daytona: commit %s: %w", inst.Name, err)
-	} else if ok {
-		if err := d.deleteSnapshot(ctx, inst.Name, old.ID); err != nil {
-			return machine.Instance{}, fmt.Errorf("daytona: commit %s: a failed commit's snapshot: %w", inst.Name, err)
-		}
-	}
-	if err := d.api.snapshotSandbox(ctx, sb.ID, name); err != nil {
-		return machine.Instance{}, fmt.Errorf("daytona: commit %s: %w", inst.Name, err)
-	}
-	snap, err := d.waitSnapshot(ctx, name)
+	fence, err := d.fence(ctx, sb.ID)
 	if err != nil {
+		return machine.Instance{}, err
+	}
+	id, err := d.api.fork(ctx, sb.ID, d.sandboxName(inst.Name))
+	if err != nil {
+		return machine.Instance{}, fmt.Errorf("daytona: commit %s: fork it: %w", inst.Name, err)
+	}
+	// Until the old sandbox goes it is the older, so the VM; a commit that
+	// fails leaves it so, and the fork is removed.
+	undo := func(cause error) (machine.Instance, error) {
+		undoCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
+		defer cancel()
+		if err := d.removeSandbox(undoCtx, id); err != nil {
+			return machine.Instance{}, fmt.Errorf("%w (and its fork %s may be left: %w)", cause, id, err)
+		}
+		return machine.Instance{}, cause
+	}
+	if err := d.api.setLabels(ctx, id, sb.Labels); err != nil {
+		return undo(fmt.Errorf("daytona: commit %s: label its fork: %w", inst.Name, err))
+	}
+	if _, err := waitFor(ctx, d.api, id, d.poll, statusStopped); err != nil {
+		return undo(fmt.Errorf("daytona: commit %s: %w", inst.Name, err))
+	}
+	if err := d.api.renew(ctx, id); err != nil {
+		return undo(fmt.Errorf("daytona: commit %s: its fork's lifecycle: %w", inst.Name, err))
+	}
+	if _, err := d.setFence(ctx, id, fence); err != nil {
+		return undo(fmt.Errorf("daytona: commit %s: fence its fork: %w", inst.Name, err))
+	}
+	if err := d.waitListed(ctx, inst.Name, id, true); err != nil {
+		return undo(fmt.Errorf("daytona: commit %s: %w", inst.Name, err))
+	}
+	// The fork is the VM's disk now. A delete that fails leaves the old
+	// sandbox the VM, as it was; Destroy removes both.
+	if err := d.removeSandbox(ctx, sb.ID); err != nil {
+		return machine.Instance{}, fmt.Errorf("daytona: commit %s: delete its old sandbox: %w", inst.Name, err)
+	}
+	if err := d.waitListed(ctx, inst.Name, sb.ID, false); err != nil {
 		return machine.Instance{}, fmt.Errorf("daytona: commit %s: %w", inst.Name, err)
 	}
-	// The snapshot is the VM now. A sandbox a delete that fails leaves is
-	// removed with it (Destroy).
-	if err := d.api.deleteSandbox(ctx, sb.ID); err == nil || isNotFound(err) {
-		_ = d.waitGone(ctx, sb.ID)
-	}
-	return d.committed(snap), nil
-}
-
-// waitSnapshot reads the snapshot of name until it is active, and fails on
-// an error state or after commitLimit.
-func (d *Driver) waitSnapshot(ctx context.Context, name string) (snapshot, error) {
-	ctx, cancel := context.WithTimeout(ctx, commitLimit)
-	defer cancel()
-	for {
-		snap, ok, err := d.api.snapshotNamed(ctx, name)
-		switch {
-		case err != nil:
-			return snap, err
-		case ok && snap.State == snapshotActive:
-			return snap, nil
-		case ok && (snap.State == "error" || snap.State == "build_failed"):
-			return snap, fmt.Errorf("snapshot %s is %s: %s", name, snap.State, snap.ErrorReason)
-		}
-		select {
-		case <-ctx.Done():
-			return snap, fmt.Errorf("snapshot %s is still %q, not active: %w", name, snap.State, ctx.Err())
-		case <-time.After(d.poll):
-		}
-	}
+	return d.read(ctx, id, inst.Name, fence)
 }
 
 // Upgrade is refused: the driver lists no data volume to keep across one.
@@ -538,7 +752,7 @@ func (*Driver) Upgrade(context.Context, machine.Instance, *machine.Instance) (ma
 	return machine.Instance{}, fmt.Errorf("daytona: an upgrade needs a data volume: %w", machine.ErrUnsupported)
 }
 
-// View is unsupported: Daytona shows no guest's desktop.
+// View is unsupported: the driver opens no window on a guest's desktop.
 func (*Driver) View(context.Context, machine.Instance, string) error {
 	return fmt.Errorf("daytona: a window: %w", machine.ErrUnsupported)
 }
@@ -546,20 +760,6 @@ func (*Driver) View(context.Context, machine.Instance, string) error {
 // ViewInstall is unsupported: there is no install.
 func (*Driver) ViewInstall(context.Context, string, string, io.Writer) error {
 	return fmt.Errorf("daytona: a window: %w", machine.ErrUnsupported)
-}
-
-// Listen is guest.ServicePort on every address of the guest's.
-func (*Driver) Listen(context.Context, machine.Instance) (string, error) {
-	return "tcp:0.0.0.0:" + strconv.FormatUint(uint64(guest.ServicePort), 10), nil
-}
-
-// Service gives no URL yet: Capabilities.URLs is never for both scopes
-// (DESIGN.md).
-func (d *Driver) Service(ctx context.Context, inst machine.Instance) (machine.Service, error) {
-	if _, err := d.findInstance(ctx, inst); err != nil {
-		return machine.Service{}, d.refuseCommitted(ctx, inst, err)
-	}
-	return machine.Service{}, nil
 }
 
 // Caches lists none: no cache volume.
@@ -573,12 +773,12 @@ func (*Driver) DeleteCache(context.Context, string) error {
 	return fmt.Errorf("daytona: a cache volume: %w", machine.ErrUnsupported)
 }
 
-// IssueKey is not done yet. Daytona can make a key that expires and can't
-// make keys (POST /api/api-keys, expiresAt and permissions without
-// manage:api_keys), reaching the whole organization: ADR 26-12-03-271 §6
-// proposes issuing one.
+// IssueKey can't: Daytona v2 makes a project API key only for a signed-in
+// person's session, and refuses an API key that asks (401; "Management
+// routes that act on behalf of a person ... reject API keys", its API keys
+// page, read Dec 5, 2026).
 func (*Driver) IssueKey(context.Context, machine.IssueRequest) (machine.Key, error) {
-	return machine.Key{}, fmt.Errorf("daytona: issuing keys: %w", machine.ErrCannotIssue)
+	return machine.Key{}, fmt.Errorf("daytona: Daytona makes keys only for a signed-in person: %w", machine.ErrCannotIssue)
 }
 
 // IssuedKeys is none.
@@ -587,85 +787,4 @@ func (*Driver) IssuedKeys(context.Context, string) ([]machine.Key, error) { retu
 // RevokeKey has issued nothing to revoke.
 func (*Driver) RevokeKey(context.Context, machine.Key) error {
 	return fmt.Errorf("daytona: it issues no keys: %w", machine.ErrCannotIssue)
-}
-
-// instance is a VM as its sandbox reports it.
-func (d *Driver) instance(sb sandbox) machine.Instance {
-	return machine.Instance{
-		ID:      sb.ID,
-		Name:    sb.Labels[labelInstance],
-		Pool:    d.pool,
-		From:    sb.Labels[labelFrom],
-		GuestOS: machine.Linux,
-		CPUs:    sb.CPU,
-		Memory:  sb.MemoryGiB << 30,
-		Created: sb.CreatedAt,
-	}
-}
-
-// committed is a committed VM as its snapshot reports it.
-func (d *Driver) committed(snap snapshot) machine.Instance {
-	return machine.Instance{
-		ID:      snap.ID,
-		Name:    strings.TrimPrefix(snap.Name, d.sandboxName("")),
-		Pool:    d.pool,
-		GuestOS: machine.Linux,
-		CPUs:    snap.CPU,
-		Memory:  snap.MemoryGiB << 30,
-		Created: snap.CreatedAt,
-	}
-}
-
-// waitFor reads the sandbox until it is in state, and fails on an error
-// state, on its going, or after waitLimit.
-func (d *Driver) waitFor(ctx context.Context, id, state string) (sandbox, error) {
-	ctx, cancel := context.WithTimeout(ctx, waitLimit)
-	defer cancel()
-	for {
-		sb, err := d.api.sandbox(ctx, id)
-		switch {
-		case err != nil:
-			return sb, err
-		case sb.State == state:
-			return sb, nil
-		case sb.State == stateError || sb.State == "build_failed" || sb.State == stateDestroyed:
-			return sb, fmt.Errorf("sandbox %s is %s, not %s: %s", id, sb.State, state, sb.ErrorReason)
-		}
-		select {
-		case <-ctx.Done():
-			return sb, fmt.Errorf("sandbox %s is still %s, not %s: %w", id, sb.State, state, ctx.Err())
-		case <-time.After(d.poll):
-		}
-	}
-}
-
-// waitGone reads the sandbox until Daytona no longer has it, or reports it
-// destroyed, and its listing no longer shows it (api.listed), for up to
-// waitLimit: a sandbox read gone may still be listed, and a VM destroyed
-// is not listed after.
-func (d *Driver) waitGone(ctx context.Context, id string) error {
-	ctx, cancel := context.WithTimeout(ctx, waitLimit)
-	defer cancel()
-	for {
-		sb, err := d.api.sandbox(ctx, id)
-		gone := isNotFound(err) || err == nil && sb.State == stateDestroyed
-		switch {
-		case err != nil && !isNotFound(err):
-			return err
-		case gone:
-			listed, err := d.api.listed(ctx, id)
-			if err != nil {
-				return err
-			}
-			if !listed {
-				return nil
-			}
-			sb.State = "still listed"
-		}
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("daytona: sandbox %s is still %s: %w", id, sb.State, ctx.Err())
-		case <-time.After(d.poll):
-		}
-	}
 }
