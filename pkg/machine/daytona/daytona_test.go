@@ -435,3 +435,45 @@ func TestAFailedStartIsTakenBack(t *testing.T) {
 	}
 	refuse(false, false)
 }
+
+// TestDestroyReportsAFailedRead: a VM the listing does not show yet is
+// read by its ID, and a read that fails for any reason but not found fails
+// the destroy, leaving the VM to destroy again, rather than report it gone.
+func TestDestroyReportsAFailedRead(t *testing.T) {
+	f := newFakeAPI(t, t.TempDir())
+	d := f.driver(t, "p", "")
+	ctx := t.Context()
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The listing lags as it does a create, and the read by ID fails.
+	f.mu.Lock()
+	var sb *fakeSandbox
+	for _, s := range f.sandboxes {
+		if s.id == inst.ID {
+			sb = s
+		}
+	}
+	sb.listedFrom = time.Now().Add(time.Hour)
+	f.failRead = inst.ID
+	f.mu.Unlock()
+	if err := d.Destroy(ctx, inst); err == nil {
+		t.Fatal("a destroy whose read failed reported the VM gone")
+	}
+	f.mu.Lock()
+	left := sb.status
+	f.failRead = ""
+	f.mu.Unlock()
+	if left == statusDeleted {
+		t.Fatal("the VM is deleted, yet the destroy failed")
+	}
+	if err := d.Destroy(ctx, inst); err != nil {
+		t.Fatalf("destroy again, the listing still lagging: %v", err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if sb.status != statusDeleted {
+		t.Fatalf("the VM is %s after the destroy", sb.status)
+	}
+}
