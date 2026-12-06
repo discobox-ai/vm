@@ -513,8 +513,14 @@ func (d *Driver) Destroy(ctx context.Context, inst machine.Instance) error {
 	}
 	if !isVM && inst.ID != "" {
 		// The listing lags a create: a VM made a moment ago may be read by
-		// its ID alone.
-		if sb, err := d.api.sandbox(ctx, inst.ID); err == nil && live(sb) && sb.Labels[labelPool] == d.pool && sb.Labels[labelInstance] == inst.Name {
+		// its ID alone. Only Daytona's not found is a VM gone; a read that
+		// fails otherwise may leave the VM, so it fails the destroy.
+		sb, err := d.api.sandbox(ctx, inst.ID)
+		switch {
+		case isNotFound(err):
+		case err != nil:
+			return fmt.Errorf("daytona: destroy %s: read sandbox %s: %w", inst.Name, inst.ID, err)
+		case live(sb) && sb.Labels[labelPool] == d.pool && sb.Labels[labelInstance] == inst.Name:
 			order = append(order, sb)
 		}
 	}

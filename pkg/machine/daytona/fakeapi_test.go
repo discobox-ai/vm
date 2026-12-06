@@ -65,6 +65,8 @@ type fakeAPI struct {
 	refuseRenew bool
 	// refuseStop answers every stop 503.
 	refuseStop bool
+	// failRead answers every read of the sandbox of this ID 500.
+	failRead string
 	// relist lists a deleted sandbox again, as it was, for good, as
 	// Daytona's search was seen to after once leaving it out.
 	relist bool
@@ -401,6 +403,10 @@ func (f *fakeAPI) createSandbox(w http.ResponseWriter, r *http.Request) {
 func (f *fakeAPI) getSandbox(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.failRead != "" && r.PathValue("id") == f.failRead {
+		fail(w, http.StatusInternalServerError, "INTERNAL_SERVER_ERROR", "the read failed")
+		return
+	}
 	if s := f.sandbox(w, r); s != nil {
 		reply(w, http.StatusOK, f.withToolbox(s))
 	}
