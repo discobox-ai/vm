@@ -6,6 +6,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -306,5 +307,50 @@ func TestAttachOutlivesARefusedRenew(t *testing.T) {
 	}
 	if code, err := machine.Run(ctx, m, machine.ExecRequest{Argv: []string{"true"}}, nil, nil, nil); err != nil || code != 0 {
 		t.Fatalf("exec: %d, %v", code, err)
+	}
+}
+
+// TestConcurrentCommitsConverge: two commits of one stopped VM each fork
+// it, and both return the one committed VM, the oldest fork; the other
+// fork and the old sandbox are gone.
+func TestConcurrentCommitsConverge(t *testing.T) {
+	f := newFakeAPI(t, t.TempDir())
+	f.lag = 100 * time.Millisecond
+	d := f.driver(t, "p", "")
+	ctx := t.Context()
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var (
+		wg   sync.WaitGroup
+		got  [2]machine.Instance
+		errs [2]error
+	)
+	for i := range got {
+		wg.Go(func() { got[i], errs[i] = d.Commit(ctx, inst) })
+	}
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("commit %d: %v", i, err)
+		}
+	}
+	if got[0].ID != got[1].ID {
+		t.Fatalf("the commits returned %s and %s, want one VM", got[0].ID, got[1].ID)
+	}
+	f.mu.Lock()
+	var live []string
+	for _, s := range f.sandboxes {
+		if s.status != statusDeleted {
+			live = append(live, s.id)
+		}
+	}
+	f.mu.Unlock()
+	if len(live) != 1 || live[0] != got[0].ID {
+		t.Fatalf("left %v, want %s alone", live, got[0].ID)
+	}
+	if found, err := d.Instance(ctx, "a"); err != nil || found.ID != got[0].ID {
+		t.Fatalf("the VM is %+v, %v, want %s", found, err, got[0].ID)
 	}
 }
