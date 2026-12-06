@@ -40,6 +40,22 @@ its own binary: `machine.Config.ShimCommand` names it, and that subcommand
 makes the same driver and calls `local.ShimMain`. So an embedder ships one
 binary, and its VMs outlive it.
 
+## A stop is in order, and a forced one is bounded
+
+`Engine.Stop` asks the guest to power off (`Booted.Shutdown`), and kills the
+machine only if it will not answer or not stop within the timeout, or the
+caller's ctx ends first: a hard stop is a dirty unmount, and a VM committed
+from one is not trustworthy. The kill, there and where `Start` stops a guest
+it could not tell, gets its own budget of a minute, detached from the
+caller's ctx so a caller whose ctx just ended still gets one, and bounded so
+that whatever a driver's `Kill` waits on, `Stop` returns at most that long
+after the earlier of its timeout and its ctx's end. The engine waits for the
+kill itself, so the bound holds for a `Kill` that ignores its ctx (vz's and
+libkrun's wait for their VM to end), which is left to finish on its own. A
+kill that does not finish in it is an error saying the machine may still be
+running; a paused instance `Stop` resumed has its state read past the
+caller's ctx too, so one forced off after that ctx ended is told so.
+
 ## Every instance has one service, at an ingress URL and a pool URL
 
 The driver, not the caller or a committed VM, picks where an instance's one
