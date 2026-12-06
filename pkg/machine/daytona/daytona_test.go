@@ -4,7 +4,12 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -475,5 +480,76 @@ func TestDestroyReportsAFailedRead(t *testing.T) {
 	defer f.mu.Unlock()
 	if sb.status != statusDeleted {
 		t.Fatalf("the VM is %s after the destroy", sb.status)
+	}
+}
+
+// failingWriter fails every write.
+type failingWriter struct{}
+
+func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("the disk is full") }
+
+// TestAWriteErrorFailsWait: a process whose output can't be written still
+// has its output read to the end, and Wait returns the write's error, not
+// a bare exit 0.
+func TestAWriteErrorFailsWait(t *testing.T) {
+	f := newFakeAPI(t, t.TempDir())
+	d := f.driver(t, "p", "")
+	ctx := t.Context()
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "a", Start: &machine.BootOptions{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := d.Attach(ctx, inst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = machine.Run(ctx, m, machine.ExecRequest{Argv: []string{"echo", "hi"}}, nil, failingWriter{}, nil)
+	if err == nil || !strings.Contains(err.Error(), "the disk is full") {
+		t.Fatalf("exec into a writer that fails: %v, want its error", err)
+	}
+	var stderr bytes.Buffer
+	_, err = machine.Run(ctx, m, machine.ExecRequest{Argv: []string{"sh", "-c", "echo oops >&2"}}, nil, &stderr, failingWriter{})
+	if err == nil || !strings.Contains(err.Error(), "stderr") {
+		t.Fatalf("exec with a stderr that fails: %v, want its error", err)
+	}
+}
+
+// TestCopyOutScriptFailsOnARead runs copyOutScript itself with a dd that
+// fails: it ends with an error and announces no chunk, where it once sent
+// a short chunk the host took for the last, and so a whole tar.
+func TestCopyOutScriptFailsOnARead(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the script reads /proc/self/fd")
+	}
+	src := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(src, []byte("hello"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run := func(path string) (string, string, error) {
+		cmd := exec.CommandContext(t.Context(), "sh", "-c", copyOutScript, "sh", src)
+		cmd.Env = append(os.Environ(), "PATH="+path)
+		cmd.Stdin = strings.NewReader(strconv.Itoa(copyChunk) + "\n")
+		var out, errOut bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &out, &errOut
+		err := cmd.Run()
+		return out.String(), errOut.String(), err
+	}
+	out, _, err := run(os.Getenv("PATH"))
+	if err != nil || !strings.HasPrefix(out, "R") || !strings.Contains(out, "\n") {
+		t.Fatalf("the script with a working dd: %q, %v", out, err)
+	}
+	shim := t.TempDir()
+	if err := os.WriteFile(filepath.Join(shim, "dd"), []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil { //nolint:gosec // G306: the shim must run
+		t.Fatal(err)
+	}
+	out, errOut, err := run(shim + string(os.PathListSeparator) + os.Getenv("PATH"))
+	if err == nil {
+		t.Fatalf("the script with a dd that fails succeeded: %q", out)
+	}
+	if out != "R" {
+		t.Fatalf("the script with a dd that fails sent %q, want R and no chunk", out)
+	}
+	if !strings.Contains(errOut, "reading the tar failed") {
+		t.Fatalf("stderr %q, want the read's failure", errOut)
 	}
 }

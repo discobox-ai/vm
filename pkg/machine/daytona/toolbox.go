@@ -481,27 +481,47 @@ func (p *process) Wait(stdout, stderr io.Writer) (int, error) {
 	// which holds a slice of the buffer while it waits to read, and the
 	// other copy's writes were lost under it.
 	var mu sync.Mutex
-	stdout, stderr = &lockedWriter{mu: &mu, w: stdout}, &lockedWriter{mu: &mu, w: stderr}
+	out, errOut := &lockedWriter{mu: &mu, w: stdout}, &lockedWriter{mu: &mu, w: stderr}
 	var wg sync.WaitGroup
 	wg.Add(2)
 	// A writer that fails is read past, so the process's output never
-	// waits on it.
-	go func() { defer wg.Done(); _, _ = io.Copy(stdout, p.stdout); _, _ = io.Copy(io.Discard, p.stdout) }()
-	go func() { defer wg.Done(); _, _ = io.Copy(stderr, p.stderr); _, _ = io.Copy(io.Discard, p.stderr) }()
+	// waits on it, and its error is returned once the process ends.
+	go func() { defer wg.Done(); _, _ = io.Copy(out, p.stdout); _, _ = io.Copy(io.Discard, p.stdout) }()
+	go func() { defer wg.Done(); _, _ = io.Copy(errOut, p.stderr); _, _ = io.Copy(io.Discard, p.stderr) }()
 	wg.Wait()
-	return p.result()
+	code, err := p.result()
+	if err != nil {
+		return code, err
+	}
+	if out.err != nil {
+		return code, fmt.Errorf("daytona: process %s: write its stdout: %w", p.id, out.err)
+	}
+	if errOut.err != nil {
+		return code, fmt.Errorf("daytona: process %s: write its stderr: %w", p.id, errOut.err)
+	}
+	return code, nil
 }
 
-// lockedWriter writes to w under mu, which writers of one process share.
+// lockedWriter writes to w under mu, which writers of one process share,
+// and keeps the first error a write of its own returned, a short write
+// among them.
 type lockedWriter struct {
-	mu *sync.Mutex
-	w  io.Writer
+	mu  *sync.Mutex
+	w   io.Writer
+	err error
 }
 
 func (l *lockedWriter) Write(b []byte) (int, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.w.Write(b)
+	n, err := l.w.Write(b)
+	if err == nil && n < len(b) {
+		err = io.ErrShortWrite
+	}
+	if err != nil && l.err == nil {
+		l.err = err
+	}
+	return n, err
 }
 
 // result waits for the process to end and returns its exit code. Its output
