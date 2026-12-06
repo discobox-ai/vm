@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -104,11 +105,9 @@ func TestTokensAfterACommit(t *testing.T) {
 	want := func(what, url string, cred *machine.Credential, token string, codes ...int) {
 		t.Helper()
 		got := status(url, cred, token)
-		for _, c := range codes {
-			if got == c {
-				t.Logf("%s: %d", what, got)
-				return
-			}
+		if slices.Contains(codes, got) {
+			t.Logf("%s: %d", what, got)
+			return
 		}
 		t.Errorf("%s: %d, want one of %v", what, got, codes)
 	}
