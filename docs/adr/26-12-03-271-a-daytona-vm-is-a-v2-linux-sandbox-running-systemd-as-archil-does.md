@@ -118,6 +118,20 @@ with the organization's key and discobox's sandbox base:
   The suite takes a per-driver `GoneStatus` for it, which the daytona runs
   set to 404; every other driver keeps 401. Nothing reaches the guest
   either way.
+- **A commit invalidates tokens by identity, not by revocation.** A service
+  token names one sandbox, and a commit gives the VM a new one. Checked
+  against Daytona on 2026-12-06 (`TestTokensAfterACommit`): the token from
+  before a commit gets 401 at the committed VM's URL, started, and at the
+  URL of a VM made from it, as does the committed VM's own token at that
+  VM's; a fresh token of each gets 200; no token and a wrong one get 401 on
+  a live URL. A token still lives until it expires (24 h), and still opens
+  its own sandbox's URL while that sandbox exists: until a commit or a
+  destroy, nothing ends it early. **For the owner to decide** whether this
+  stands in for revocation, or a driver must refuse `Credential` without
+  it.
+- Two commits of one VM at once each fork it; the oldest fork is the
+  committed VM, and the other commit removes its own fork and returns that
+  one.
 - Create, Commit, and Destroy wait out Daytona's listing lag, seconds each.
 
 ## Deferred
