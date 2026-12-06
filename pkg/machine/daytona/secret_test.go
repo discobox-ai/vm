@@ -156,7 +156,7 @@ func TestNoRedirectCarriesACredential(t *testing.T) {
 	}))
 	t.Cleanup(trap.Close)
 	redirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, trap.URL+r.URL.Path, http.StatusTemporaryRedirect)
+		http.Redirect(w, r, trap.URL+r.URL.Path, http.StatusTemporaryRedirect) //nolint:gosec // G710: the test redirects to its own trap on purpose
 	}))
 	t.Cleanup(redirect.Close)
 	ctx := t.Context()
