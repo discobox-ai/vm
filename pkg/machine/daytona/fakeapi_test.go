@@ -63,6 +63,8 @@ type fakeAPI struct {
 	deafStarts int
 	// refuseRenew answers every lifecycle change 503.
 	refuseRenew bool
+	// refuseStop answers every stop 503.
+	refuseStop bool
 	// relist lists a deleted sandbox again, as it was, for good, as
 	// Daytona's search was seen to after once leaving it out.
 	relist bool
@@ -535,6 +537,8 @@ func (f *fakeAPI) stopSandbox(w http.ResponseWriter, r *http.Request) {
 	s := f.sandbox(w, r)
 	switch {
 	case s == nil:
+	case f.refuseStop:
+		fail(w, http.StatusServiceUnavailable, "UNAVAILABLE", "try again later")
 	case s.status != statusRunning && s.status != statusPaused:
 		fail(w, http.StatusConflict, "CONFLICT", "the sandbox is "+s.status)
 	default:
