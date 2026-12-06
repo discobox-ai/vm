@@ -67,6 +67,8 @@ type fakeAPI struct {
 	refuseStop bool
 	// failRead answers every read of the sandbox of this ID 500.
 	failRead string
+	// toolboxURL, when set, is the toolbox URL a read of a sandbox reports.
+	toolboxURL string
 	// relist lists a deleted sandbox again, as it was, for good, as
 	// Daytona's search was seen to after once leaving it out.
 	relist bool
@@ -311,6 +313,9 @@ func (s *fakeSandbox) view() map[string]any {
 func (f *fakeAPI) withToolbox(s *fakeSandbox) map[string]any {
 	v := s.view()
 	v["toolbox_proxy_url"] = f.srv.URL + "/toolbox"
+	if f.toolboxURL != "" {
+		v["toolbox_proxy_url"] = f.toolboxURL
+	}
 	return v
 }
 

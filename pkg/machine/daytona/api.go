@@ -57,7 +57,16 @@ func newAPI(cfg Config, keys machine.KeySource, transport *http.Transport) *api 
 	// No client-wide Timeout: it would cut a process's output stream off.
 	// A JSON call is bounded by callTimeout instead, and a stream by its
 	// caller.
-	return &api{base: base, keys: keys, http: &http.Client{Transport: transport}, tokens: map[string]accessToken{}}
+	return &api{base: base, keys: keys, http: &http.Client{Transport: transport, CheckRedirect: refuseRedirect}, tokens: map[string]accessToken{}}
+}
+
+// refuseRedirect follows no redirect. Every call carries the key or a
+// sandbox's token, and the definition declares where each goes; Go's own
+// policy keeps Authorization on a redirect to the same hostname at another
+// port, or to a subdomain, which the definition does not name. The live
+// run of test:daytona checks that Daytona answers no call with one.
+func refuseRedirect(req *http.Request, _ []*http.Request) error {
+	return fmt.Errorf("daytona: refused a redirect to %s://%s%s: the driver follows none, so its credentials go nowhere else", req.URL.Scheme, req.URL.Host, req.URL.Path)
 }
 
 // callTimeout bounds each JSON call, answer included.
