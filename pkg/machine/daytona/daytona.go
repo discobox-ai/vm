@@ -775,15 +775,79 @@ func (d *Driver) Commit(ctx context.Context, inst machine.Instance) (machine.Ins
 	if err := d.waitListed(ctx, inst.Name, id, true); err != nil {
 		return undo(fmt.Errorf("daytona: commit %s: %w", inst.Name, err))
 	}
+	// Two commits of one VM may each fork it. The oldest fork of the old
+	// sandbox is the committed VM, for every one of them: a commit whose
+	// fork is not gives way to it.
+	winner, err := d.commitWinner(ctx, inst.Name, sb.ID)
+	if err != nil {
+		return undo(fmt.Errorf("daytona: commit %s: %w", inst.Name, err))
+	}
+	if winner != id {
+		return d.giveWay(ctx, inst.Name, sb.ID, id, winner, fence)
+	}
 	// The fork is the VM's disk now. A delete that fails leaves the old
-	// sandbox the VM, as it was; Destroy removes both.
+	// sandbox the VM, as it was; Destroy removes both. One another commit
+	// deleted first is gone all the same.
 	if err := d.removeSandbox(ctx, sb.ID); err != nil {
 		return machine.Instance{}, fmt.Errorf("daytona: commit %s: delete its old sandbox: %w", inst.Name, err)
 	}
 	if err := d.waitListed(ctx, inst.Name, sb.ID, false); err != nil {
 		return machine.Instance{}, fmt.Errorf("daytona: commit %s: %w", inst.Name, err)
 	}
+	// The listing lags a fork: an older one another commit made may show
+	// only now, and it wins all the same.
+	if winner, err = d.commitWinner(ctx, inst.Name, sb.ID); err != nil {
+		return machine.Instance{}, fmt.Errorf("daytona: commit %s: %w", inst.Name, err)
+	}
+	if winner != id {
+		return d.giveWay(ctx, inst.Name, sb.ID, id, winner, fence)
+	}
 	return d.read(ctx, id, inst.Name, fence)
+}
+
+// commitWinner is the ID of the oldest live fork of the sandbox src labeled
+// as the VM: the committed VM, whichever commit made it.
+func (d *Driver) commitWinner(ctx context.Context, name, src string) (string, error) {
+	all, err := d.listed(ctx, d.poolLabels(name))
+	if err != nil {
+		return "", err
+	}
+	var winner *sandbox
+	for i, sb := range all {
+		if sb.ForkedFrom == src && (winner == nil || older(sb, *winner)) {
+			winner = &all[i]
+		}
+	}
+	if winner == nil {
+		return "", fmt.Errorf("daytona lists no fork of sandbox %s", src)
+	}
+	return winner.ID, nil
+}
+
+// giveWay ends a commit whose fork lost to another commit's: its own fork
+// is removed, and it returns the winner's once the winner has deleted the
+// old sandbox, so every commit of the VM returns the one committed VM. A
+// winner that fails, and so never deletes it, fails this commit too.
+func (d *Driver) giveWay(ctx context.Context, name, src, own, winner string, fence *machine.Egress) (machine.Instance, error) {
+	if err := d.removeSandbox(ctx, own); err != nil {
+		return machine.Instance{}, fmt.Errorf("daytona: commit %s: remove its fork %s, which lost to %s: %w", name, own, winner, err)
+	}
+	if err := d.waitListed(ctx, name, own, false); err != nil {
+		return machine.Instance{}, fmt.Errorf("daytona: commit %s: %w", name, err)
+	}
+	if err := d.waitListed(ctx, name, src, false); err != nil {
+		return machine.Instance{}, fmt.Errorf("daytona: commit %s: another commit's fork %s won, and the old sandbox is still there: %w", name, winner, err)
+	}
+	sb, err := d.api.sandbox(ctx, winner)
+	switch {
+	case isNotFound(err) || err == nil && !live(sb):
+		return machine.Instance{}, fmt.Errorf("daytona: commit %s: another commit's fork %s won, and is gone", name, winner)
+	case err != nil:
+		return machine.Instance{}, fmt.Errorf("daytona: commit %s: %w", name, err)
+	}
+	inst := d.instance(name, sb)
+	inst.Egress = fence
+	return inst, nil
 }
 
 // Upgrade is refused: the driver lists no data volume to keep across one.
