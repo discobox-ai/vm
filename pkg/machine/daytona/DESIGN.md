@@ -163,6 +163,14 @@ project, by hand:
   architecture, so its VMs are amd64.
 - From this host, each exec took about 2 s (TLS to Daytona's hosts was slow
   here); the driver's calls reuse connections.
+- A fence held across a stop and a start: the conformance suite reads it
+  once created, running, and stopped, and one set while stopped was applied
+  at the start (Dec 5, 2026).
+- Service tokens across a commit (`TestTokensAfterACommit`, Dec 6, 2026):
+  401 for no token and a wrong one on a live URL, 200 for its own; after a
+  commit, 404 at the old sandbox's URL, and 401 for the token from before
+  at the committed VM's URL, started, and at a VM made from it, where only
+  a fresh token of their own got 200.
 
 ## Started forks with a toolbox that never answers
 
@@ -176,6 +184,4 @@ sandbox once (`guestMachine.ready`). Not reported to Daytona yet.
 
 ## Not checked against Daytona
 
-- Whether a fence survives a stop and a start (Daytona says it applies the
-  policy at each start: `applied_start_id`).
 - How a commit's fork and its delete fare under load, or with a large disk.
