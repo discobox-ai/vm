@@ -354,3 +354,84 @@ func TestConcurrentCommitsConverge(t *testing.T) {
 		t.Fatalf("the VM is %+v, %v, want %s", found, err, got[0].ID)
 	}
 }
+
+// TestAFailedStartIsTakenBack: a Start that fails once Daytona took its
+// start or resume takes back that transition alone: a VM it started is
+// stopped, one it resumed paused again, and one running before the call is
+// left running. A take-back that fails is reported.
+func TestAFailedStartIsTakenBack(t *testing.T) {
+	f := newFakeAPI(t, t.TempDir())
+	d := f.driver(t, "p", "")
+	ctx := t.Context()
+	status := func(id string) string {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		for _, s := range f.sandboxes {
+			if s.id == id {
+				return s.status
+			}
+		}
+		return ""
+	}
+	refuse := func(renew, stop bool) {
+		f.mu.Lock()
+		f.refuseRenew, f.refuseStop = renew, stop
+		f.mu.Unlock()
+	}
+
+	stopped, err := d.Create(ctx, machine.InstanceSpec{Name: "stopped"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	refuse(true, false)
+	if _, err := d.Start(ctx, stopped, machine.BootOptions{}); err == nil {
+		t.Fatal("a start whose renew was refused succeeded")
+	}
+	if s := status(stopped.ID); s != statusStopped {
+		t.Fatalf("a failed start left a stopped VM %s", s)
+	}
+
+	refuse(false, false)
+	paused, err := d.Create(ctx, machine.InstanceSpec{Name: "paused", Start: &machine.BootOptions{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := d.Attach(ctx, paused)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Pause(ctx); err != nil {
+		t.Fatal(err)
+	}
+	refuse(true, false)
+	if _, err := d.Start(ctx, paused, machine.BootOptions{}); err == nil {
+		t.Fatal("a resume whose renew was refused succeeded")
+	}
+	if s := status(paused.ID); s != statusPaused {
+		t.Fatalf("a failed resume left a paused VM %s", s)
+	}
+
+	refuse(false, false)
+	running, err := d.Create(ctx, machine.InstanceSpec{Name: "running", Start: &machine.BootOptions{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	refuse(true, false)
+	if _, err := d.Start(ctx, running, machine.BootOptions{}); err == nil {
+		t.Fatal("a start whose renew was refused succeeded")
+	}
+	if s := status(running.ID); s != statusRunning {
+		t.Fatalf("a failed start of a running VM left it %s", s)
+	}
+
+	refuse(false, false)
+	if err := d.stopAndWait(ctx, running.ID); err != nil {
+		t.Fatal(err)
+	}
+	refuse(true, true)
+	_, err = d.Start(ctx, running, machine.BootOptions{})
+	if err == nil || !strings.Contains(err.Error(), "may still run") {
+		t.Fatalf("a start whose take-back failed: %v, want the take-back reported", err)
+	}
+	refuse(false, false)
+}
