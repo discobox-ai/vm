@@ -625,48 +625,69 @@ func (d *Driver) Start(ctx context.Context, inst machine.Instance, opts machine.
 			return nil, err
 		}
 	}
+	// undo takes back the transition this call made, and only that: a
+	// start is stopped and a resume paused again, so a start that fails is
+	// not left running, and one running before the call is left as it was.
+	var undo func(context.Context) error
+	id := sb.ID
 	switch {
 	case sb.Status == statusPaused:
-		if err := d.api.resume(ctx, sb.ID); err != nil {
+		if err := d.api.resume(ctx, id); err != nil {
 			return nil, fmt.Errorf("daytona: resume %s: %w", inst.Name, err)
 		}
+		undo = func(ctx context.Context) error { return d.pauseAndWait(ctx, id) }
 	case sb.Status == statusRunning || starting[sb.Status]:
 	default:
-		if err := d.api.start(ctx, sb.ID); err != nil {
+		if err := d.api.start(ctx, id); err != nil {
 			return nil, fmt.Errorf("daytona: start %s: %w", inst.Name, err)
 		}
+		undo = func(ctx context.Context) error { return d.stopAndWait(ctx, id) }
 	}
-	if sb, err = waitFor(ctx, d.api, sb.ID, d.poll, statusRunning); err != nil {
+	fail := func(err error) (machine.Machine, error) {
+		if undo == nil {
+			return nil, err
+		}
+		undoCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
+		defer cancel()
+		if uerr := undo(undoCtx); uerr != nil {
+			return nil, fmt.Errorf("%w (and taking back the start failed, so sandbox %s may still run: %w)", err, id, uerr)
+		}
 		return nil, err
 	}
-	if err := d.api.renew(ctx, sb.ID); err != nil {
-		return nil, fmt.Errorf("daytona: %s's lifecycle: %w", inst.Name, err)
+	if sb, err = waitFor(ctx, d.api, id, d.poll, statusRunning); err != nil {
+		return fail(err)
+	}
+	if err := d.api.renew(ctx, id); err != nil {
+		return fail(fmt.Errorf("daytona: %s's lifecycle: %w", inst.Name, err))
 	}
 	// A fence set while the sandbox was stopped is applied as it starts:
 	// it runs with it in place, or is not left running.
-	if fence, err := d.fence(ctx, sb.ID); err != nil {
-		return nil, err
-	} else if _, err := d.waitFence(ctx, sb.ID, fence); err != nil {
-		stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
-		defer cancel()
-		_ = d.stopAndWait(stopCtx, sb.ID)
-		return nil, fmt.Errorf("daytona: start %s: %w", inst.Name, err)
+	if fence, err := d.fence(ctx, id); err != nil {
+		return fail(err)
+	} else if _, err := d.waitFence(ctx, id, fence); err != nil {
+		return fail(fmt.Errorf("daytona: start %s: %w", inst.Name, err))
 	}
 	if opts.Console != nil {
 		fmt.Fprintf(opts.Console, "daytona: %s (%s) is running\n", inst.Name, sb.Name)
 	}
 	m := newMachine(d.api, sb, inst.Name, d.poll)
 	if err := m.ready(ctx); err != nil {
-		return nil, err
+		return fail(err)
 	}
 	// One whose systemd is not launched is not left running.
 	if err := m.launchSystemd(ctx); err != nil {
-		stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
-		defer cancel()
-		_ = d.stopAndWait(stopCtx, sb.ID)
-		return nil, err
+		return fail(err)
 	}
 	return m, nil
+}
+
+// pauseAndWait pauses a running sandbox and waits until it has.
+func (d *Driver) pauseAndWait(ctx context.Context, id string) error {
+	if err := d.api.pause(ctx, id); err != nil {
+		return err
+	}
+	_, err := waitFor(ctx, d.api, id, d.poll, statusPaused)
+	return err
 }
 
 // Boot is Start, since Daytona runs the sandbox, but for one paused (or
