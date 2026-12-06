@@ -372,9 +372,10 @@ func (e *Engine) CheckGUI(gui bool) error {
 // reachable yet (machine.ErrUnreachable): a driver's Start may return once
 // the machine runs, before its guest answers. A paused instance is resumed,
 // which is the one way to undo a pause, and told as at every start. A guest
-// that cannot be told is stopped (Kill), so no instance runs whose service
-// does not know where to listen: a cold boot's, and a resumed one's too,
-// though it then loses the memory it kept while paused. A resumed one's
+// that cannot be told is stopped (Kill, within the budget Shutdown's kill
+// has), so no instance runs whose service does not know where to listen: a
+// cold boot's, and a resumed one's too, though it then loses the memory it
+// kept while paused. A resumed one's
 // error says it resumed, was stopped, and that a start again retries, or,
 // where the stop failed too, that it may still be running.
 func (e *Engine) Start(ctx context.Context, inst Instance, opts StartOptions) error {
@@ -395,7 +396,7 @@ func (e *Engine) Start(ctx context.Context, inst Instance, opts StartOptions) er
 		return fmt.Errorf("instance %s failed to start: %w", inst.Name, err)
 	}
 	if err := e.announceService(ctx, inst, m); err != nil {
-		killErr := m.Kill(context.Background())
+		killErr := forceOff(ctx, m)
 		switch {
 		case state != Paused:
 			return err
@@ -426,7 +427,10 @@ func (e *Engine) Stop(ctx context.Context, inst Instance, timeout time.Duration)
 			return fmt.Errorf("instance %s is paused, and did not resume to stop: %w", inst.Name, err)
 		}
 		err = (&Booted{Machine: m}).Shutdown(ctx, timeout)
-		if err != nil && e.State(ctx, inst) != Stopped {
+		// Read on a ctx detached from the caller's, as the kill is: one
+		// whose ctx ended was forced off, and is told so, not that it may
+		// still be running.
+		if err != nil && e.State(context.WithoutCancel(ctx), inst) != Stopped {
 			return fmt.Errorf("instance %s was resumed to stop it, but it could not be stopped, so it may still be running; stop it again: %w", inst.Name, err)
 		}
 		return err
@@ -663,7 +667,10 @@ func (e *Engine) Boot(ctx context.Context, inst Instance, opts BootOptions) (*Bo
 // hard stop is a dirty unmount of the guest's disk, and a VM committed from one
 // is not trustworthy, so every stop comes through here. timeout
 // bounds the request and the stop together: a driver may do real work before
-// its guest accepts (boxd flushes the guest's disks, then asks StopVm).
+// its guest accepts (boxd flushes the guest's disks, then asks StopVm). The
+// kill gets its own budget (killBudget), past ctx's end, so Shutdown returns
+// at most that long after the earlier of timeout and ctx's end; a kill that
+// does not finish in it is an error saying the machine may still be running.
 func (b *Booted) Shutdown(ctx context.Context, timeout time.Duration) error {
 	select {
 	case <-b.Machine.Done():
@@ -684,10 +691,42 @@ func (b *Booted) Shutdown(ctx context.Context, timeout time.Duration) error {
 			err = ctx.Err()
 		}
 	}
-	if killErr := b.Machine.Kill(context.Background()); killErr != nil {
-		return fmt.Errorf("not stopped in order (%w), nor forced off: %w", err, killErr)
+	if killErr := forceOff(ctx, b.Machine); killErr != nil {
+		return fmt.Errorf("not stopped in order (%w), nor forced off, so it may still be running: %w", err, killErr)
 	}
 	return fmt.Errorf("forced off: %w", err)
+}
+
+// killBudget bounds a forced stop. A kill is the fallback once an orderly
+// stop has failed or its caller's ctx has ended, so it is detached from that
+// ctx's cancellation, or a caller whose ctx just expired would get no kill at
+// all; and it is bounded, so that whatever a driver's Kill waits on, a caller
+// is held at most this long past the point it gave up.
+var killBudget = time.Minute
+
+// forceOff kills m, with the ctx's values but not its cancellation, and
+// waits at most killBudget for it: the wait does not rely on the driver's
+// Kill returning when its ctx ends (vz's and libkrun's wait for their VM to
+// end), so a Kill that never returns is left to finish on its own.
+func forceOff(ctx context.Context, m machine.Machine) error {
+	killCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), killBudget)
+	defer cancel() // only once Kill returned, or killCtx is past its deadline
+	killed := make(chan error, 1)
+	go func() { killed <- m.Kill(killCtx) }()
+	var err error
+	select {
+	case err = <-killed:
+	case <-killCtx.Done():
+		select {
+		case err = <-killed:
+		default:
+			err = killCtx.Err()
+		}
+	}
+	if err != nil && killCtx.Err() != nil {
+		return fmt.Errorf("not forced off within %s: %w", killBudget, err)
+	}
+	return err
 }
 
 // InstallOptions is a VM installed from installation media.
