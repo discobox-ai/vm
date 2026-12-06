@@ -49,7 +49,9 @@ exec tar -x -o -f - -C "$1"`
 	// the process's group (seen 2026-11-21), which runs no trap, so a copy
 	// killed midway, tarring or sending, leaves nothing (#198). Opening a
 	// descriptor's /proc link opens its file anew, at offset 0, and dd
-	// truncates the chunk each time.
+	// truncates the chunk each time. A chunk is announced only once it is
+	// read whole: a read of the tar that fails ends the script with an
+	// error and no count, never a short chunk taken for the last.
 	copyOutScript = `if [ ! -e "$1" ] && [ ! -L "$1" ]; then echo "$1: no such file or directory" >&2; exit 1; fi
 t=$(mktemp -p /var/tmp disco-vm-copy.XXXXXX) || exit 1
 exec 3<> "$t" 4<> "$t.chunk"
@@ -58,10 +60,10 @@ tar -c -f - -C "$(dirname -- "$1")" -- "$(basename -- "$1")" >&3 || exit
 exec 3< /proc/self/fd/3
 printf R
 while IFS= read -r count; do
-	dd bs="$count" count=1 of=/proc/self/fd/4 <&3 2>/dev/null
-	size=$(wc -c < /proc/self/fd/4)
+	dd bs="$count" count=1 of=/proc/self/fd/4 <&3 2>/dev/null || { echo "reading the tar failed" >&2; exit 1; }
+	size=$(wc -c < /proc/self/fd/4) || exit 1
 	printf '%s\n' "$size"
-	cat /proc/self/fd/4
+	cat /proc/self/fd/4 || exit 1
 	[ "$size" -eq "$count" ] || break
 done`
 	copyOutReady = 'R'
