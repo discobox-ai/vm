@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -134,5 +135,63 @@ func TestTheClientSpeaksHTTP1(t *testing.T) {
 	tr, ok := d.api.http.Transport.(*http.Transport)
 	if !ok || tr.ForceAttemptHTTP2 || tr.TLSNextProto == nil || len(tr.TLSNextProto) != 0 || !slices.Equal(tr.TLSClientConfig.NextProtos, []string{"http/1.1"}) {
 		t.Fatalf("the client's transport may speak HTTP/2: %+v", tr)
+	}
+}
+
+// TestNoRedirectCarriesACredential: a control plane, or a toolbox, that
+// answers with a redirect to the same hostname at another port, which Go's
+// own policy would follow with Authorization, is not followed, and the
+// call fails: neither the key nor a toolbox token reaches the redirect's
+// target.
+func TestNoRedirectCarriesACredential(t *testing.T) {
+	var (
+		mu     sync.Mutex
+		caught []string
+	)
+	trap := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		caught = append(caught, r.URL.Path+" "+r.Header.Get("Authorization"))
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(trap.Close)
+	redirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, trap.URL+r.URL.Path, http.StatusTemporaryRedirect)
+	}))
+	t.Cleanup(redirect.Close)
+	ctx := t.Context()
+
+	// The control plane.
+	config := json.RawMessage(`{"region":"us-east","baseUrl":"` + redirect.URL + `"}`)
+	d, err := New(machine.Config{Pool: "p", DriverConfig: config, Keys: machine.StaticKey(machine.Key{Secret: "dtn_synthetic"})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Check(ctx); err == nil || !strings.Contains(err.Error(), "refused a redirect") {
+		t.Fatalf("check through a redirect: %v, want the redirect refused", err)
+	}
+
+	// The toolbox.
+	f := newFakeAPI(t, t.TempDir())
+	fd := f.driver(t, "p", "")
+	inst, err := fd.Create(ctx, machine.InstanceSpec{Name: "a", Start: &machine.BootOptions{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	f.toolboxURL = redirect.URL + "/toolbox"
+	f.mu.Unlock()
+	fd.api.dropToken(inst.ID)
+	m, err := fd.Attach(ctx, inst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := machine.Run(ctx, m, machine.ExecRequest{Argv: []string{"true"}}, nil, nil, nil); err == nil || !strings.Contains(err.Error(), "refused a redirect") {
+		t.Fatalf("exec through a redirect: %v, want the redirect refused", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(caught) > 0 {
+		t.Fatalf("a redirect was followed: %q", caught)
 	}
 }
