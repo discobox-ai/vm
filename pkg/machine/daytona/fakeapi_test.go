@@ -439,11 +439,13 @@ func (f *fakeAPI) searchSandboxes(w http.ResponseWriter, r *http.Request) {
 	from := 0
 	if c := r.URL.Query().Get("cursor"); c != "" {
 		n, err := strconv.Atoi(c)
-		if err != nil || n < 0 || n > len(match) {
+		if err != nil || n < 0 {
 			fail(w, http.StatusBadRequest, "BAD_REQUEST", "bad cursor")
 			return
 		}
-		from = n
+		// A sandbox may leave the listing between pages: a cursor past
+		// its end is an empty last page, as Daytona's opaque one would be.
+		from = min(n, len(match))
 	}
 	to := min(from+f.pageSize, len(match))
 	page := map[string]any{"sandboxes": match[from:to], "total": len(match), "total_relation": "eq", "next_cursor": nil}
