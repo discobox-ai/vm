@@ -76,7 +76,10 @@ driver was rewritten on it, along archil's lines.
 - **Copies** are tar over a process. A copy in is `copyin.Script` reading
   what `copyin.Stream` made of the tar, as boxd's and archil's (ADR
   26-12-03-849): tar is given no directory, so one the guest already had
-  keeps its mode even if the copy is cut short. A copy out is a chunk at a
+  keeps its mode even if the copy is cut short. Its stdin goes in 512 KiB
+  calls (`stdinChunk`), since each is a toolbox call: io.Copy's 32 KiB
+  writes took a discobox pool bundle in at about 60 KB/s (Dec 7, 2026).
+  A copy out is a chunk at a
   time as the driver asks (`copyOutScript`, archil's), so nothing is sent
   that Daytona might evict.
 - **The toolbox is called with a sandbox access token**, minted for that
