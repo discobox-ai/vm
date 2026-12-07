@@ -27,6 +27,7 @@ import (
 
 	"github.com/discobox-ai/vm/pkg/guest"
 	"github.com/discobox-ai/vm/pkg/machine"
+	"github.com/discobox-ai/vm/pkg/machine/copyin"
 )
 
 // fakeAPI is Daytona's v2 API and toolbox with no cloud behind them, as the
@@ -1214,8 +1215,8 @@ func (f *fakeAPI) run(ctx context.Context, s *fakeSandbox, req startRequest, std
 	case len(argv) == 2 && argv[0] == "systemctl" && argv[1] == "is-system-running":
 		_, _ = io.WriteString(stdout, "starting\n")
 		return 1, nil
-	case isScript(argv, copyInScript):
-		if err := guest.Unpack(stdin, arg()); err != nil {
+	case isScript(argv, copyin.Script):
+		if err := copyin.Unpack(stdin, arg()); err != nil {
 			_, _ = io.WriteString(stderr, err.Error())
 			return 2, nil
 		}
