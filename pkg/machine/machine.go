@@ -228,7 +228,22 @@ type Capabilities struct {
 	// when asked (it can give one and withhold one), or always
 	// (InstanceSpec.URLs).
 	URLs URLCapabilities `json:"urls"`
+	// Members is every guest OS the driver holds a pool's boundary for, as
+	// a member of a pool with a host (Config.Host; ADR 26-12-01-532 §§2,
+	// 4): a member holds nothing of the account, reaches its host and
+	// nothing else, DNS included, is reached by its host alone, and reaches
+	// no other member; its host is reached only by its members and its
+	// maker. Empty is none, and machine.New refuses a Config.Host.
+	Members []OS `json:"members,omitempty"`
+	// HostAccount reports that a pool's host on the driver holds an in-VM
+	// credential of the provider's account (boxd's in-VM CLI and its
+	// token), which its members never do.
+	HostAccount bool `json:"hostAccount,omitempty"`
 }
+
+// HoldsMember reports whether the driver holds a pool's boundary for a
+// member of the guest OS os (Capabilities.Members).
+func (c Capabilities) HoldsMember(os OS) bool { return slices.Contains(c.Members, os) }
 
 // BareReach is whether a driver's machines hold nothing of its provider's
 // account (Capabilities.Bare): no credential of the account, no in-guest
@@ -474,7 +489,10 @@ type Config struct {
 	// all. A shim is never given it, so libkrun's pull of a runtime removed
 	// from the cache behind the driver's back, which a boot makes, dials
 	// the process's own way. Which macOS media is the latest is
-	// Virtualization.framework's own lookup, which no dialer can reach.
+	// Virtualization.framework's own lookup, which no dialer can reach. A
+	// name a driver resolves to hand a guest (archil's host address in a
+	// member's Reach) is the process's own lookup too: no connection to
+	// the provider's service, which is all Dial is given.
 	Dial DialFunc
 	// RootCAs is what the driver trusts, in place of the system's roots,
 	// for every TLS connection it makes to its provider's service: boxd's
@@ -487,6 +505,44 @@ type Config struct {
 	// so it has no use for it. A shim is never given it, as it is never
 	// given Dial.
 	RootCAs *x509.CertPool
+	// Host is the pool's host, where the pool has one (ADR 26-12-01-532
+	// §1): a Linux VM of another pool of the same driver and provider, made
+	// by that pool's engine. Every VM the driver makes for this pool is
+	// then a member, which the driver places, strips, and fences so that it
+	// reaches its host and nothing else (Capabilities.Members), and Reach
+	// says how. The driver looks the host up, read-only, and never lists it
+	// or acts on it as one of the pool's VMs. It is the embedder's, never a
+	// pool's request. Nil is a pool with no host. New refuses one on a
+	// driver that holds no member, and one in the pool's own scope.
+	Host *PoolHost
+}
+
+// PoolHost names a pool's host (Config.Host): a VM, by its name, in the
+// pool it is in.
+type PoolHost struct {
+	Pool string `json:"pool"`
+	Name string `json:"name"`
+}
+
+// String is POOL/NAME.
+func (h PoolHost) String() string { return h.Pool + "/" + h.Name }
+
+// ParsePoolHost reads POOL/NAME, checking both.
+func ParsePoolHost(s string) (PoolHost, error) {
+	pool, name, ok := strings.Cut(s, "/")
+	if !ok {
+		return PoolHost{}, fmt.Errorf("machine: a pool's host %q is not POOL/NAME", s)
+	}
+	h := PoolHost{Pool: pool, Name: name}
+	return h, h.Validate()
+}
+
+// Validate checks the host's pool and name.
+func (h PoolHost) Validate() error {
+	if err := ValidatePool(h.Pool); err != nil {
+		return err
+	}
+	return ValidateName(h.Name)
 }
 
 // DialFunc opens a connection, as net.Dialer.DialContext does.
@@ -718,6 +774,34 @@ type InstanceSpec struct {
 	Start *BootOptions
 }
 
+// CheckMember refuses, with ErrUnsupported, a member's create (a pool with
+// a Config.Host) of a guest OS the driver holds no member of (caps.Members),
+// and one that sets what the driver sets for every member: networks,
+// forwards, a fence, a strip, its ingress URL asked on, or its pool URL,
+// where its host reaches it, asked off (ADR 26-12-01-532 §1).
+func (s InstanceSpec) CheckMember(caps Capabilities, os OS) error {
+	var set string
+	switch {
+	case !caps.HoldsMember(os):
+		return fmt.Errorf("a pool's member of %s, which the driver holds no pool for: %w", os, ErrUnsupported)
+	case len(s.Networks) > 0:
+		set = "networks"
+	case len(s.Forwards) > 0:
+		set = "forwards"
+	case s.Egress != nil:
+		set = "a fence"
+	case s.Bare:
+		set = "a strip"
+	case s.URLs.Ingress.Mode == URLOn:
+		set = "an ingress URL"
+	case s.URLs.Pool.Mode == URLOff:
+		set = "no pool URL"
+	default:
+		return nil
+	}
+	return fmt.Errorf("a pool's member is given %s by its driver, from its host, and its create names none: %w", set, ErrUnsupported)
+}
+
 // Egress is an instance's fence: what it may reach beyond its networks,
 // which are never fenced by it.
 type Egress struct {
@@ -883,11 +967,27 @@ type Credential struct {
 	Expires time.Time `json:"expires"`
 }
 
-// Endpoint is one of a service's URLs, with the credential it answers, if
-// any (Service.Credential).
-type Endpoint struct {
-	URL        string      `json:"url"`
+// Reach is how one machine reaches another's service (ADR 26-12-01-532
+// §3): how a member reaches its pool's host (Driver.Reach), and how a
+// caller reaches an instance's service at one of its URLs (engine's URL).
+// Exactly one of URL and Port is set.
+type Reach struct {
+	// URL is a TCP URL, http(s)://HOST:PORT, or a URL DialURL dials (a
+	// shim's owner-only socket).
+	URL string `json:"url,omitempty"`
+	// Port is a guest vsock port the reaching guest dials to the host
+	// (guest.DialHost), which the driver forwards.
+	Port uint32 `json:"port,omitempty"`
+	// Address is the IP to dial for URL's host, where the reaching machine
+	// resolves no names; empty where it resolves URL's host itself.
+	Address string `json:"address,omitempty"`
+	// Credential is what the far side's front checks, where it checks one
+	// (URLCapabilities.Credential); a request without it is refused.
 	Credential *Credential `json:"credential,omitempty"`
+	// TLSTerminated reports that something on the path between the two
+	// terminates TLS: the provider's front, or its egress proxy, sees the
+	// request in the clear.
+	TLSTerminated bool `json:"tlsTerminated,omitempty"`
 }
 
 // State is an instance's power state, as its provider has it
@@ -1094,6 +1194,17 @@ type Driver interface {
 	// driver did not issue for this pool is refused. A driver with no
 	// keys returns ErrNoKey.
 	RevokeKey(ctx context.Context, key Key) error
+
+	// Reach is how a member of the pool reaches its host (Config.Host; ADR
+	// 26-12-01-532 §3), read from the provider and the host, never kept: it
+	// changes nothing but the credential it mints, where the host's front
+	// checks one, at each call, as Service does, so only a caller that means
+	// to hand it to the member calls it. A failure after the mint revokes
+	// it. A member that reaches its host no more (archil: fenced to a host
+	// since made again) is refused, ErrUnsupported, and is made again. A pool with no host, and a driver that holds no
+	// member (Capabilities.Members), are ErrUnsupported; a host the
+	// provider no longer has is ErrNotFound.
+	Reach(ctx context.Context, member Instance) (Reach, error)
 }
 
 // HostListener is a running machine whose guest processes can connect out to

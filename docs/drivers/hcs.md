@@ -318,3 +318,10 @@ restore) did **not** work on image VMs: HCS cold-booted instead.
 | `install`, Setup inside the VM (ADR 26-11-14-816), retail Windows 11 ISO, 64 GiB dynamic disk, defaults (6 vCPUs) | 10m49s end to end for Pro, 11m20s for Education with `--gui` (2026-11-15); of that: the medium (669 MB) written in 1–2 s, specialize done about 7 min after boot, the agent answering at 8 min, Setup finished at 10m37s and 11m2s, then the shutdown that commits; the committed disk about 22 GB |
 | first boot, full Setup, host-side install before ADR 26-11-14-816 | 4.6 min (sandboxi); 3.9–5.5 min to a settled desktop (disco-vm); the host-side steps before it were not timed again (the baseline that attaches a disk was skipped, by the owner's decision on #127) |
 | boot from a captured disk | about 37 s to desktop; `run` to the agent answering in 5.8 s; `run --from` an in-VM install's committed VM, 8 s (2026-11-15) |
+
+## A pool's host and its members
+
+hcs holds no pool's boundary yet (`Capabilities.Members` is empty), so a
+pool on it cannot have a host: `machine.New` refuses `--pool-host`. The way
+it would is a Linux host VM and members with no network adapter reaching it
+over one hvsocket forward; it waits until a real guest proves it.

@@ -79,6 +79,7 @@ a `Capabilities` field, never a faked method:
 | paused (`State`: `paused`, which Start resumes) | by `Pause` | by `Pause` | `suspended`, `standby`, or `hibernated`, by `Pause` or someone else's `SuspendVm` (the driver turns boxd's idle timers off) | a container `Pause` or someone `docker pause`d | never | by `Pause`, or at its test hook, `fake.Pause` | at a sandbox's 24-hour session limit, or at Archil's pause, `Pause`'s too (`paused`, `pausing`) | `paused` or `pausing`, by `Pause` or Daytona's own at the 24 h lifecycle timeout, which Start resumes |
 | pause (`Capabilities.Pause`: `Machine.Pause`, which Start resumes) | yes: `HcsPauseComputeSystem`, through the shim; the clock stepped at resume | yes: the framework's pause, through the shim; the clock stepped at resume | yes: `SuspendVm`, waited out to `suspended` | yes: `docker pause` | no: libkrun has no pause | yes: a mark its guest runs on under (unless `noPause`) | yes: Archil's caller pause, waited out to `paused` | yes: Daytona's pause, which keeps memory and processes; the clock within a second at resume |
 | volumes (`Volumes`: `Data`, `Cache`) | none yet | none yet | none: no disk but the root | `data` and `cache`: host directories under `/var/lib/discobox` | none yet | `data` and `cache`: directories in the guest's root | none by default, a new VM's data on its root; with `dataDisk`, `data`: a disk, `dvm-<pool>--<name>--data`, which a VM that has one keeps either way | none |
+| members (`Members`: the member OSes the driver holds a pool's boundary for; `HostAccount`: a host holds the account) | none | none | **linux**: isolated on the pool's network, fenced to none, its proxy closed; the host holds the account | none | none | none | **linux**: fenced to the host's port hostname with DNS closed, ingress off; the host holds nothing of the account | none |
 | upgrade (`Upgrade`; listed as `VolumeData`) | refused | refused | refused | a new container under the name, bind-mounting the same directories | refused | a new root beside the old, its volumes moved into it | a new sandbox made, then the old one deleted, mounting the same data disk; a VM with no data disk is refused, its root all it has | refused |
 
 A driver enforces `MaxRunning` across every pool it keeps, and refuses a
@@ -474,6 +475,35 @@ apart in their provider and refuse both with `ErrUnsupported`; boxd peers
 a sandbox on its pool's network instead. On hcs, whose disks chain, a VM
 of any pool created from a committed VM keeps it from removal
 (`ErrInUse`), as one of its own pool does.
+
+## A pool has one host and its members, and the driver holds the boundary
+
+A pool may have a host (`Config.Host`, ADR 26-12-01-532): a Linux VM of
+another pool of the same driver, made by that pool's engine, named by the
+embedder in the pool's driver configuration. Every VM the pool's driver
+makes is then a member. The driver holds, outside the member's guest:
+nothing of the account in a member; a member reaches its host and nothing
+else, DNS included, and no other member; only its host reaches it; and the
+host is reached only by its members and its maker. A member's create names
+no networks, forwards, fence, strip, or ingress URL, and no pool URL off
+(`InstanceSpec.CheckMember`, `ErrUnsupported`): the driver sets them from
+the host. `Driver.Reach` is how a member reaches its host (`machine.Reach`:
+a URL or a guest port, an address where the member has no DNS, a
+credential where a front checks one, and whether TLS is terminated on the
+way), read from the provider at each call, minting where `Service` would.
+
+The driver finds its host by a read-only lookup in the host's pool; the
+pool's listing, lookups, and every call that names a VM stay its own, so
+the pool's engine cannot act on its host, and an existing machine is
+adopted as host by being named. `machine.New` refuses a host on a driver
+whose `Capabilities.Members` is empty, and one in the pool's own scope.
+boxd and archil hold Linux members ([boxd](boxd/DESIGN.md),
+[archil](archil/DESIGN.md)); vz, libkrun, and hcs hold none yet (a member
+with no network device and one vsock forward to its host is the way,
+deferred until a real guest proves it), and neither do docker and fake.
+`machinetest`'s pool case proves the boundary from inside a member, given
+`Config.Members`, against the provider itself; the fakes' guests are host
+processes, so their tests prove what the driver asks its provider for.
 
 ## A window shows a guest's desktop, and closing it leaves the VM running
 

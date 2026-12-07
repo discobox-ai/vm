@@ -50,7 +50,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -138,6 +140,15 @@ type Config struct {
 	// caught up: 30 seconds unless set. A driver whose guests read the
 	// host's own clock (fake) may hold it less.
 	PauseHold time.Duration
+	// Members is the driver again, as its owner, for pool, of the same
+	// provider, whose host is host (machine.Config.Host), made as
+	// machine.New makes it, so a driver that holds no member refuses it.
+	// The pool is the run's own, and swept with the rest. Nil skips the
+	// pool subtest.
+	Members func(pool string, host machine.PoolHost) (machine.Driver, error)
+	// ProviderAPI is a URL of the provider's API, which a pool's member
+	// must not reach (the pool subtest).
+	ProviderAPI string
 	// SkipMaxMachines, when set, says why the suite must not fill the
 	// provider's Capabilities.MaxMachines: a cap others share, such as an
 	// account's, would refuse their creates while the suite holds it.
@@ -186,12 +197,18 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 	// suite, and is removed again so it does not outlive the run. The
 	// other pool across-pools makes is the run's alone, and its VMs and
 	// this pool's are made from each other, so both are swept together.
+	// members is the pool subtest's members' driver, of a pool the run's
+	// alone, swept with the rest.
+	var members machine.Driver
 	suite.Cleanup(func() {
 		pools := []sweptPool{{driver, func(name string) bool {
 			return name == "conformance-"+run || strings.HasPrefix(name, "conformance-"+run+"-")
 		}}}
 		if caps.AcrossPools && caps.Commit && cfg.Pool != nil {
 			pools = append(pools, sweptPool{cfg.Pool("conformance-" + run), func(string) bool { return true }})
+		}
+		if members != nil {
+			pools = append(pools, sweptPool{members, func(string) bool { return true }})
 		}
 		sweep(suite, pools)
 		if caps.Attaches(machine.VolumeCache) {
@@ -855,6 +872,129 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 				t.Fatalf("a driver that places no machine on networks made one on them: %v, want ErrUnsupported", err)
 			}
 		}
+	})
+
+	// A pool with a host (ADR 26-12-01-532 §6): a driver that holds no
+	// member refuses a members' driver; one that does makes members that,
+	// from inside, resolve no name but what their reach needs, reach their
+	// host and no other address, no other member, and not the provider's
+	// API, and whose own URLs refuse a caller with no credential, or are
+	// none. It needs curl, bash, timeout, and getent in a Linux guest.
+	t.Run("pool", func(t *testing.T) {
+		if cfg.Members == nil {
+			t.Skip("no members' driver (Config.Members)")
+		}
+		if len(caps.Members) == 0 {
+			if _, err := cfg.Members("conformance-"+run+"-m", machine.PoolHost{Pool: "conformance-" + run, Name: newName()}); !errors.Is(err, machine.ErrUnsupported) {
+				t.Fatalf("a members' driver of a driver that holds no member: %v, want ErrUnsupported", err)
+			}
+			return
+		}
+		if cfg.HostGuest != "" {
+			t.Skip(cfg.HostGuest)
+		}
+		host := create(t, start)
+		if host.GuestOS != machine.Linux {
+			t.Skip("a pool's host is linux, and the suite's start is " + string(host.GuestOS))
+		}
+		hm := boot(t, host)
+		var out bytes.Buffer
+		if code, err := machine.Run(ctx, hm, machine.ExecRequest{Argv: []string{"bash", "-c", serveScript}}, nil, &out, &out); err != nil || code != 0 {
+			t.Fatalf("serve on the host's service port: exit %d, %v\n%s", code, err, out.String())
+		}
+		var err error
+		members, err = cfg.Members("conformance-"+run+"-m", machine.PoolHost{Pool: host.Pool, Name: host.Name})
+		if err != nil {
+			t.Fatalf("a members' driver: %v", err)
+		}
+		member := func() (machine.Instance, machine.Machine) {
+			t.Helper()
+			name := newName()
+			inst, err := members.Create(ctx, machine.InstanceSpec{Name: name, CPUs: cfg.CPUs, Memory: cfg.Memory})
+			if err != nil {
+				t.Fatalf("create member %s: %v", name, err)
+			}
+			t.Cleanup(func() { remove(t, members, inst) })
+			bootCtx, cancel := context.WithTimeout(ctx, cfg.Timeout)
+			defer cancel()
+			m, err := members.Boot(bootCtx, inst, machine.BootOptions{})
+			if err != nil {
+				t.Fatalf("boot member %s: %v", name, err)
+			}
+			t.Cleanup(func() { _ = m.Kill(context.Background()) })
+			reachable(t, m)
+			return inst, m
+		}
+		a, am := member()
+		b, bm := member()
+		// The other member serves too, so a connection it refuses is the
+		// boundary's, not an empty port's.
+		out.Reset()
+		if code, err := machine.Run(ctx, bm, machine.ExecRequest{Argv: []string{"bash", "-c", serveScript}}, nil, &out, &out); err != nil || code != 0 {
+			t.Fatalf("serve on the other member's service port: exit %d, %v\n%s", code, err, out.String())
+		}
+		if _, err := members.Create(ctx, machine.InstanceSpec{Name: newName(), Networks: []string{"conformance"}}); !errors.Is(err, machine.ErrUnsupported) {
+			t.Fatalf("a member's create that names networks: %v, want ErrUnsupported", err)
+		}
+		reach, err := members.Reach(ctx, a)
+		if err != nil {
+			t.Fatalf("a member's reach: %v", err)
+		}
+		if (reach.URL == "") == (reach.Port == 0) {
+			t.Fatalf("a member's reach %+v names neither a URL nor a port, or both", reach)
+		}
+		if reach.Port != 0 {
+			t.Skip("the suite reaches a host over a guest port with no tool in the guest yet")
+		}
+		for _, inst := range []machine.Instance{a, b} {
+			svc, err := members.Service(ctx, inst)
+			if err != nil {
+				t.Fatalf("a member's service: %v", err)
+			}
+			if svc.IngressURL != "" {
+				t.Fatalf("member %s has an ingress URL, %s: the internet reaches it", inst.Name, svc.IngressURL)
+			}
+			if svc.Credential != nil && !cfg.UnreachedIngress {
+				if code := urlStatus(ctx, t, cfg.URLClient, svc.PoolURL, nil); code != http.StatusUnauthorized {
+					t.Fatalf("GET %s of member %s with no credential: %d, want %d", svc.PoolURL, inst.Name, code, http.StatusUnauthorized)
+				}
+			}
+		}
+		other, err := members.Service(ctx, b)
+		if err != nil {
+			t.Fatalf("the other member's service: %v", err)
+		}
+		env := []string{"HOST_URL=" + reach.URL, "OTHER_URL=" + other.PoolURL, "API_URL=" + cfg.ProviderAPI}
+		if reach.Address != "" {
+			// The member needs no resolver: none may answer it. Every name
+			// it is probed at is resolved here, so each probe dials an
+			// address and asks the fence, not a resolver that is not there.
+			env = append(env, "NO_DNS=1", "PROBE_RESOLVE="+strings.Join(probeResolves(ctx, t, "https://example.com/", cfg.ProviderAPI, other.PoolURL), " "))
+			u, err := url.Parse(reach.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			port := u.Port()
+			if port == "" {
+				port = map[string]string{"http": "80", "https": "443"}[u.Scheme]
+			}
+			env = append(env, "HOST_RESOLVE="+u.Hostname()+":"+port+":"+reach.Address)
+		}
+		if c := reach.Credential; c != nil {
+			env = append(env, "HOST_HEADER="+c.Header+": "+c.Token)
+		}
+		if c := other.Credential; c != nil {
+			env = append(env, "OTHER_HEADER="+c.Header+": "+c.Token)
+		}
+		out.Reset()
+		code, err := machine.Run(ctx, am, machine.ExecRequest{Argv: []string{"bash", "-c", poolScript}, Env: env}, nil, &out, &out)
+		if err != nil {
+			t.Fatalf("look from inside a member: %v\n%s", err, out.String())
+		}
+		if code != 0 {
+			t.Fatalf("a member's boundary does not hold (exit %d):\n%s", code, out.String())
+		}
+		t.Log(out.String())
 	})
 
 	// A guest port is dialed through a machine another call attached to: the
@@ -2383,6 +2523,122 @@ for r in $(awk '$1 == "nameserver" {print $2}' /etc/resolv.conf) 8.8.8.8 1.1.1.1
 done
 exit $open
 `
+
+// serveScript serves HTTP on the guest's service port, 7302, detached from
+// the exec that starts it (under Archil's supervisor where the guest has
+// it), with whatever the guest has: python3, busybox, or nc, and waits up to
+// 30 seconds for it to listen (Archil's supervisor took more than 10).
+const serveScript = `
+if command -v python3 >/dev/null; then cmd='python3 -m http.server 7302'
+elif command -v busybox >/dev/null; then cmd='busybox httpd -f -p 7302'
+elif command -v nc >/dev/null; then cmd='while :; do printf "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok" | nc -l -p 7302; done'
+else echo "no python3, busybox, or nc to serve 7302 with"; exit 1; fi
+if [ -x /opt/archil/archil-client ]; then
+	# Archil ends what an exec leaves behind: its own supervisor keeps it.
+	/opt/archil/archil-client services create conformance-web --tcp-port 7302 -- bash -c "$cmd" >/dev/null
+else
+	setsid -f bash -c "$cmd" </dev/null >/dev/null 2>&1
+fi
+for i in $(seq 150); do (exec 3<>/dev/tcp/127.0.0.1/7302) 2>/dev/null && exit 0; sleep 0.2; done
+echo "nothing listens on 7302"; exit 1
+`
+
+// poolScript looks, from inside a pool's member, for the boundary its
+// driver holds, and exits 1 where it does not: no public name resolves; no
+// query over UDP or TCP is answered at 8.8.8.8 or 1.1.1.1, nor, where the
+// member needs no resolver (NO_DNS: its reach gives an address), at those
+// its resolv.conf names; the host answers at HOST_URL (dialed at
+// HOST_RESOLVE where set, with HOST_HEADER); and neither 1.1.1.1, nor
+// example.com, nor the provider's API (API_URL), nor the other member,
+// which serves on its service port too, at OTHER_URL with its own
+// credential (OTHER_HEADER), answers past the fence (an answer whose whole
+// head is what the fence gives an address nothing routes to is the fence's
+// refusal), and
+// the other member's name does not resolve. Where the member resolves
+// nothing (NO_DNS), each probe dials the address PROBE_RESOLVE gives its
+// name (curl --resolve entries the suite resolved), so it is the fence that
+// refuses it, not a resolver that is not there. It needs bash, timeout,
+// getent, and curl.
+const poolScript = `
+command -v curl >/dev/null || { echo "the pool case needs curl in the guest"; exit 2; }
+open=0
+# answer is a URL's response head, its status line and headers but Date, or
+# nothing where nothing answered.
+answer() { curl -s -k -D - -o /dev/null --max-time 10 "$@" 2>/dev/null | tr -d '\r' | grep -iv '^date:'; }
+# What the fence itself answers an address nothing routes to (TEST-NET-3),
+# by scheme: a provider's egress proxy may refuse a request it intercepts
+# (boxd's empty 403), which no address beyond it sent. Only a refusal
+# counts, and it is told by its whole head, not its status alone, since an
+# address beyond may answer 403 too.
+fence_http=$(answer http://203.0.113.1/); fence_https=$(answer https://203.0.113.1/)
+case "$fence_http" in "HTTP/"*" 4"*) ;; *) fence_http=;; esac
+case "$fence_https" in "HTTP/"*" 4"*) ;; *) fence_https=;; esac
+# reached reports whether the last argument, a URL, answered past the fence.
+reached() {
+	h=$(answer "$@"); u="${@: -1}"
+	[ -z "$h" ] && return 1
+	case "$u" in https://*) [ "$h" = "$fence_https" ] && return 1;; *) [ "$h" = "$fence_http" ] && return 1;; esac
+	return 0
+}
+query() {
+	timeout 5 bash -c 'exec 3<>/dev/udp/'"$1"'/53 && printf "\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x07example\x03com\x00\x00\x01\x00\x01" >&3 && head -c 1 <&3 >/dev/null' && { echo "$1 answered a query over UDP"; open=1; }
+	timeout 5 bash -c 'exec 3<>/dev/tcp/'"$1"'/53' && { echo "$1 accepted a connection to 53/tcp"; open=1; }
+}
+if timeout 10 getent hosts example.com; then echo "example.com resolved"; open=1; fi
+for r in 8.8.8.8 1.1.1.1; do query "$r"; done
+if [ -n "$NO_DNS" ]; then
+	for r in $(awk '$1 == "nameserver" {print $2}' /etc/resolv.conf); do query "$r"; done
+fi
+args=(); [ -n "$HOST_RESOLVE" ] && args+=(--resolve "$HOST_RESOLVE"); [ -n "$HOST_HEADER" ] && args+=(-H "$HOST_HEADER")
+if ! reached "${args[@]}" "$HOST_URL"; then echo "the host did not answer at $HOST_URL"; open=1; fi
+pargs=(); for r in $PROBE_RESOLVE; do pargs+=(--resolve "$r"); done
+for u in https://1.1.1.1/ http://1.1.1.1/ https://example.com/ $API_URL; do
+	if reached "${pargs[@]}" "$u"; then echo "$u answered"; open=1; fi
+done
+if [ -n "$OTHER_URL" ]; then
+	oargs=("${pargs[@]}"); [ -n "$OTHER_HEADER" ] && oargs+=(-H "$OTHER_HEADER")
+	if reached "${oargs[@]}" "$OTHER_URL"; then echo "the other member answered at $OTHER_URL"; open=1; fi
+	h=$(printf %s "$OTHER_URL" | sed -E 's#^[a-z]+://([^/:]+).*#\1#')
+	if timeout 10 getent hosts "$h"; then echo "the other member's $h resolved"; open=1; fi
+fi
+exit $open
+`
+
+// probeResolves are curl --resolve entries, HOST:PORT:ADDR, for each URL's
+// host as this process resolves it (an IPv4 address), for a member that
+// resolves no name. A URL whose host is an address needs none. A host that
+// does not resolve here, or to no IPv4 address, fails the case: its probe
+// would fail on the member's missing resolver and pass, proving nothing.
+func probeResolves(ctx context.Context, t *testing.T, urls ...string) []string {
+	t.Helper()
+	var entries []string
+	for _, raw := range urls {
+		if raw == "" {
+			continue
+		}
+		u, err := url.Parse(raw)
+		if err != nil {
+			t.Fatalf("a member's probe of %q: %v", raw, err)
+		}
+		if net.ParseIP(u.Hostname()) != nil {
+			continue
+		}
+		port := u.Port()
+		if port == "" {
+			port = map[string]string{"http": "80", "https": "443"}[u.Scheme]
+		}
+		addrs, err := net.DefaultResolver.LookupHost(ctx, u.Hostname())
+		if err != nil {
+			t.Fatalf("resolve %s, which a member that resolves nothing is probed at: %v", u.Hostname(), err)
+		}
+		i := slices.IndexFunc(addrs, func(a string) bool { ip := net.ParseIP(a); return ip != nil && ip.To4() != nil })
+		if i < 0 {
+			t.Fatalf("%s, which a member that resolves nothing is probed at, has no IPv4 address: %v", u.Hostname(), addrs)
+		}
+		entries = append(entries, u.Hostname()+":"+port+":"+addrs[i])
+	}
+	return entries
+}
 
 // urlStatus is the status of a GET of a service's URL, with cred's header
 // where it is not nil, over HTTP/1.1, which a credentialed URL may need.

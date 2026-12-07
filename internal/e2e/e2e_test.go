@@ -1632,6 +1632,32 @@ func TestPoolScope(t *testing.T) {
 	e.ok("--pool", "flag-pool", "rm", "flag-vm")
 }
 
+// TestPoolHost: a driver that holds no pool's boundary refuses a pool with a
+// host, from the flag and the environment, and a host that is no POOL/NAME
+// is refused before any driver is made; with no host, reach is refused
+// (ADR 26-12-01-532).
+func TestPoolHost(t *testing.T) {
+	if tg.driver != "fake" {
+		t.Skip("uses a scratch local store with the fake driver")
+	}
+	e := env{t: t, root: t.TempDir()}
+	if out, code := e.run("--pool", "pool1", "--pool-host", "provider/pool1", "ls"); code == 0 || !strings.Contains(out, "holds no pool's boundary") {
+		t.Fatalf("a pool with a host on fake: exit %d, %s", code, out)
+	}
+	fromEnv := env{t: t, root: e.root, extra: []string{"DISCO_VM_POOL_HOST=provider/pool1"}}
+	if out, code := fromEnv.run("--pool", "pool1", "ls"); code == 0 || !strings.Contains(out, "holds no pool's boundary") {
+		t.Fatalf("a pool with a host from the environment on fake: exit %d, %s", code, out)
+	}
+	if out, code := e.run("--pool-host", "pool1", "ls"); code == 0 || !strings.Contains(out, "--pool-host") {
+		t.Fatalf("a host that is no POOL/NAME: exit %d, %s", code, out)
+	}
+	e.ok("create", "vm")
+	t.Cleanup(func() { e.run("rm", "-f", "vm") })
+	if out, code := e.run("reach", "vm"); code == 0 || !strings.Contains(out, "a pool with a host") {
+		t.Fatalf("the reach of a VM of a pool with no host: exit %d, %s", code, out)
+	}
+}
+
 // TestCapacityAcrossPools caps the fake driver at one running guest
 // ($DISCO_VM_FAKE_MAX_RUNNING): a VM running in one pool keeps another pool's
 // from starting, until it stops.

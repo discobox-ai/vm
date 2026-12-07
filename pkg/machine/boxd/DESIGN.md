@@ -58,7 +58,8 @@ machines and snapshots (the root
   as boxd's own user: `sudo -n -H -u USER -- env -C DIR -- K=V... ARGV...`,
   every word quoted, root unless the request names a user. Stdin, stdout,
   stderr and the exit code are Exec's own; the driver asks for no TTY.
-  A copy in is `tar -x` reading the stream, and a copy out writes one ready
+  A copy in is `copyin.Script` reading what `copyin.Stream` made of the
+  caller's tar (ADR 26-12-03-849), and a copy out writes one ready
   byte once it has found the path and then `tar -c`, so a missing path is an
   error, not an empty tar. Info is `uname -m` and `hostname`. Boot and
   Start return once boxd says the machine is `running`, and wait for
@@ -199,6 +200,21 @@ machines and snapshots (the root
   machine starts unrestricted, and so does a restore of a snapshot disco-vm
   made, since only a snapshot of a boxd machine spec carries an allowlist.
   `Instance.Egress` is `egress_allow`, nil for none.
+- **A pool with a host is held on one network** (`pool.go`, ADR
+  26-12-01-532 §4; `Capabilities.Members`: linux, `HostAccount`). A
+  member is isolated, on `dvm-<pool>--host` alone, fenced to `none`, its
+  default proxy closed, its pool URL its `.boxd` name. Once the create's
+  refusals are behind it, and before the member is made, its host (the
+  machine `dvm-<host pool>--<host name>`, read with `GetVm` and never
+  listed as the pool's) is put on that network beside its own networks
+  where it is not on it, and read back with all of them (boxd has no
+  compare-and-set, so the host's maker changes its networks while no
+  member is being made); a host on the default network leaves it. An isolated machine peers only with the non-isolated machines on its
+  networks, and the host is the only one named onto the pool's, so members
+  do not reach each other. A bare host peers with no member and is
+  refused. `Reach` is the host's `http://<host machine>.boxd:7302`: no
+  address, credential, or TLS; a VM not bare on the pool's network alone
+  and fenced to none (made before the pool had its host) is refused it.
 - **`Check` reads the org's machine limit and refuses host-bound secrets**
   (ADR 26-11-15-274). The limit (`GetOrgMachineLimit`'s `max_vms`) counts
   every machine billed to the org, stopped and every member's, and boxd

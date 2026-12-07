@@ -108,9 +108,11 @@ INSTANCE` give the one asked, never the other's in its place:
   On vz, libkrun, and hcs the pool URL is given whether or not ingress is
   withheld; boxd on no networks has none with ingress off.
 
-`Engine.URL` returns a `machine.Endpoint`: the URL, and the credential it
-answers where the driver's URLs answer only one (`URLs.Credential`, archil;
-ADR 26-11-17-311 §3), which `Service` mints at each call. A holder keeps it
+`Engine.URL` returns a `machine.Reach` (ADR 26-12-01-532 §3): the URL, the
+credential it answers where the driver's URLs answer only one
+(`URLs.Credential`, archil; ADR 26-11-17-311 §3), which `Service` mints at
+each call, and `TLSTerminated` for an `https` URL, which is always a
+provider's front, since a guest's service speaks HTTP. A holder keeps it
 until it expires rather than asking per request; `disco-vm url --credential`
 prints it as `HEADER: TOKEN` and its expiry. Elsewhere no URL takes a
 credential, so the service authenticates its callers. Both are refused
@@ -262,6 +264,16 @@ the driver's base ([pkg/machine/served](../machine/served/DESIGN.md)):
   pool, which may be another: what a VM created with no `From`, or upgraded
   with none, is a copy of, in place of the driver's base; discobox's darwin
   base VM, in a scope of its own.
+
+**A pool with a host** is the embedder's too, set in its driver's
+`machine.Config.Host`, never on the engine: every VM of the pool is then a
+member, which the driver places, strips, and fences from the host, so a
+create names none of that, and `Engine.Reach` is how a member reaches its
+host, which the embedder hands to the member's guest. The pool's engine
+never sees its host: it lists and names its own pool's VMs alone
+([pkg/machine](../machine/DESIGN.md#a-pool-has-one-host-and-its-members-and-the-driver-holds-the-boundary)).
+`disco-vm --pool-host POOL/NAME` sets it, and `disco-vm reach INSTANCE`
+prints a member's reach.
 
 Another pool needs a driver that lists `Capabilities.AcrossPools`; the
 engine refuses it before the driver is asked, with `ErrUnsupported`, as it

@@ -199,6 +199,12 @@ const tokenHeader = "X-Daytona-Preview-Token" //nolint:gosec // G101: a header's
 // it ends, by asking Service again.
 const tokenLife = 24 * time.Hour
 
+// Reach is ErrUnsupported: the driver holds no pool's boundary
+// (Capabilities.Members), so no pool of it has a host (ADR 26-12-01-532 §4).
+func (*Driver) Reach(context.Context, machine.Instance) (machine.Reach, error) {
+	return machine.Reach{}, fmt.Errorf("daytona: a pool with a host: %w", machine.ErrUnsupported)
+}
+
 // Service exposes guest.ServicePort privately, where it is not exposed
 // yet, and gives its preview URL, which answers only a token: the ingress
 // URL, unless asked off, and the pool URL either way, since Daytona gives

@@ -98,5 +98,20 @@ func New(name string, cfg Config) (Driver, error) {
 	if cfg.DriverConfig, err = Normalize(name, cfg.DriverConfig); err != nil {
 		return nil, err
 	}
-	return r.New(cfg)
+	if h := cfg.Host; h != nil {
+		if err := h.Validate(); err != nil {
+			return nil, fmt.Errorf("machine: the pool's host: %w", err)
+		}
+		if h.Pool == cfg.Pool {
+			return nil, fmt.Errorf("machine: pool %s's host %s is in the pool itself, not in its provider's scope", cfg.Pool, h)
+		}
+	}
+	d, err := r.New(cfg)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.Host != nil && len(d.Capabilities().Members) == 0 {
+		return nil, fmt.Errorf("machine: driver %s holds no pool's boundary, so pool %s cannot have a host: %w", name, cfg.Pool, ErrUnsupported)
+	}
+	return d, nil
 }
