@@ -61,4 +61,5 @@ Follow `template.md` and the `repostd` skill.
 | [26-12-03-648](26-12-03-648-exec-has-no-terminal.md) | Exec has no terminal: a guest runs commands with pipes, and copies files | Accepted (supersedes in part 0001 §1, its exec's TTY and its resizes; [26-11-03-676](26-11-03-676-an-archil-driver-puts-nothing-in-its-guests-and-makes-a-vm-a-sandbox-named-for-it.md) §4, its exec's terminal; and [26-11-20-447](26-11-20-447-an-archil-guest-runs-systemd-which-the-driver-has-archils-supervisor-start-and-every-guest-operation-enters.md) §3, its terminals) |
 | [26-12-03-849](26-12-03-849-a-driver-with-no-agent-makes-the-directories-a-copy-in-names-before-tar-runs-and-tar-never-sees-one.md) | A driver with no agent makes the directories a copy in names before tar runs, and tar never sees one | Proposed |
 | [26-12-04-945](26-12-04-945-a-credential-with-no-header-is-a-token-in-the-url-itself.md) | A credential with no header is a token in the URL itself | Proposed |
+| [26-12-07-276](26-12-07-276-use-pools-to-recover-provider-resources.md) | Use pools to recover provider resources | Accepted |
 <!-- /repostd:adr-index -->
