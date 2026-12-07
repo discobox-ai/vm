@@ -1,7 +1,9 @@
 #!/bin/sh
 # initramfs-tools build hook: put cp and chmod in the initrd, which the
 # init-bottom hook disco-vm-agent needs to move the agent a boot appends. An
-# initrd with no busybox has klibc's tools alone, and those have neither.
+# initrd with no busybox has klibc's tools alone, and those have neither;
+# Ubuntu's initramfs-tools brings busybox, Debian's did not, so the hook
+# copies them whichever it is.
 PREREQ=""
 prereqs() { echo "$PREREQ"; }
 case "$1" in

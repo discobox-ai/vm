@@ -237,3 +237,10 @@ machines and snapshots (the root
   secret. An issued key outliving its TTL is taken back (`ErrCannotIssue`,
   naming it if the delete fails), and a name is issued once while a key of
   it lives (`machine.ErrExists`).
+
+## Pool resources
+
+`PoolResources` lists machines and snapshots for the configured pool and
+region separately, including both records when a commit is interrupted.
+`IssuedKeys` lists the pool's account-level keys separately and requires a
+login credential with key-management access.

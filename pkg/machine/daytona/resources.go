@@ -1,0 +1,29 @@
+package daytona
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/discobox-ai/vm/pkg/machine"
+)
+
+// PoolResources lists the pool's sandboxes: every VM, a committed one
+// included (a committed VM is its stopped sandbox), and one still being
+// made, forked, stopped, or deleted. The images a base is pulled into
+// are the Daytona project's, shared by every pool, and are not listed.
+func (d *Driver) PoolResources(ctx context.Context) ([]machine.PoolResource, error) {
+	sandboxes, err := d.api.sandboxes(ctx, d.poolLabels(""))
+	if err != nil {
+		return nil, fmt.Errorf("daytona: list sandboxes: %w", err)
+	}
+	var out []machine.PoolResource
+	for _, sb := range sandboxes {
+		name := sb.Labels[labelInstance]
+		if sb.Labels[labelPool] != d.pool || sb.ID == "" || sb.Status == statusDeleted || machine.ValidateName(name) != nil {
+			continue
+		}
+		out = append(out, machine.PoolResource{Kind: machine.ResourceSandbox, ID: sb.ID,
+			Name: name, ProviderName: sb.Name, Status: sb.Status})
+	}
+	return out, nil
+}

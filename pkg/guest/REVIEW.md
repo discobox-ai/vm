@@ -1,10 +1,13 @@
 # pkg/guest review
 
-- **The Linux base's initrd has no busybox.** initramfs-tools without it ships
-  klibc's tools alone, which have no `cp` or `chmod`: a hook that needs a
-  tool puts it in with `copy_exec` from a build hook
-  (`linux/disco-vm-agent-hook`), and `verify` checks the initrd holds it. The
-  first boot of the base found this.
+- **A tool an initrd hook runs is one a build hook copies in, never one
+  assumed from busybox.** initramfs-tools without busybox ships klibc's tools
+  alone, which have no `cp` or `chmod`: a hook that needs a tool puts it in
+  with `copy_exec` from a build hook (`linux/disco-vm-agent-hook`), and
+  `verify` checks the initrd holds it. The first boot of the sid base found
+  this. Ubuntu's `initramfs-tools-core` depends on `busybox-initramfs`, so
+  today's initrd has busybox, but whether a distribution brings it is not a
+  constant.
 - **The Linux base's initrd compression is what `verify` reads, not what
   `initramfs.conf` says.** `update-initramfs` falls back to gzip, with only a
   warning, when the compressor `COMPRESS` names is not in the root: the base

@@ -267,3 +267,9 @@ nothing on the host, and the guest runs systemd (ADR 26-11-20-447):
     outside Archil stays open, as ADR 26-11-17-311 §1 left it. Observed with
     Archil client version 1006 on `debian:sid`, 2026-11; another base, or an
     image from an older client, may differ.
+
+## Pool resources
+
+`PoolResources` lists the configured pool's sandboxes and data disks
+separately. It follows both listings to the last page and includes
+replacement sandboxes and disks left before sandbox creation.

@@ -3,7 +3,7 @@
 # VZLinuxBootLoader, and hcs will with direct kernel boot.
 #
 # It is discobox's vm-image pipeline (discobox ADR 0062 §6, §8; ADR 0101) with
-# disco-vm's content: a general Debian machine with systemd and nftables,
+# disco-vm's content: a general Ubuntu machine with systemd and nftables,
 # whose root is the instance's own and writable, and which runs the disco-vm
 # agent a boot hands it in its initrd. No Docker, nothing of discobox's, and no
 # agent baked in: a boot appends the host's, so the protocol ships to both ends
@@ -18,20 +18,22 @@
 # one patch of disco-vm's (krun-kernel-poweroff.patch: libkrun's machine has
 # no ACPI, so a power-off is a reset, its one way out), built on the build
 # platform. libkrun boots no kernel without libkrunfw's patches,
-# so it cannot boot Debian's.
+# so it cannot boot Ubuntu's.
 #
-# Every stage is Debian sid at one snapshot (the root DESIGN.md, Debian), and
-# the kernel vz and hcs boot is sid's linux-image on the sid root: the owner's
-# choice of a 7.x kernel, 2026-11-13. libkrun's kernel is the one exception:
-# libkrunfw's, built here on sid. Build through go tool task, which passes
-# DEBIAN_IMAGE and DEBIAN_SNAPSHOT.
-# DEBIAN_IMAGE has no default, so the Taskfile names it alone (the check
+# Every stage is Ubuntu 26.04 LTS (resolute), its apt reading the release's
+# live pockets from the ordered mirror list for its architecture (the root
+# DESIGN.md, Ubuntu), and the kernel vz and hcs boot is Ubuntu's
+# linux-image-virtual. libkrun's kernel is the one exception: libkrunfw's,
+# built here on Ubuntu. Build through go tool task, which passes UBUNTU_IMAGE,
+# and go tool task check:ubuntu holds every copy of the mirror list setup to
+# one text.
+# UBUNTU_IMAGE has no default, so the Taskfile names it alone (the check
 # directive above skips the warning that gives).
-ARG DEBIAN_IMAGE
+ARG UBUNTU_IMAGE
 
 # The libkrun kernel, cross-compiled on the build platform. libkrun on arm64
 # is deferred (ADR 26-11-03-530 §10), so another target gets no krun/.
-FROM --platform=$BUILDPLATFORM ${DEBIAN_IMAGE} AS krun-kernel
+FROM --platform=$BUILDPLATFORM ${UBUNTU_IMAGE} AS krun-kernel
 ARG TARGETARCH
 ARG BUILDARCH
 # libkrunfw and the kernel it names, each pinned by its SHA-256.
@@ -39,12 +41,27 @@ ARG LIBKRUNFW_VERSION=5.6.2
 ARG LIBKRUNFW_SHA256=df45d649fcbd07a4d0ca03fa836b2f640fdcf9b40187f3eb7023259c6e83d582
 ARG KERNEL_VERSION=6.12.109
 ARG KERNEL_SHA256=5484e552a334e15019f4aeba89e5b58f04651cf2f4e24e04de9f152f1c38e3fa
-ARG DEBIAN_SNAPSHOT
-# apt reads sid at the Taskfile's snapshot, and the stage is upgraded to it
-# whole, so a build is the same on any day (the root DESIGN.md, Debian).
-RUN : "${DEBIAN_SNAPSHOT:?build through go tool task, which passes the Debian snapshot}" \
-    && sed -i "s|^URIs: .*|URIs: http://snapshot.debian.org/archive/debian/${DEBIAN_SNAPSHOT}/|" /etc/apt/sources.list.d/debian.sources \
-    && printf '%s\n' 'Acquire::Check-Valid-Until "false";' 'Acquire::Retries "5";' >/etc/apt/apt.conf.d/10-disco-vm-snapshot \
+# apt reads the mirror list, which every stage on the pin writes alike (the
+# root DESIGN.md, Ubuntu); this stage runs on the build platform, so it
+# writes its own.
+RUN set -eu \
+    && case "$(dpkg --print-architecture)" in \
+        amd64) first=http://mirrors.edge.kernel.org/ubuntu second=http://ftp.osuosl.org/pub/ubuntu third=http://azure.archive.ubuntu.com/ubuntu ;; \
+        arm64) first=http://mirrors.mit.edu/ubuntu-ports second=http://azure.ports.ubuntu.com/ubuntu-ports third=http://ports.ubuntu.com/ubuntu-ports ;; \
+        *) echo "no Ubuntu mirror for $(dpkg --print-architecture)" >&2; exit 1 ;; \
+    esac \
+    && mkdir -p /etc/apt/mirrors \
+    && printf '%s\tpriority:1\n%s\tpriority:2\n%s\tpriority:3\n' "$first" "$second" "$third" > /etc/apt/mirrors/ubuntu.list \
+    && printf '%s\n' 'Types: deb' 'URIs: mirror+file:/etc/apt/mirrors/ubuntu.list' \
+        'Suites: resolute' 'Components: main universe' \
+        'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg' '' \
+        'Types: deb' 'URIs: mirror+file:/etc/apt/mirrors/ubuntu.list' \
+        'Suites: resolute-updates resolute-security' 'Components: main universe' \
+        'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg' 'Valid-Until-Max: 604800' \
+        > /etc/apt/sources.list.d/ubuntu.sources \
+    && printf '%s\n' 'Acquire::Retries "5";' 'Acquire::http::Timeout "5";' > /etc/apt/apt.conf.d/80-disco-vm-apt \
+    && echo "apt reads $first, then $second, then $third"
+RUN cat /etc/apt/mirrors/ubuntu.list \
     && apt-get update \
     && apt-get -y full-upgrade \
     && apt-get install -y --no-install-recommends \
@@ -81,7 +98,35 @@ RUN set -eux; \
     "${cross}strip" --strip-debug /out/krun/vmlinux; \
     echo "${kernel#linux-} libkrunfw ${LIBKRUNFW_VERSION}" >/out/krun/version
 
-FROM ${DEBIAN_IMAGE} AS rootfs
+# The stages on the target platform start here, with apt reading the mirror
+# list. Every entry is plain http: the image has no CA certificates to check
+# TLS with before apt installs them, and apt verifies every index against
+# Ubuntu's archive key, whichever host served it. Ubuntu's Release files carry
+# no Valid-Until, so the moving pockets (-updates, -security) get
+# Valid-Until-Max: apt refuses one dated more than a week ago, so no host can
+# replay an older, validly signed index of them. The frozen release pocket is
+# dated its release day and stays out of that. The guest keeps the list, so
+# its own apt reads the same mirrors.
+FROM ${UBUNTU_IMAGE} AS ubuntu
+RUN set -eu \
+    && case "$(dpkg --print-architecture)" in \
+        amd64) first=http://mirrors.edge.kernel.org/ubuntu second=http://ftp.osuosl.org/pub/ubuntu third=http://azure.archive.ubuntu.com/ubuntu ;; \
+        arm64) first=http://mirrors.mit.edu/ubuntu-ports second=http://azure.ports.ubuntu.com/ubuntu-ports third=http://ports.ubuntu.com/ubuntu-ports ;; \
+        *) echo "no Ubuntu mirror for $(dpkg --print-architecture)" >&2; exit 1 ;; \
+    esac \
+    && mkdir -p /etc/apt/mirrors \
+    && printf '%s\tpriority:1\n%s\tpriority:2\n%s\tpriority:3\n' "$first" "$second" "$third" > /etc/apt/mirrors/ubuntu.list \
+    && printf '%s\n' 'Types: deb' 'URIs: mirror+file:/etc/apt/mirrors/ubuntu.list' \
+        'Suites: resolute' 'Components: main universe' \
+        'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg' '' \
+        'Types: deb' 'URIs: mirror+file:/etc/apt/mirrors/ubuntu.list' \
+        'Suites: resolute-updates resolute-security' 'Components: main universe' \
+        'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg' 'Valid-Until-Max: 604800' \
+        > /etc/apt/sources.list.d/ubuntu.sources \
+    && printf '%s\n' 'Acquire::Retries "5";' 'Acquire::http::Timeout "5";' > /etc/apt/apt.conf.d/80-disco-vm-apt \
+    && echo "apt reads $first, then $second, then $third"
+
+FROM ubuntu AS rootfs
 ARG TARGETARCH
 
 RUN printf '%s\n' \
@@ -91,12 +136,10 @@ RUN printf '%s\n' \
         'path-exclude /usr/share/man/*' \
         > /etc/dpkg/dpkg.cfg.d/01-disco-vm-nodoc
 
-ARG DEBIAN_SNAPSHOT
-# apt reads sid at the Taskfile's snapshot, and the stage is upgraded to it
-# whole, so a build is the same on any day (the root DESIGN.md, Debian).
-RUN : "${DEBIAN_SNAPSHOT:?build through go tool task, which passes the Debian snapshot}" \
-    && sed -i "s|^URIs: .*|URIs: http://snapshot.debian.org/archive/debian/${DEBIAN_SNAPSHOT}/|" /etc/apt/sources.list.d/debian.sources \
-    && printf '%s\n' 'Acquire::Check-Valid-Until "false";' 'Acquire::Retries "5";' >/etc/apt/apt.conf.d/10-disco-vm-snapshot \
+# The kernel is Ubuntu's linux-image-virtual, the newest resolute-updates has.
+# initramfs-tools is named because Ubuntu's default initramfs generator is
+# dracut, and the initrd below is built from initramfs-tools' module list.
+RUN cat /etc/apt/mirrors/ubuntu.list \
     && apt-get update \
     && apt-get -y full-upgrade \
     && apt-get install -y --no-install-recommends \
@@ -106,7 +149,7 @@ RUN : "${DEBIAN_SNAPSHOT:?build through go tool task, which passes the Debian sn
         initramfs-tools \
         iproute2 \
         kmod \
-        linux-image-${TARGETARCH} \
+        linux-image-virtual \
         nftables \
         systemd \
         systemd-resolved \
@@ -115,14 +158,16 @@ RUN : "${DEBIAN_SNAPSHOT:?build through go tool task, which passes the Debian sn
         util-linux \
         zstd \
     && apt-get clean \
-    && rm -rf /var/lib/apt/lists/* \
-    && sed -i "s|^URIs: .*|URIs: http://deb.debian.org/debian|" /etc/apt/sources.list.d/debian.sources \
-    && rm /etc/apt/apt.conf.d/10-disco-vm-snapshot
+    && rm -rf /var/lib/apt/lists/*
 
-# Debian's kernel carries a module for every device Debian supports. This
+# Ubuntu's kernel carries a module for every device Ubuntu supports. This
 # guest's hardware is virtio on vz and Hyper-V's synthetic devices on hcs, so
 # whole classes describe hardware that cannot appear. drivers/scsi stays:
-# Hyper-V's disk (hv_storvsc) is there.
+# Hyper-V's disk (hv_storvsc) is there. On arm64 the modules package also
+# carries a device tree for every board the kernel boots on bare metal (about
+# 100 MiB); a hypervisor describes this guest's hardware itself, so they go
+# too. The virtual flavour's modules cover netfilter, conntrack, bridge, veth,
+# overlay, vsock and virtio, so linux-modules-extra is not installed.
 RUN set -eux; \
     modules=$(ls -d /usr/lib/modules/*); \
     for class in \
@@ -135,8 +180,14 @@ RUN set -eux; \
     do \
         rm -rf "$modules/kernel/$class"; \
     done; \
-    depmod -a "$(basename "$modules")"
+    depmod -a "$(basename "$modules")"; \
+    rm -rf "/usr/lib/firmware/$(basename "$modules")/device-tree"
 RUN rm -rf /usr/lib/udev/hwdb.bin /usr/lib/udev/hwdb.d
+
+# Ubuntu's image carries a login account, ubuntu (uid 1000, in sudo). An
+# account with sudo nobody asked for has no business in a general machine
+# whose accounts are its user's.
+RUN userdel --remove ubuntu
 
 # The initrd mounts an ext4 root on a virtio disk (vz) or a Hyper-V one (hcs),
 # and carries the hook that moves the agent a boot appends. Names built into
@@ -155,11 +206,14 @@ RUN set -eux; \
 
 # A headless guest has no seats or consoles to log in at; these fail or loop on
 # the serial console, the one record a guest that never answered leaves.
+# logind's varlink socket goes with it: systemd starts that socket on its own,
+# and with the service masked it fails to listen, a red line on every boot.
 RUN systemctl mask \
         console-getty.service \
         getty.target \
         systemd-firstboot.service \
         systemd-logind.service \
+        systemd-logind-varlink.socket \
         systemd-networkd-persistent-storage.service \
     && : > /etc/machine-id
 
@@ -170,12 +224,13 @@ COPY --chmod=0755 disco-vm-sync-clock /usr/local/sbin/disco-vm-sync-clock
 COPY disco-vm-timesync.service /etc/systemd/system/disco-vm-timesync.service
 COPY disco-vm-timesync.timer /etc/systemd/system/disco-vm-timesync.timer
 COPY fstab /etc/fstab
-# The explicit enable of wait-online is the guarantee: Debian's preset enables
+# The explicit enable of wait-online is the guarantee: Ubuntu's preset enables
 # it too, and a preset is a third party's switch. nftables.service loads
 # /etc/nftables.conf before network-pre.target on every boot, so a rule set a
 # user of the base saves there loads before the network comes up. A failed load
 # does not hold the network back; a user that needs the fence requires the unit.
-# Debian's own nftables.conf, which this base keeps, admits everything.
+# The nftables package's own nftables.conf, which this base keeps, admits
+# everything.
 RUN mkdir -p /var/lib/disco-vm \
     && systemctl enable \
         disco-vm-guest.service \
@@ -185,15 +240,10 @@ RUN mkdir -p /var/lib/disco-vm \
         systemd-networkd-wait-online.service \
         systemd-resolved.service
 
-FROM ${DEBIAN_IMAGE} AS assemble
+FROM ubuntu AS assemble
 ARG TARGETARCH
-ARG DEBIAN_SNAPSHOT
-# apt reads sid at the Taskfile's snapshot, and the stage is upgraded to it
-# whole, so a build is the same on any day (the root DESIGN.md, Debian).
 # 3cpio is verify's, which reads the initrd's archives with it.
-RUN : "${DEBIAN_SNAPSHOT:?build through go tool task, which passes the Debian snapshot}" \
-    && sed -i "s|^URIs: .*|URIs: http://snapshot.debian.org/archive/debian/${DEBIAN_SNAPSHOT}/|" /etc/apt/sources.list.d/debian.sources \
-    && printf '%s\n' 'Acquire::Check-Valid-Until "false";' 'Acquire::Retries "5";' >/etc/apt/apt.conf.d/10-disco-vm-snapshot \
+RUN cat /etc/apt/mirrors/ubuntu.list \
     && apt-get update \
     && apt-get -y full-upgrade \
     && apt-get install -y --no-install-recommends 3cpio e2fsprogs gzip initramfs-tools-core lz4 xz-utils zstd \

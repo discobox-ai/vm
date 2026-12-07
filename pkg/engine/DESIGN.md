@@ -114,7 +114,8 @@ credential it answers where the driver's URLs answer only one
 each call, and `TLSTerminated` for an `https` URL, which is always a
 provider's front, since a guest's service speaks HTTP. A holder keeps it
 until it expires rather than asking per request; `disco-vm url --credential`
-prints it as `HEADER: TOKEN` and its expiry. Elsewhere no URL takes a
+prints it as `HEADER: TOKEN` and its expiry, or `(in the URL)` where the
+token is part of the URL (ADR 26-12-04-945). Elsewhere no URL takes a
 credential, so the service authenticates its callers. Both are refused
 while the instance is not running (but on boxd and archil, whose URLs last;
 a request to archil's with its credential starts a stopped instance, and one

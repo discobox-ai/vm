@@ -108,6 +108,14 @@ driver was rewritten on it, along archil's lines.
   ingress URL, unless asked off (a label, since a preview URL has no such
   setting), and the pool URL.
 
+## Pool resources
+
+`PoolResources` lists the configured pool's sandboxes, every one with the
+pool's label that is not deleted: running, stopped, committed (a committed
+VM is its stopped sandbox), and one still being made, forked, or deleted.
+The images a base is pulled into belong to the Daytona project and are
+shared by every pool, so they are not listed. Checked on the fake only.
+
 ## Not done
 
 Each is refused or left off in `Capabilities` rather than faked:
