@@ -1,6 +1,7 @@
 package daytona
 
 import (
+	"archive/tar"
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -551,5 +552,45 @@ func TestCopyOutScriptFailsOnARead(t *testing.T) {
 	}
 	if !strings.Contains(errOut, "reading the tar failed") {
 		t.Fatalf("stderr %q, want the read's failure", errOut)
+	}
+}
+
+// TestACopyInSendsFullChunks: a copy's stream reaches the toolbox in
+// stdinChunk pieces, not io.Copy's 32 KiB, since each piece is a call.
+func TestACopyInSendsFullChunks(t *testing.T) {
+	f := newFakeAPI(t, t.TempDir())
+	d := f.driver(t, "p", "")
+	ctx := t.Context()
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "a", Start: &machine.BootOptions{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := d.Attach(ctx, inst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const size = 4 << 20
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	if err := tw.WriteHeader(&tar.Header{Name: "big", Mode: 0o644, Size: size}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write(bytes.Repeat([]byte{'x'}, size)); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	before := f.stdinCalls
+	f.mu.Unlock()
+	if err := m.CopyTo(ctx, "/tmp/copy", &buf); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	calls := f.stdinCalls - before
+	f.mu.Unlock()
+	if want := size/stdinChunk + 2; calls > want {
+		t.Fatalf("a %d-byte copy made %d stdin calls, want at most %d", size, calls, want)
 	}
 }
