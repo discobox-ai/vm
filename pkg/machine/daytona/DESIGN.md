@@ -177,6 +177,12 @@ project, by hand:
   commit, 404 at the old sandbox's URL, and 401 for the token from before
   at the committed VM's URL, started, and at a VM made from it, where only
   a fresh token of their own got 200.
+- `go tool task test:daytona` passed again on Dec 7, 2026, after main's
+  pool work and the switch to the shared copy in, with discobox's base:
+  the conformance suite in 16 min and `internal/e2e` in 22 min, in us. A
+  run with no `DISCO_VM_BASE`, so Daytona's default image, failed only
+  `a-fenced-instance`: that image has no systemd, and a VM fenced to
+  nothing can't install it.
 
 ## Started forks with a toolbox that never answers
 
