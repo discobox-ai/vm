@@ -7,7 +7,9 @@ brief is [docs/drivers/hcs.md](docs/drivers/hcs.md),
 [docs/drivers/boxd.md](docs/drivers/boxd.md),
 [docs/drivers/docker.md](docs/drivers/docker.md),
 [docs/drivers/archil.md](docs/drivers/archil.md), or
-[docs/drivers/daytona.md](docs/drivers/daytona.md).
+[docs/drivers/daytona.md](docs/drivers/daytona.md). What the remote drivers
+share, their configuration, keys, and runs against the real provider, is in
+[docs/drivers/remote.md](docs/drivers/remote.md).
 
 ## Rules
 
