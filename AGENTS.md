@@ -6,7 +6,9 @@ brief is [docs/drivers/hcs.md](docs/drivers/hcs.md),
 [docs/drivers/libkrun.md](docs/drivers/libkrun.md),
 [docs/drivers/boxd.md](docs/drivers/boxd.md),
 [docs/drivers/docker.md](docs/drivers/docker.md), or
-[docs/drivers/archil.md](docs/drivers/archil.md).
+[docs/drivers/archil.md](docs/drivers/archil.md). What the remote drivers
+share, their configuration, keys, and runs against the real provider, is in
+[docs/drivers/remote.md](docs/drivers/remote.md).
 
 ## Rules
 
