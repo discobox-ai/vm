@@ -7,8 +7,8 @@ each entering the guest's systemd.
 **Done means:**
 
 1. `machinetest.Run` passes against Daytona itself: `TestConformance` with
-   `DAYTONA_API_KEY` and `DAYTONA_REGION` set (`go tool task
-   test:daytona`), and against a fake API everywhere.
+   `DAYTONA_API_KEY`, `DAYTONA_REGION`, and `DISCO_VM_BASE` set (`go tool
+   task test:daytona`), and against a fake API everywhere.
 2. `internal/e2e` passes with `DISCO_VM_DRIVER=daytona`.
 3. A fresh VM is shaped through `exec`, stopped, and committed, and a VM
    created from it runs.
@@ -34,8 +34,10 @@ embeds the driver passes the same values in `machine.Config` instead (ADR
 | `DISCO_VM_BASE` | | no | The public OCI image a fresh VM runs, such as `debian:sid` or discobox's sandbox base, pulled into the project once. Empty is Daytona's default image. |
 | `DAYTONA_BASE_URL` | `--daytona-base-url` | no | Another API in place of Daytona's, for a test. It is sent the key. |
 
-`test:daytona` checks the key and the region before it runs, and
-`TestConformance` skips unless both are set. A run of the whole suite takes
+`test:daytona` checks the key, the region, and the base before it runs,
+and `TestConformance` skips unless the key and the region are set. The
+base needs systemd: the suite's VM fenced to nothing can't install it, and
+Daytona's default image has none. A run of the whole suite takes
 tens of minutes: every create, commit, and destroy waits for Daytona's
 listing to catch up.
 
