@@ -34,8 +34,9 @@ trust.
 
 The provider's key is a secret of the driver's (`machine.SecretField`): the
 command line takes it from the driver's variable (`BOXD_API_KEY` or
-`BOXD_TOKEN`, `ARCHIL_API_KEY`, `DAYTONA_API_KEY`), and a program that embeds the engine gives
-a `machine.KeySource` instead (`machine.Config.Keys`), asked on each call.
+`BOXD_TOKEN`, `ARCHIL_API_KEY`, `DAYTONA_API_KEY`), and a program that
+embeds the engine gives a `machine.KeySource` instead
+(`machine.Config.Keys`), asked on each call.
 The definition says where each key is sent (`machine.SecretSends`): which
 hosts, which paths, in which header. A driver sends it nowhere else, and
 each driver's tests hold it to that. Never commit a key, nor put one in a
