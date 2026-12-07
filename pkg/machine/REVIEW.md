@@ -152,6 +152,12 @@
   be a running VM's NIC. hcs frees only an endpoint whose ID the instance
   recorded before making it (`instanceState.NIC`). A review caught a
   delete-by-MAC fallback that would have taken a running VM's network.
+- **A connection refused proves a boundary only to a port that serves.**
+  A case that checks one guest cannot reach another has the other serve
+  on the port first (`machinetest` pool's `serveScript` on both members),
+  or a refused connection passes whether or not the provider lets them
+  peer. A review caught the pool case probing an empty port, as an earlier
+  boxd check had.
 - **`machinetest` never drops a removal's error.** Every VM, cache, and key
   it makes is removed through `remove`, `deleteCache`, or `revoke`, which
   fail the case on an error, and its last cleanup fails on, and removes,

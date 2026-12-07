@@ -136,8 +136,11 @@ nothing on the host, and the guest runs systemd (ADR 26-11-20-447):
   Archil's kill SIGKILLs the group and runs no trap: a copy killed midway
   leaves nothing in the guest. A copy out is bound to its context until its
   tar is read (vm#198), so a canceled one kills its process, tarring or
-  streaming, and fails with the context's error; an exec is not. A reboot
-  is refused.
+  streaming, and fails with the context's error; an exec is not. A copy in
+  is `copyin.Script` reading what `copyin.Stream` made of the caller's tar
+  (ADR 26-12-03-849): the host spools it whole first, and tar is given no
+  directory entry, so a copy killed midway changes no directory the guest
+  had. A reboot is refused.
 - **A stop is a kill, a flush, and Archil's stop, and no shutdown**
   (vm#217): a discobox has no shutdown to run. Archil's stop sends each
   service of its supervisor TERM and kills it only after a grace (about
@@ -197,6 +200,21 @@ nothing on the host, and the guest runs systemd (ADR 26-11-20-447):
   `machine.ErrUnauthorized`, and any other answer, a 500 or a 429 included,
   is Archil's own error. The handshake follows a REST call that asks for its
   URL with the same key, so a refused key fails there first.
+- **A pool with a host is held at Archil's edge** (`pool.go`, ADR
+  26-12-01-532 §4; `Capabilities.Members`: linux). A member is fenced to
+  its host's 7302 hostname alone, with DNS closed, and its ingress URL
+  off. Archil gives that hostname only with a minted token, so a member's
+  create, once its refusals are behind it, mints one for a minute, reads
+  the hostname, and revokes it at once. A member has no data volume:
+  Archil allows its mount hosts to a sandbox with a mount, so a driver
+  with a host lists none, however it is configured. `Reach` is the
+  host's `Service`, a token minted for the member, with `Address`, the
+  hostname as the process's own resolver has it (the member resolves
+  nothing), and `TLSTerminated`, since Archil's front and its egress by
+  name both terminate TLS; a failure after the mint revokes the token. A
+  host upgraded or made again is at a new hostname its members' fences do
+  not name: `Reach` refuses them, `ErrUnsupported`, and they are made
+  again; it refuses a VM with its ingress URL on or a data volume too. The host is found by its labels in its own pool, read-only.
 - **The machine is fenced at Archil's edge** (ADR 26-11-17-311), where the
   guest's root reaches nothing (`edge.go`):
   - **No port is exposed**, and every sandbox is made with

@@ -76,7 +76,7 @@ the `boxd` CLI and SDKs also use. The parts that matter here:
 | `Machine.Done` | watching starts on the first `Done`, `Err`, or `Kill`, so a machine attached only to run a command polls nothing. `GetVm` every 2s: `stopped` is a power-off, and `failed`, `destroying`, or not-found is an error. |
 | `Machine.Kill` | `StopVm`, retried until boxd takes it, then wait for `stopped`. Callers pass no deadline, so Kill has its own (5 minutes). Past it, Kill gives the machine up: `Done` closes, and `Err` says it may still be running. The machine is still listed, so `rm` destroys it later. |
 | `Machine.Exec` | one Exec stream: `sudo -n -H -u USER -- env -C DIR -- K=V... ARGV...`, every word single-quoted (a program whose path has an `=` in it would be read by `env` as a variable). The user is root unless the request names one, and the directory `/` unless it names one. sudo gives the account's HOME, USER, LOGNAME, and `secure_path`; the request's variables are added to them. Stdin chunks, a half-close for EOF, stdout and stderr apart, and the exit code in the last chunk. A TTY sets `tty` with `rows` and `cols`, and a resize is a chunk with `window_change`. Closing the process cancels the call, which kills the command. |
-| `Machine.CopyTo` | Exec of `tar -x --no-same-owner --no-overwrite-dir` as root into the directory, made first, with the tar as stdin: what it unpacks is root's, and a directory already there keeps its mode, as with an agent. |
+| `Machine.CopyTo` | Exec of `copyin.Script` as root (ADR 26-12-03-849): the driver reads the tar whole first and sends the directories it names as a list, then a tar of everything else. The script makes each missing directory with its mode, leaves one already there alone, and runs `tar -x -o` into the directory, made first, on the rest of stdin. What it unpacks is root's, and a directory already there keeps its mode, as with an agent, even when the copy is cut short. |
 | `Machine.CopyFrom` | Exec of a script that fails on a missing path, else writes one ready byte, then `tar -c` of the path rooted at its base name. |
 | `Machine.Info` | Exec of `uname -m; hostname`: linux, the GOARCH of the machine, its hostname. No version: there is no agent. |
 | `Machine.Shutdown` | a power-off is an Exec of `sync` as root, tried again while it is `machine.ErrUnreachable` for up to 2 minutes, then `StopVm`; the watcher sees `stopped`. A reboot is `RebootVm`. Nothing in the guest is asked to power off. |
@@ -488,6 +488,32 @@ failed, and boxd then would not stop it within five minutes), the command
 fails with an error that says the machine may still be running, and billing.
 `ls` asks boxd, so it shows the machine as it is. A later `stop` or `rm -f`
 tries again.
+
+## A pool's host and its members
+
+A pool with a host (`--pool-host POOL/NAME`, `machine.Config.Host`) is held
+on one boxd network, `dvm-<pool>--host`. Each member is created isolated, on
+that network alone, fenced to `none`, with its default proxy closed; before
+it is made, the host's machine is put on the network beside its own
+networks (a host on the default network leaves it). boxd peers an isolated
+machine only with the non-isolated machines on its networks, so a member
+reaches its host and no other member, and the host, not isolated, holds
+boxd's in-VM CLI and its token (`HostAccount`). A bare host is refused. A
+member reaches its host at `http://<host machine>.boxd:7302`
+(`disco-vm reach`).
+
+Against boxd (fra, 2026-12-01): a host made on the default network was
+moved onto the pool's. From inside a member, boxd's resolver (`10.35.0.1`)
+answered the host's `.boxd` name and not the other member's or
+`example.com`; 8.8.8.8 and 1.1.1.1 answered nothing on 53; the host
+answered at its reach; and the other member, serving on 7302, did not. An
+HTTP request to any address beyond the fence, routed or not (1.1.1.1,
+203.0.113.9), is answered `403` with no body by boxd's egress itself
+(`Content-Length: 0`, `Connection: close`, nothing else), which the pool
+case reads as the fence's refusal by that whole head; over https nothing
+answers at all. boxd's API answers an unfenced machine `200` with
+`content-type: application/grpc`, never that head. A machine on the default
+network neither resolved nor reached a member.
 
 ## Not done
 

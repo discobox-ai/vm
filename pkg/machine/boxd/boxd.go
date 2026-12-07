@@ -90,6 +90,9 @@ type Driver struct {
 	// maxMachines is the key's org's machine limit, as Check (or a create
 	// refused at it) last read it; zero until then.
 	maxMachines atomic.Int64
+	// host is the pool's host (machine.Config.Host): every VM the driver
+	// makes is then a member (pool.go). Nil is none.
+	host *machine.PoolHost
 }
 
 var _ machine.Driver = (*Driver)(nil)
@@ -112,7 +115,7 @@ func New(cfg machine.Config) (*Driver, error) {
 	if pool == "" {
 		pool = machine.DefaultPool
 	}
-	return &Driver{api: newClient(conf, cfg), pool: pool, base: cfg.Base}, nil
+	return &Driver{api: newClient(conf, cfg), pool: pool, base: cfg.Base, host: cfg.Host}, nil
 }
 
 func (*Driver) Name() string { return "boxd" }
@@ -137,6 +140,11 @@ func (d *Driver) Capabilities() machine.Capabilities {
 		// is asked off; the pool URL is the direct one on networks, else
 		// the ingress one.
 		URLs: machine.URLCapabilities{Ingress: machine.URLOptional, Pool: machine.URLAlways},
+		// A member is isolated on the pool's network, fenced to none,
+		// with its proxy closed; its host is not isolated, so it holds
+		// boxd's in-VM CLI and its token (ADR 26-12-01-532 §4).
+		Members:     []machine.OS{machine.Linux},
+		HostAccount: true,
 	}
 }
 
@@ -229,6 +237,12 @@ func (d *Driver) Create(ctx context.Context, spec machine.InstanceSpec) (machine
 	if len(name) > maxMachineName {
 		return machine.Instance{}, fmt.Errorf("boxd: VM name %q is too long: its machine %s must be at most %d characters", spec.Name, name, maxMachineName)
 	}
+	if d.host != nil {
+		var err error
+		if spec, err = d.memberSpec(spec); err != nil {
+			return machine.Instance{}, err
+		}
+	}
 	if len(spec.Forwards) > 0 {
 		return machine.Instance{}, fmt.Errorf("boxd: forwards: %w", machine.ErrUnsupported)
 	}
@@ -279,18 +293,25 @@ func (d *Driver) Create(ctx context.Context, spec machine.InstanceSpec) (machine
 	case held.GetStatus() == "ready" || held.GetStatus() == "failed":
 		return machine.Instance{}, fmt.Errorf("boxd: a VM named %q: %w", spec.Name, machine.ErrExists)
 	}
+	if restore {
+		switch {
+		case fromErr != nil:
+			return machine.Instance{}, fromErr
+		case from == nil:
+			return machine.Instance{}, fmt.Errorf("boxd: no committed VM %s, a snapshot of that name and ID; commit it first: %w", spec.From.Name, machine.ErrNotFound)
+		}
+	}
+	if d.host != nil {
+		// The one change a member's create makes to its host, once every
+		// refusal of the create that can be told before boxd is asked to
+		// make it is behind it.
+		if err := d.joinHost(ctx, api); err != nil {
+			return machine.Instance{}, err
+		}
+	}
 	config := &boxdapi.VmConfig{Vcpu: uint32(spec.CPUs), MemoryBytes: spec.Memory}
 	var created *boxdapi.CreateVmResponse
 	if restore {
-		// Not a := of err: the restore's own error below has to reach the
-		// check after this branch. A shadowed err there made a refused
-		// restore go on as made, with no machine (vm#247).
-		if fromErr != nil {
-			return machine.Instance{}, fromErr
-		}
-		if from == nil {
-			return machine.Instance{}, fmt.Errorf("boxd: no committed VM %s, a snapshot of that name and ID; commit it first: %w", spec.From.Name, machine.ErrNotFound)
-		}
 		// By name, as boxd's own restores are: a committed VM's name is
 		// its snapshot's, and no second VM of the pool takes it. At the
 		// snapshot's size: boxd refuses a restore asked for another

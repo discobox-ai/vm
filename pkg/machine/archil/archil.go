@@ -49,6 +49,9 @@ type Driver struct {
 	base string
 	// dataDisks gives each new VM a data disk (Config.DataDisk).
 	dataDisks bool
+	// host is the pool's host (machine.Config.Host): every VM the driver
+	// makes is then a member (pool.go). Nil is none.
+	host *machine.PoolHost
 }
 
 var _ machine.Driver = (*Driver)(nil)
@@ -70,7 +73,7 @@ func New(cfg machine.Config) (*Driver, error) {
 	if pool == "" {
 		pool = machine.DefaultPool
 	}
-	return &Driver{api: newAPI(conf, cfg.Keys, cfg.HTTPTransport()), pool: pool, base: cfg.Base, dataDisks: conf.DataDisk}, nil
+	return &Driver{api: newAPI(conf, cfg.Keys, cfg.HTTPTransport()), pool: pool, base: cfg.Base, dataDisks: conf.DataDisk, host: cfg.Host}, nil
 }
 
 func (*Driver) Name() string { return "archil" }
@@ -78,9 +81,10 @@ func (*Driver) Name() string { return "archil" }
 func (d *Driver) Capabilities() machine.Capabilities {
 	// A new VM has a data disk only where the driver is configured for
 	// one; else its data is on its root (ADR 26-11-28-860 §1). A VM that
-	// has one keeps it either way.
+	// has one keeps it either way. A pool's member has none (pool.go), so
+	// a driver with a host attaches none, however it is configured.
 	var volumes []machine.Volume
-	if d.dataDisks {
+	if d.dataDisks && d.host == nil {
 		volumes = []machine.Volume{machine.VolumeData}
 	}
 	return machine.Capabilities{
@@ -104,6 +108,10 @@ func (d *Driver) Capabilities() machine.Capabilities {
 		// port token Service mints: its ingress URL, unless asked off, and
 		// its pool URL either way (ADR 26-11-17-311 §3).
 		URLs: machine.URLCapabilities{Ingress: machine.URLOptional, Pool: machine.URLAlways, Credential: true},
+		// A member is fenced to its host's port hostname, with DNS closed
+		// and its ingress URL off, and nothing of the account is in its
+		// host either (ADR 26-12-01-532 §4).
+		Members: []machine.OS{machine.Linux},
 	}
 }
 
@@ -195,6 +203,12 @@ func (d *Driver) Create(ctx context.Context, spec machine.InstanceSpec) (machine
 	if err := d.checkName(spec.Name); err != nil {
 		return machine.Instance{}, err
 	}
+	if d.host != nil {
+		var err error
+		if spec, err = d.memberSpec(spec); err != nil {
+			return machine.Instance{}, err
+		}
+	}
 	switch {
 	case len(spec.Forwards) > 0:
 		return machine.Instance{}, fmt.Errorf("archil: forwards: %w", machine.ErrUnsupported)
@@ -219,6 +233,13 @@ func (d *Driver) Create(ctx context.Context, spec machine.InstanceSpec) (machine
 		return machine.Instance{}, fmt.Errorf("archil: a VM named %q: %w", spec.Name, machine.ErrExists)
 	} else if !isNotFound(err) {
 		return machine.Instance{}, err
+	}
+	if d.host != nil {
+		hostname, err := d.hostHostname(ctx)
+		if err != nil {
+			return machine.Instance{}, err
+		}
+		spec.Egress = memberFence(hostname)
 	}
 	made := &made{d: d}
 	inst, err := d.create(ctx, spec, made)

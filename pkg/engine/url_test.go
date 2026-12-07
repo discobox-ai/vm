@@ -66,6 +66,10 @@ func testURL(t *testing.T, noLoopback bool, urls machine.URLRequests, prefix str
 			t.Fatalf("the %s URL of a stopped instance: %v", scope, err)
 		}
 	}
+	// fake holds no pool, so no instance of it has a host to reach.
+	if _, err := e.Reach(ctx, inst); !errors.Is(err, machine.ErrUnsupported) {
+		t.Fatalf("the reach of an instance of a pool with no host: %v, want ErrUnsupported", err)
+	}
 	noIngress := urls.Ingress.Mode == machine.URLOff
 	var seen []string
 	for range 2 {
@@ -84,7 +88,7 @@ func testURL(t *testing.T, noLoopback bool, urls machine.URLRequests, prefix str
 		go func() { _ = server.Serve(l) }()
 		poolEndpoint, err := e.URL(ctx, inst, machine.URLPool)
 		pool := poolEndpoint.URL
-		if err != nil || !strings.HasPrefix(pool, prefix) || poolEndpoint.Credential != nil {
+		if err != nil || !strings.HasPrefix(pool, prefix) || poolEndpoint.Credential != nil || poolEndpoint.TLSTerminated || poolEndpoint.Port != 0 {
 			t.Fatalf("pool URL %q, %v; want one starting %s", pool, err, prefix)
 		}
 		ingressEndpoint, err := e.URL(ctx, inst, machine.URLIngress)

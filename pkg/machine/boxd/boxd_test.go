@@ -57,6 +57,14 @@ func TestConformance(t *testing.T) {
 		Keyed: func(keys machine.KeySource) machine.Driver {
 			return envDriver(t, keys)
 		},
+		Members: func(pool string, host machine.PoolHost) (machine.Driver, error) {
+			config, err := machine.ConfigFromValues("boxd", machine.ConfigFromEnv("boxd"))
+			if err != nil {
+				return nil, err
+			}
+			return machine.New("boxd", machine.Config{Pool: pool, Keys: machine.KeyFromEnv("boxd"), DriverConfig: config, Host: &host})
+		},
+		ProviderAPI: "https://" + envDriver(t, machine.KeyFromEnv("boxd")).api.addr,
 		// TestConformanceFakeAPI runs it against the fake.
 		SkipMaxMachines: "filling the org's machine limit would refuse every other member's machines while the suite holds it",
 	})

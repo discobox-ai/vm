@@ -585,28 +585,43 @@ func (e *Engine) Dial(ctx context.Context, inst Instance, port uint32) (net.Conn
 // than asking per request. It is refused while the instance is not running,
 // and with machine.ErrUnsupported where the instance has no URL in scope:
 // one asked off, or a driver that gives none. One scope's request is never
-// answered with the other's URL.
-func (e *Engine) URL(ctx context.Context, inst Instance, scope machine.URLScope) (machine.Endpoint, error) {
+// answered with the other's URL. It is a machine.Reach (ADR 26-12-01-532
+// §3), as a member's reach to its host is: a guest's service speaks HTTP,
+// so an https URL is a front's, which terminates TLS (TLSTerminated).
+func (e *Engine) URL(ctx context.Context, inst Instance, scope machine.URLScope) (machine.Reach, error) {
 	if _, err := machine.ParseURLScope(string(scope)); err != nil {
-		return machine.Endpoint{}, err
+		return machine.Reach{}, err
 	}
 	service, err := e.Driver.Service(ctx, inst)
 	if errors.Is(err, machine.ErrNotRunning) {
-		return machine.Endpoint{}, fmt.Errorf("instance %s is not running", inst.Name)
+		return machine.Reach{}, fmt.Errorf("instance %s is not running", inst.Name)
 	}
 	if err != nil {
-		return machine.Endpoint{}, err
+		return machine.Reach{}, err
 	}
 	if url := service.URL(scope); url != "" {
-		return machine.Endpoint{URL: url, Credential: service.Credential}, nil
+		return machine.Reach{URL: url, Credential: service.Credential, TLSTerminated: strings.HasPrefix(url, "https://")}, nil
 	}
 	switch e.Driver.Capabilities().URLs.Of(scope) {
 	case machine.URLNever:
-		return machine.Endpoint{}, fmt.Errorf("instance %s has no %s URL: the %s driver gives none: %w", inst.Name, scope, e.Driver.Name(), machine.ErrUnsupported)
+		return machine.Reach{}, fmt.Errorf("instance %s has no %s URL: the %s driver gives none: %w", inst.Name, scope, e.Driver.Name(), machine.ErrUnsupported)
 	case machine.URLOptional:
-		return machine.Endpoint{}, fmt.Errorf("instance %s has no %s URL: the %s driver gives none to an instance whose %s URL is asked off: %w", inst.Name, scope, e.Driver.Name(), scope, machine.ErrUnsupported)
+		return machine.Reach{}, fmt.Errorf("instance %s has no %s URL: the %s driver gives none to an instance whose %s URL is asked off: %w", inst.Name, scope, e.Driver.Name(), scope, machine.ErrUnsupported)
 	}
-	return machine.Endpoint{}, fmt.Errorf("instance %s: the %s driver gave its service no %s URL", inst.Name, e.Driver.Name(), scope)
+	return machine.Reach{}, fmt.Errorf("instance %s: the %s driver gave its service no %s URL", inst.Name, e.Driver.Name(), scope)
+}
+
+// Reach is how inst, a member of a pool with a host
+// (machine.Config.Host), reaches its host (machine.Driver.Reach): the
+// embedder hands it to the member's guest. A driver whose host's front
+// checks a credential mints one at each call. A pool with no host, and a
+// driver that holds no member, are machine.ErrUnsupported.
+func (e *Engine) Reach(ctx context.Context, inst Instance) (machine.Reach, error) {
+	reach, err := e.Driver.Reach(ctx, inst)
+	if err != nil {
+		return machine.Reach{}, fmt.Errorf("instance %s's reach to its host: %w", inst.Name, err)
+	}
+	return reach, nil
 }
 
 // announceService tells a started guest where its service listens

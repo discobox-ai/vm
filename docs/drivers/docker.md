@@ -299,6 +299,11 @@ left on the daemon but empty pool directories and keys' locks.
 - Load: each connection to the agent is a docker exec, and every engine call
   on an instance inspects its container first.
 
+## A pool's host and its members
+
+docker holds no pool's boundary (`Capabilities.Members` is empty): a
+container's network is not one. `machine.New` refuses `--pool-host`.
+
 ## Not done
 
 - **Proxies.** The docker CLI hands containers the proxy settings in
