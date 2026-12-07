@@ -52,6 +52,8 @@ type fakeAPI struct {
 	seq       int
 	pageSize  int
 	lag       time.Duration
+	// stdinCalls counts the calls that carried stdin.
+	stdinCalls int
 	// pendingFence answers a fence pending once before it is applied, as
 	// Daytona did for a couple of seconds after a change.
 	pendingFence bool
@@ -1085,6 +1087,9 @@ func (f *fakeAPI) processStdin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Data != "" {
+		f.mu.Lock()
+		f.stdinCalls++
+		f.mu.Unlock()
 		b, err := base64.StdEncoding.DecodeString(req.Data)
 		if err != nil || req.Encoding != "base64" {
 			fail(w, http.StatusBadRequest, "BAD_REQUEST", "the fake takes base64 alone")

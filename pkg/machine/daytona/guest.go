@@ -161,7 +161,11 @@ func (m *guestMachine) CopyTo(ctx context.Context, dir string, tarStream io.Read
 	}
 	defer in.Close()
 	var stderr bytes.Buffer
-	code, err := machine.Run(ctx, m, script(copyin.Script, dir), in, io.Discard, &stderr)
+	// Each Write to the process is a call to the toolbox, so the stream is
+	// read in stdinChunk pieces: io.Copy's 32 KiB writes made a pool
+	// bundle's copy run at about 60 KB/s (Dec 7, 2026). Only a copy is
+	// read so: Exec's stdin may be a conversation that sends less.
+	code, err := machine.Run(ctx, m, script(copyin.Script, dir), bufio.NewReaderSize(in, stdinChunk), io.Discard, &stderr)
 	if err == nil && code != 0 {
 		err = fmt.Errorf("exit %d: %s", code, bytes.TrimSpace(stderr.Bytes()))
 	}
