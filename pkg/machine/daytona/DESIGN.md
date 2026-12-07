@@ -73,9 +73,12 @@ driver was rewritten on it, along archil's lines.
   20 s too, since one was seen to hang (`streamIdle`). Daytona keeps 8 MiB
   of a process's output; a reader that falls further behind fails rather
   than lose bytes.
-- **Copies** are tar over a process: in through stdin, out a chunk at a time
-  as the driver asks (`copyOutScript`, archil's), so nothing is sent that
-  Daytona might evict.
+- **Copies** are tar over a process. A copy in is `copyin.Script` reading
+  what `copyin.Stream` made of the tar, as boxd's and archil's (ADR
+  26-12-03-849): tar is given no directory, so one the guest already had
+  keeps its mode even if the copy is cut short. A copy out is a chunk at a
+  time as the driver asks (`copyOutScript`, archil's), so nothing is sent
+  that Daytona might evict.
 - **The toolbox is called with a sandbox access token**, minted for that
   sandbox with the `toolbox` operation alone (`api.accessToken`), never with
   the key. The toolbox's host is per region (`proxy.ash-1.us-east.daytona.app`
@@ -125,6 +128,9 @@ Each is refused or left off in `Capabilities` rather than faked:
 - **Ports and networks.** A guest port is reached only at its preview URL;
   `Dial` is `ErrUnsupported`, and a VM is placed on no network of the
   caller's.
+- **A pool with a host** (ADR 26-12-01-532). The driver holds no pool's
+  boundary (`Capabilities.Members` is empty), so `Reach` is
+  `ErrUnsupported` and a pool of it can't be given a host.
 - **Bare.** The guest holds `DAYTONA_SANDBOX_ID` and Daytona's daemon, and
   nothing was checked that it holds no credential, so the driver claims
   nothing (`BareNever`).
