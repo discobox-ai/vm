@@ -127,6 +127,16 @@ driver was rewritten on it, along archil's lines.
   2026): `block_all` for nothing beyond the VM, allowed domains and IPv4
   ranges for a list. A change needs the policy's ETag (`If-Match`; 428
   without). Root in the guest cannot loosen it.
+- **Changing the fence** (`SetEgress`) writes a running VM's policy and
+  returns the rules Daytona reports applied, or fails where they differ
+  from the fence asked for. The policy is all of a sandbox's network
+  settings Daytona keeps, so nothing else changes. It needs the VM
+  running: Daytona applies a stopped sandbox's policy only at its next
+  start, so a read-back then is what was asked for, not what holds. A
+  paused VM is `ErrPaused` and a stopped one `ErrNotRunning`, with the
+  policy left as it was. The VM is resolved as every call resolves it, so
+  an ID of a fork that is no longer the VM is `ErrNotFound`, and a VM whose
+  commit was interrupted is `ErrCommitInterrupted`.
 - **Not close-dns.** Under an allow list Daytona's resolver answers an
   allowed name (an allowed example.com resolved and was reached), and Daytona
   connects to nothing by name for the guest, so a fence that closes DNS
@@ -236,4 +246,8 @@ Daytona yet.
 
 ## Not checked against Daytona
 
+- An in-place fence update (`SetEgress`, ADR 26-12-08-374) on a running
+  sandbox. It writes the policy and returns the rules Daytona reports
+  applied, as `setFence` does at create and commit, but it is tested
+  against the fake API alone.
 - How a commit's fork and its delete fare under load, or with a large disk.

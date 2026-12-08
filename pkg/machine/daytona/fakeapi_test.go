@@ -97,6 +97,9 @@ type fakeAPI struct {
 	// renewStep, if set, is called with a sandbox's ID before its
 	// lifecycle is set, f.mu not held, and refuses it if it reports so.
 	renewStep func(id string) (fail bool)
+	// refuseNetwork refuses every policy write; staleNetwork takes one but
+	// goes on reporting the rules it held as applied.
+	refuseNetwork, staleNetwork bool
 	// failLabels, if set, refuses each label write it reports.
 	failLabels func(id string, labels map[string]string) bool
 	// failDelete, if set, refuses the delete of each sandbox it reports.
@@ -757,6 +760,9 @@ func (f *fakeAPI) putNetwork(w http.ResponseWriter, r *http.Request) {
 	case len(req.AllowDomains) > 0 && !req.BlockAll:
 		fail(w, http.StatusBadRequest, "NETWORK_POLICY_DOMAINS_REQUIRE_BLOCK_ALL", "domains require block_all")
 		return
+	case f.refuseNetwork:
+		fail(w, http.StatusServiceUnavailable, "UNAVAILABLE", "try again later")
+		return
 	}
 	s.rev++
 	if req.BlockAll || len(req.AllowDomains) > 0 || len(req.AllowCIDRs) > 0 {
@@ -768,7 +774,7 @@ func (f *fakeAPI) putNetwork(w http.ResponseWriter, r *http.Request) {
 	// Daytona applies a policy to a running sandbox alone; a stopped one's
 	// waits for its start.
 	s.waiting = s.status != statusRunning
-	if !s.waiting {
+	if !s.waiting && !f.staleNetwork {
 		s.applied = s.desired
 	}
 	s.pending = f.pendingFence
