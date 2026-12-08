@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"slices"
 	"strconv"
 
 	"github.com/discobox-ai/vm/pkg/machine"
@@ -78,25 +79,74 @@ func (d *Driver) poolLabels(name string) map[string]string {
 }
 
 // vms picks the sandbox that is each VM of the pool from sandboxes Daytona
-// listed, of the live ones labeled for it: a settled one (made, or a
-// commit's published fork) before one a commit has yet to settle, then
-// the latest generation, then the oldest, by creation, then ID. So a
-// commit's candidate is not the VM while the sandbox it forked stands, a
-// published fork a failed cleanup left is not once a later commit has
-// published, and of two published forks of one sandbox the VM is the one
-// Commit returned, the older. A yielded fork is never the VM.
+// listed (resolve), leaving out a VM whose commit was interrupted.
 func (d *Driver) vms(all []sandbox) map[string]sandbox {
-	vms := map[string]sandbox{}
+	vms, _ := d.resolve(all)
+	return vms
+}
+
+// resolve picks the sandbox that is each VM of the pool, of the live ones
+// labeled for it. A yielded fork never is. A commit's fork it has yet to
+// settle (a candidate, or publishing) counts only once the sandbox it
+// forked is gone: until then that sandbox is the VM. Of what counts, the
+// latest generation holds the VM's disk, and the VM is its oldest settled
+// sandbox (made, or a published fork). So a published fork a failed
+// cleanup left is not the VM once a later commit has published, and of two
+// published forks of one sandbox the VM is the one Commit returned, the
+// older. A latest generation with nothing settled is a commit cut short
+// after it deleted the old sandbox: the VM is in interrupted, with those
+// forks, oldest first, and not in vms, as no settled sandbox there may be
+// taken for it, an older generation's least of all (Commit recovers it).
+func (d *Driver) resolve(all []sandbox) (vms map[string]sandbox, interrupted map[string][]sandbox) {
+	livePool := map[string]bool{}
+	byName := map[string][]sandbox{}
 	for _, sb := range all {
 		name := sb.Labels[labelInstance]
-		if !live(sb) || sb.Labels[labelPool] != d.pool || machine.ValidateName(name) != nil || sb.Labels[labelCommit] == phaseYielded {
+		if !live(sb) || sb.Labels[labelPool] != d.pool || machine.ValidateName(name) != nil {
 			continue
 		}
-		if cur, ok := vms[name]; !ok || ahead(sb, cur) {
-			vms[name] = sb
+		livePool[sb.ID] = true
+		if sb.Labels[labelCommit] != phaseYielded {
+			byName[name] = append(byName[name], sb)
 		}
 	}
-	return vms
+	vms, interrupted = map[string]sandbox{}, map[string][]sandbox{}
+	for name, sbs := range byName {
+		var counted []sandbox
+		top := -1
+		for _, sb := range sbs {
+			if !settled(sb) && livePool[sb.ForkedFrom] {
+				continue
+			}
+			counted = append(counted, sb)
+			top = max(top, generation(sb))
+		}
+		var vm *sandbox
+		var cut []sandbox
+		for i, sb := range counted {
+			if generation(sb) != top {
+				continue
+			}
+			if !settled(sb) {
+				cut = append(cut, sb)
+			} else if vm == nil || older(sb, *vm) {
+				vm = &counted[i]
+			}
+		}
+		switch {
+		case vm != nil:
+			vms[name] = *vm
+		case len(cut) > 0:
+			slices.SortFunc(cut, func(a, b sandbox) int {
+				if older(a, b) {
+					return -1
+				}
+				return 1
+			})
+			interrupted[name] = cut
+		}
+	}
+	return vms, interrupted
 }
 
 // settled is a sandbox that is a VM in its own right: one made, or a
@@ -113,17 +163,6 @@ func generation(sb sandbox) int {
 		return 0
 	}
 	return n
-}
-
-// ahead reports whether a is the VM before b, as vms picks.
-func ahead(a, b sandbox) bool {
-	if sa, sb := settled(a), settled(b); sa != sb {
-		return sa
-	}
-	if ga, gb := generation(a), generation(b); ga != gb {
-		return ga > gb
-	}
-	return older(a, b)
 }
 
 // older reports whether a was made before b, or with b and an ID before it.
