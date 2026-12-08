@@ -301,7 +301,7 @@ func (d *Driver) create(ctx context.Context, spec machine.InstanceSpec, src *san
 	// Under the fence: a base without systemd that can't reach its mirror
 	// fails here.
 	m := newMachine(d.api, sb, spec.Name, d.poll)
-	if err := m.ready(ctx); err != nil {
+	if err := m.ready(ctx, true); err != nil {
 		return machine.Instance{}, err
 	}
 	if err := m.ensureSystemd(ctx, spec.Egress != nil); err != nil {
@@ -635,6 +635,9 @@ func (d *Driver) Start(ctx context.Context, inst machine.Instance, opts machine.
 	// start is stopped and a resume paused again, so a start that fails is
 	// not left running, and one running before the call is left as it was.
 	var undo func(context.Context) error
+	// cold is a boot this call started: only one may be restarted to bring
+	// back a toolbox that does not answer (ready).
+	cold := false
 	id := sb.ID
 	switch {
 	case sb.Status == statusPaused:
@@ -648,6 +651,7 @@ func (d *Driver) Start(ctx context.Context, inst machine.Instance, opts machine.
 			return nil, fmt.Errorf("daytona: start %s: %w", inst.Name, err)
 		}
 		undo = func(ctx context.Context) error { return d.stopAndWait(ctx, id) }
+		cold = true
 	}
 	fail := func(err error) (machine.Machine, error) {
 		if undo == nil {
@@ -677,7 +681,7 @@ func (d *Driver) Start(ctx context.Context, inst machine.Instance, opts machine.
 		fmt.Fprintf(opts.Console, "daytona: %s (%s) is running\n", inst.Name, sb.Name)
 	}
 	m := newMachine(d.api, sb, inst.Name, d.poll)
-	if err := m.ready(ctx); err != nil {
+	if err := m.ready(ctx, cold); err != nil {
 		return fail(err)
 	}
 	// One whose systemd is not launched is not left running.
@@ -812,6 +816,19 @@ func (d *Driver) Commit(ctx context.Context, inst machine.Instance) (machine.Ins
 	if winner != id {
 		return d.giveWay(ctx, inst.Name, sb.ID, id, winner, fence)
 	}
+	// A commit whose labels were held up until another had published finds
+	// itself the oldest fork only once the old sandbox is gone: the other's
+	// fork is already the VM, returned to its caller, and this one yields
+	// to it. The old sandbox is read by ID, which does not lag as the
+	// listing does. Two commits that both pass this delete it both, and the
+	// recheck after the delete settles them, as the listing shows writes in
+	// order: this fork was labeled before the other's delete.
+	switch src, err := d.api.sandbox(ctx, sb.ID); {
+	case isNotFound(err) || err == nil && !live(src):
+		return d.yield(ctx, inst.Name, sb.ID, id, fence)
+	case err != nil:
+		return undo(fmt.Errorf("daytona: commit %s: %w", inst.Name, err))
+	}
 	// The fork is the VM's disk now. A delete that fails leaves the old
 	// sandbox the VM, as it was; Destroy removes both. One another commit
 	// deleted first is gone all the same.
@@ -875,6 +892,40 @@ func (d *Driver) giveWay(ctx context.Context, name, src, own, winner string, fen
 	inst := d.instance(name, sb)
 	inst.Egress = fence
 	return inst, nil
+}
+
+// yield ends a commit that found the old sandbox src already deleted by
+// another commit, whose fork is the VM: its own fork is removed, and it
+// returns the other's once the listing shows it.
+func (d *Driver) yield(ctx context.Context, name, src, own string, fence *machine.Egress) (machine.Instance, error) {
+	if err := d.removeSandbox(ctx, own); err != nil {
+		return machine.Instance{}, fmt.Errorf("daytona: commit %s: remove its fork %s, as another commit published first: %w", name, own, err)
+	}
+	if err := d.waitListed(ctx, name, own, false); err != nil {
+		return machine.Instance{}, fmt.Errorf("daytona: commit %s: %w", name, err)
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, waitLimit)
+	defer cancel()
+	for {
+		winner, err := d.commitWinner(waitCtx, name, src)
+		if err == nil {
+			sb, err := d.api.sandbox(ctx, winner)
+			switch {
+			case isNotFound(err) || err == nil && !live(sb):
+				return machine.Instance{}, fmt.Errorf("daytona: commit %s: another commit's fork %s published, and is gone", name, winner)
+			case err != nil:
+				return machine.Instance{}, fmt.Errorf("daytona: commit %s: %w", name, err)
+			}
+			inst := d.instance(name, sb)
+			inst.Egress = fence
+			return inst, nil
+		}
+		select {
+		case <-waitCtx.Done():
+			return machine.Instance{}, fmt.Errorf("daytona: commit %s: another commit published first, and its fork is not listed: %w", name, err)
+		case <-time.After(d.poll):
+		}
+	}
 }
 
 // Upgrade is refused: the driver lists no data volume to keep across one.
