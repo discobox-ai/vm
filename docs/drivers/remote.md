@@ -83,3 +83,13 @@ secret says where its key is sent, a fake of its provider's API for
 `TestConformanceFakeAPI` in CI, a `TestConformance` that skips without a key,
 a target in `internal/e2e`, a `test:<driver>` task, and a row here and in
 the root `DESIGN.md`'s proof table.
+
+A remote provider hands back a machine running, so its driver's `Create`
+is asked to start it (`spec.Start`). Once `Create` or `Start` returns, the
+VM must read running and attach for any caller, with no retry (see `Start`
+in `pkg/machine/machine.go`). Providers schedule a machine before they boot
+it, and their reads can lag their own start: Daytona answered a sandbox
+`assigned` a moment after it had answered it `running`. Wait those out on the
+provider's state, never with a sleep, and give the fake the same lag, as
+daytona's does (`staleStarts`), so the suite's `staysRunning` reads catch a
+driver that doesn't.
