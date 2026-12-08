@@ -723,9 +723,101 @@ func TestTwoCommitsThatBothPublishSettleOnOne(t *testing.T) {
 	}
 }
 
-// TestTheVMIsTheLatestSettledSandbox: of a VM's sandboxes, the one picked
-// by name is a settled one before one a commit has yet to settle, then the
-// latest generation, then the oldest; a yielded fork never is.
+// TestAnInterruptedCommitNeverExposesAnOlderDisk is the schedule the review
+// of a3a0cca found: two commits publish and the loser's yielded label is
+// refused, so it stays published; the winner is committed again, its old
+// sandbox deleted, and its fork's published label refused. The VM is then
+// an interrupted commit, by name and by the left fork's ID, never the left
+// fork's older disk; a commit of it recovers it, and every lookup agrees.
+func TestAnInterruptedCommitNeverExposesAnOlderDisk(t *testing.T) {
+	c := newCommitRace(t)
+	newerRead := newGate()
+	bothRead := meet(2)
+	c.f.holdLabels = func(id string) {
+		if id == c.forks(1)[0] {
+			newerRead.wait()
+		}
+	}
+	commitStep = func(step, fork string) {
+		if step != "read" {
+			return
+		}
+		if fork == c.forks(2)[1] {
+			newerRead.open()
+		}
+		bothRead()
+	}
+	c.f.failLabels = func(id string, labels map[string]string) bool {
+		return id == c.forks(2)[1] && labels[labelCommit] == phaseYielded
+	}
+	got, errs := c.run(t, 2)
+	winner, left := c.forks(2)[0], c.forks(2)[1]
+	for i, err := range errs {
+		if err != nil || got[i].ID != winner {
+			t.Fatalf("commit %d: %s, %v, want %s", i, got[i].ID, err, winner)
+		}
+	}
+	commitStep = func(_, _ string) {}
+	c.f.holdLabels = nil
+	ctx := t.Context()
+	vm, err := c.d.Instance(ctx, "a")
+	if err != nil || vm.ID != winner {
+		t.Fatalf("the VM is %+v, %v, want %s", vm, err, winner)
+	}
+	var next string
+	c.f.failLabels = func(id string, labels map[string]string) bool {
+		c.f.mu.Lock()
+		defer c.f.mu.Unlock()
+		for _, s := range c.f.sandboxes {
+			if s.id == id && s.forkedFrom == winner && labels[labelCommit] == phasePublished {
+				next = id
+				return true
+			}
+		}
+		return false
+	}
+	if _, err := c.d.Commit(ctx, vm); !errors.Is(err, ErrCommitInterrupted) {
+		t.Fatalf("a commit whose published label is refused: %v, want ErrCommitInterrupted", err)
+	}
+	c.f.failLabels = nil
+	if _, err := c.d.Instance(ctx, "a"); !errors.Is(err, ErrCommitInterrupted) {
+		t.Fatalf("the VM by name: %v, want ErrCommitInterrupted", err)
+	}
+	for _, id := range []string{left, winner, next} {
+		if _, err := c.d.State(ctx, machine.Instance{Name: "a", ID: id}); !errors.Is(err, ErrCommitInterrupted) {
+			t.Fatalf("the VM by ID %s: %v, want ErrCommitInterrupted", id, err)
+		}
+	}
+	if all, err := c.d.Instances(ctx); err != nil || len(all) != 1 || all[0].ID != next {
+		t.Fatalf("instances of an interrupted VM: %+v, %v, want %s", all, err, next)
+	}
+	recovered, err := c.d.Commit(ctx, machine.Instance{Name: "a", ID: left})
+	if err != nil || recovered.ID != next {
+		t.Fatalf("recover: %+v, %v, want %s", recovered, err, next)
+	}
+	if found, err := c.d.Instance(ctx, "a"); err != nil || found.ID != next {
+		t.Fatalf("the VM after recovery is %+v, %v, want %s", found, err, next)
+	}
+	if found, err := c.d.sandboxOf(ctx, machine.Instance{Name: "a", ID: left}); err != nil || found.ID != next {
+		t.Fatalf("the VM by the left fork's ID is %s, %v, want %s", found.ID, err, next)
+	}
+	if err := c.d.Destroy(ctx, machine.Instance{Name: "a", ID: next}); err != nil {
+		t.Fatal(err)
+	}
+	c.f.mu.Lock()
+	defer c.f.mu.Unlock()
+	for _, s := range c.f.sandboxes {
+		if s.status != statusDeleted {
+			t.Fatalf("destroy left %s", s.id)
+		}
+	}
+}
+
+// TestTheVMIsTheLatestSettledSandbox: of a VM's sandboxes, a fork not yet
+// settled counts once its source is gone, the latest generation holds the
+// VM, and the VM is its oldest settled sandbox; with none settled there, the
+// commit was interrupted and there is no VM to pick (""). A yielded fork
+// never is.
 func TestTheVMIsTheLatestSettledSandbox(t *testing.T) {
 	d := &Driver{pool: "p"}
 	at := time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC)
@@ -739,18 +831,23 @@ func TestTheVMIsTheLatestSettledSandbox(t *testing.T) {
 		}
 		return sandbox{ID: id, Status: statusStopped, Labels: labels, Created: at.Add(time.Duration(age) * time.Second)}
 	}
+	from := func(fork sandbox, src string) sandbox {
+		fork.ForkedFrom = src
+		return fork
+	}
 	for _, tc := range []struct {
 		name string
 		all  []sandbox
 		want string
 	}{
-		{"a candidate while its source stands", []sandbox{sb("src", 0, "", ""), sb("fork", 1, "1", phaseCandidate)}, "src"},
-		{"a publishing fork while its source stands", []sandbox{sb("src", 0, "", ""), sb("fork", 1, "1", phasePublishing)}, "src"},
+		{"a candidate while its source stands", []sandbox{sb("src", 0, "", ""), from(sb("fork", 1, "1", phaseCandidate), "src")}, "src"},
+		{"a publishing fork while its source stands", []sandbox{sb("src", 0, "", ""), from(sb("fork", 1, "1", phasePublishing), "src")}, "src"},
 		{"a published fork", []sandbox{sb("fork", 1, "1", phasePublished)}, "fork"},
 		{"the older of two published forks", []sandbox{sb("newer", 2, "1", phasePublished), sb("older", 1, "1", phasePublished)}, "older"},
 		{"a later generation over a left published fork", []sandbox{sb("left", 1, "1", phasePublished), sb("next", 3, "2", phasePublished)}, "next"},
 		{"never a yielded fork", []sandbox{sb("yielded", 1, "1", phaseYielded), sb("vm", 2, "1", phasePublished)}, "vm"},
-		{"a candidate yield restored, over no published fork", []sandbox{sb("restored", 1, "1", phaseCandidate)}, "restored"},
+		{"a candidate yield restored, its source gone and nothing published", []sandbox{sb("restored", 1, "1", phaseCandidate)}, ""},
+		{"a publishing fork of the latest generation over an older one's published fork", []sandbox{sb("left", 1, "1", phasePublished), sb("cut", 3, "2", phasePublishing)}, ""},
 		{"a published fork over a candidate yield restored", []sandbox{sb("restored", 1, "1", phaseCandidate), sb("vm", 2, "1", phasePublished)}, "vm"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
