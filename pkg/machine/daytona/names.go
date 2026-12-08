@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"strconv"
 
 	"github.com/discobox-ai/vm/pkg/machine"
 )
@@ -31,8 +32,13 @@ const (
 	labelFrom     = "ai.discobox.vm.from"
 	labelIngress  = "ai.discobox.vm.ingress"
 	// labelCommit is where a commit's fork is in its publication (Commit):
-	// absent while a candidate, then publishing, and published or yielded.
+	// candidate, then publishing, and published or yielded. A VM no commit
+	// made has none.
 	labelCommit = "ai.discobox.vm.commit"
+	// labelGeneration counts the commits a VM's disk has been through: a
+	// commit's fork is one past the sandbox it forked, a VM made has none
+	// (0).
+	labelGeneration = "ai.discobox.vm.generation"
 )
 
 // prefix starts the name of each of the pool's sandboxes.
@@ -72,9 +78,13 @@ func (d *Driver) poolLabels(name string) map[string]string {
 }
 
 // vms picks the sandbox that is each VM of the pool from sandboxes Daytona
-// listed: of the live ones labeled for it, the oldest, by creation, then
-// ID. A commit's fork that yielded is never the VM: it is about to be
-// removed.
+// listed, of the live ones labeled for it: a settled one (made, or a
+// commit's published fork) before one a commit has yet to settle, then
+// the latest generation, then the oldest, by creation, then ID. So a
+// commit's candidate is not the VM while the sandbox it forked stands, a
+// published fork a failed cleanup left is not once a later commit has
+// published, and of two published forks of one sandbox the VM is the one
+// Commit returned, the older. A yielded fork is never the VM.
 func (d *Driver) vms(all []sandbox) map[string]sandbox {
 	vms := map[string]sandbox{}
 	for _, sb := range all {
@@ -82,11 +92,38 @@ func (d *Driver) vms(all []sandbox) map[string]sandbox {
 		if !live(sb) || sb.Labels[labelPool] != d.pool || machine.ValidateName(name) != nil || sb.Labels[labelCommit] == phaseYielded {
 			continue
 		}
-		if cur, ok := vms[name]; !ok || older(sb, cur) {
+		if cur, ok := vms[name]; !ok || ahead(sb, cur) {
 			vms[name] = sb
 		}
 	}
 	return vms
+}
+
+// settled is a sandbox that is a VM in its own right: one made, or a
+// commit's fork once published.
+func settled(sb sandbox) bool {
+	phase := sb.Labels[labelCommit]
+	return phase == "" || phase == phasePublished
+}
+
+// generation is the sandbox's labelGeneration, 0 for none or one not read.
+func generation(sb sandbox) int {
+	n, err := strconv.Atoi(sb.Labels[labelGeneration])
+	if err != nil || n < 0 {
+		return 0
+	}
+	return n
+}
+
+// ahead reports whether a is the VM before b, as vms picks.
+func ahead(a, b sandbox) bool {
+	if sa, sb := settled(a), settled(b); sa != sb {
+		return sa
+	}
+	if ga, gb := generation(a), generation(b); ga != gb {
+		return ga > gb
+	}
+	return older(a, b)
 }
 
 // older reports whether a was made before b, or with b and an ID before it.

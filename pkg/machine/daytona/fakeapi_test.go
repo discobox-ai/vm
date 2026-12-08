@@ -89,6 +89,8 @@ type fakeAPI struct {
 	// holdLabels, if set, is called with a sandbox's ID before its labels
 	// are set, f.mu not held: a test holds a label write there.
 	holdLabels func(id string)
+	// failDelete, if set, refuses the delete of each sandbox it reports.
+	failDelete func(id string) bool
 }
 
 type fakeRequest struct{ host, path, auth string }
@@ -491,6 +493,10 @@ func (f *fakeAPI) halt(s *fakeSandbox) {
 }
 
 func (f *fakeAPI) deleteSandbox(w http.ResponseWriter, r *http.Request) {
+	if f.failDelete != nil && f.failDelete(r.PathValue("id")) {
+		fail(w, http.StatusServiceUnavailable, "UNAVAILABLE", "try again later")
+		return
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	s := f.sandbox(w, r)

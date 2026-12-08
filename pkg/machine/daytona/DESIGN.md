@@ -53,7 +53,14 @@ driver was rewritten on it, along archil's lines.
   publishing, then takes the oldest published fork as the VM. Only a newer
   published fork, or a yielded or losing one, is removed, so the VM's disk
   always keeps a fork, every commit returns the same one, and a yielded
-  fork is never the VM by name (`TestADelayedCommitYields`,
+  fork is never the VM by name. A fork carries its generation
+  (`ai.discobox.vm.generation`, one past the sandbox it forked), and the VM
+  by name is a settled sandbox (made, or a published fork) before a
+  candidate, then the latest generation, then the oldest. So a losing
+  fork, marked yielded before it is removed, is left for Destroy if its
+  removal fails, and is not the VM after a later commit either; nor is a
+  candidate a failed yield restored (`TestTheVMIsTheLatestSettledSandbox`,
+  `TestADelayedCommitYields`,
   `TestACommitThatGivesWayAfterPublishingKeepsItsFork`,
   `TestThreeCommitsReturnThePublishedFork`,
   `TestTwoCommitsThatBothPublishSettleOnOne`, each checking the disk left).
