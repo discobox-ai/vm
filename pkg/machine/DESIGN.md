@@ -311,8 +311,8 @@ no network device, whose only reach is the vsock its spec forwards; its
 read-back is the instance's record, which Boot reads to attach no NIC.
 `Instance.Egress` is the fence the provider reports. `Driver.SetEgress`
 replaces an existing instance's fence in place and returns the verified
-provider read-back (ADR 26-12-08-374). It takes an explicit fence. Archil
-and boxd implement it, and other drivers return `ErrUnsupported`. A
+provider read-back (ADR 26-12-08-374). It takes an explicit fence. Archil,
+boxd and daytona implement it, and other drivers return `ErrUnsupported`. A
 failed verification can follow an applied write.
 
 `URLs` at create asks for each of the service's URLs, by who reaches it,

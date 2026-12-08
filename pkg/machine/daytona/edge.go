@@ -244,10 +244,48 @@ func (d *Driver) Service(ctx context.Context, inst machine.Instance) (machine.Se
 	return service, nil
 }
 
-// SetEgress returns ErrUnsupported for now. Daytona replaces a sandbox's
-// network policy (setFence), and applies it to a running sandbox, but an
-// update of a running sandbox's fence in place, read back and verified as
-// ADR 26-12-08-374 asks, has not been checked against Daytona yet.
-func (*Driver) SetEgress(context.Context, machine.Instance, machine.Egress) (machine.Egress, error) {
-	return machine.Egress{}, machine.ErrUnsupported
+// SetEgress replaces a running VM's fence in place (ADR 26-12-08-374): its
+// network policy is written (PUT .../network-policy, by its revision), and
+// the fence Daytona reports applied is returned once it is the one asked
+// for. The policy is the whole of a sandbox's network settings Daytona
+// keeps, so nothing else changes, and the sandbox, its disk and its power
+// are as they were. An empty Allow blocks all egress. A fence Daytona can't
+// hold (close-dns, IPv6, too many hosts) is ErrUnsupported.
+//
+// The VM must be running: Daytona applies a policy to a stopped sandbox
+// only at its next start, so a read-back then would be the policy asked
+// for, not one applied. A paused VM is ErrPaused, a stopped one
+// ErrNotRunning, and the policy is left as it was. The VM is resolved as
+// every call resolves it (sandboxOf), so a stale ID, of a fork that is no
+// longer the VM, is ErrNotFound, and a VM whose commit was interrupted
+// reports ErrCommitInterrupted.
+func (d *Driver) SetEgress(ctx context.Context, inst machine.Instance, egress machine.Egress) (machine.Egress, error) {
+	if !d.Capabilities().Fences(&egress) {
+		return machine.Egress{}, fmt.Errorf("daytona: fence VM %s: %w", inst.Name, machine.ErrUnsupported)
+	}
+	if err := checkFence(&egress); err != nil {
+		return machine.Egress{}, err
+	}
+	if inst.Pool != d.pool || machine.ValidateName(inst.Name) != nil {
+		return machine.Egress{}, fmt.Errorf("daytona: VM %s: %w", inst.Name, machine.ErrNotFound)
+	}
+	sb, err := d.sandboxOf(ctx, inst)
+	switch {
+	case err != nil:
+		return machine.Egress{}, err
+	case inst.ID != "" && sb.ID != inst.ID:
+		return machine.Egress{}, fmt.Errorf("daytona: VM %s is no longer sandbox %s: %w", inst.Name, inst.ID, machine.ErrNotFound)
+	case sb.Status == statusPaused || sb.Status == statusPausing:
+		return machine.Egress{}, fmt.Errorf("daytona: VM %s: %w", inst.Name, machine.ErrPaused)
+	case sb.Status != statusRunning:
+		return machine.Egress{}, fmt.Errorf("daytona: VM %s: %w", inst.Name, machine.ErrNotRunning)
+	}
+	got, err := d.setFence(ctx, sb.ID, &egress)
+	if err != nil {
+		return machine.Egress{}, fmt.Errorf("daytona: fence VM %s: %w", inst.Name, err)
+	}
+	if got == nil {
+		return machine.Egress{}, fmt.Errorf("daytona: fence VM %s: Daytona holds no fence, and was asked for %v", inst.Name, egress)
+	}
+	return *got, nil
 }
