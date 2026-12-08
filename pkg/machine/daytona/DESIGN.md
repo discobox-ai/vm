@@ -58,14 +58,19 @@ driver was rewritten on it, along archil's lines.
   resolved one way, by name or by ID (an ID's sandbox, read by ID, joins
   the listing): a fork not yet published counts only once the sandbox it
   forked is gone, the latest generation holds the VM's disk, and the VM is
-  its oldest settled sandbox (made, or a published fork). A losing fork is
+  its oldest settled sandbox (made, or a published fork). A candidate never
+  counts: its commit may still be preparing it. A publishing fork, fully
+  prepared, counts once the sandbox it forked is gone, and from then its
+  commit removes it only with the old sandbox read there. A losing fork is
   marked yielded before it is removed, and left for Destroy if that fails.
-  A latest generation with nothing published is a commit cut short after
-  it deleted the old sandbox: lookups and calls report
-  `ErrCommitInterrupted` instead of taking an older generation's sandbox,
-  `Instances` lists the VM so it is not taken for gone, `Destroy` removes
-  it, and a commit of it recovers it by publishing the oldest fork left
-  (`TestAnInterruptedCommitNeverExposesAnOlderDisk`,
+  A latest generation with only publishing forks is a commit cut short
+  after it deleted the old sandbox. Calls that would use it report
+  `ErrCommitInterrupted` instead of taking an older generation's sandbox;
+  `Instance`, `Instances` and `State` read the VM at the fork a recovery
+  would publish, stopped, so `disco-vm commit` reaches `Commit`, which
+  recovers it by publishing the oldest publishing fork, and `disco-vm rm`
+  reaches `Destroy` (`TestAnInterruptedCommitNeverExposesAnOlderDisk`,
+  through the engine, `TestRecoveryNeverPublishesAForkStillBeingPrepared`,
   `TestTheVMIsTheLatestSettledSandbox`,
   `TestADelayedCommitYields`,
   `TestACommitThatGivesWayAfterPublishingKeepsItsFork`,

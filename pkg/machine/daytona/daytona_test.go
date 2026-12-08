@@ -14,9 +14,11 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/discobox-ai/vm/pkg/engine"
 	"github.com/discobox-ai/vm/pkg/machine"
 )
 
@@ -723,14 +725,13 @@ func TestTwoCommitsThatBothPublishSettleOnOne(t *testing.T) {
 	}
 }
 
-// TestAnInterruptedCommitNeverExposesAnOlderDisk is the schedule the review
-// of a3a0cca found: two commits publish and the loser's yielded label is
-// refused, so it stays published; the winner is committed again, its old
-// sandbox deleted, and its fork's published label refused. The VM is then
-// an interrupted commit, by name and by the left fork's ID, never the left
-// fork's older disk; a commit of it recovers it, and every lookup agrees.
-func TestAnInterruptedCommitNeverExposesAnOlderDisk(t *testing.T) {
-	c := newCommitRace(t)
+// interruptAfterRefusedYield is the schedule the review of a3a0cca found:
+// two commits publish and the loser's yielded label is refused, so it
+// stays published; the winner is committed again, its old sandbox
+// deleted, and its fork's published label refused. It returns the left
+// fork and the interrupted commit's fork.
+func interruptAfterRefusedYield(t *testing.T, c *commitRace) (left, cut string) {
+	t.Helper()
 	newerRead := newGate()
 	bothRead := meet(2)
 	c.f.holdLabels = func(id string) {
@@ -759,57 +760,161 @@ func TestAnInterruptedCommitNeverExposesAnOlderDisk(t *testing.T) {
 	}
 	commitStep = func(_, _ string) {}
 	c.f.holdLabels = nil
-	ctx := t.Context()
-	vm, err := c.d.Instance(ctx, "a")
+	vm, err := c.d.Instance(t.Context(), "a")
 	if err != nil || vm.ID != winner {
 		t.Fatalf("the VM is %+v, %v, want %s", vm, err, winner)
 	}
-	var next string
 	c.f.failLabels = func(id string, labels map[string]string) bool {
 		c.f.mu.Lock()
 		defer c.f.mu.Unlock()
 		for _, s := range c.f.sandboxes {
 			if s.id == id && s.forkedFrom == winner && labels[labelCommit] == phasePublished {
-				next = id
+				cut = id
 				return true
 			}
 		}
 		return false
 	}
-	if _, err := c.d.Commit(ctx, vm); !errors.Is(err, ErrCommitInterrupted) {
+	if _, err := c.d.Commit(t.Context(), vm); !errors.Is(err, ErrCommitInterrupted) {
 		t.Fatalf("a commit whose published label is refused: %v, want ErrCommitInterrupted", err)
 	}
 	c.f.failLabels = nil
-	if _, err := c.d.Instance(ctx, "a"); !errors.Is(err, ErrCommitInterrupted) {
-		t.Fatalf("the VM by name: %v, want ErrCommitInterrupted", err)
+	return left, cut
+}
+
+// TestAnInterruptedCommitNeverExposesAnOlderDisk: after
+// interruptAfterRefusedYield, the VM by name, and by the left fork's ID, is
+// the interrupted commit's fork, stopped, never the left fork's older disk;
+// a call that would use it reports the interruption. A commit through the
+// engine, from a fresh lookup by name, recovers it, as disco-vm commit
+// does; a remove through the engine, as disco-vm rm does, destroys it.
+func TestAnInterruptedCommitNeverExposesAnOlderDisk(t *testing.T) {
+	for _, recovers := range []bool{true, false} {
+		t.Run(fmt.Sprintf("recover %v", recovers), func(t *testing.T) {
+			c := newCommitRace(t)
+			left, cut := interruptAfterRefusedYield(t, c)
+			ctx := t.Context()
+			for _, inst := range []machine.Instance{{Name: "a"}, {Name: "a", ID: left}} {
+				if found, err := c.d.sandboxOf(ctx, inst); !errors.Is(err, ErrCommitInterrupted) {
+					t.Fatalf("a call to the VM by %+v reaches %s, %v, want ErrCommitInterrupted", inst, found.ID, err)
+				}
+				if state, err := c.d.State(ctx, inst); err != nil || state != machine.StateStopped {
+					t.Fatalf("the state of %+v: %s, %v, want stopped", inst, state, err)
+				}
+			}
+			if all, err := c.d.Instances(ctx); err != nil || len(all) != 1 || all[0].ID != cut {
+				t.Fatalf("instances of an interrupted VM: %+v, %v, want %s", all, err, cut)
+			}
+			e := &engine.Engine{Driver: c.d, Pool: "p"}
+			inst, err := e.Get(ctx, "a")
+			if err != nil || inst.ID != cut {
+				t.Fatalf("the engine's VM by name: %+v, %v, want %s", inst, err, cut)
+			}
+			if !recovers {
+				if err := e.Remove(ctx, inst, false); err != nil {
+					t.Fatalf("remove an interrupted VM: %v", err)
+				}
+				c.f.mu.Lock()
+				defer c.f.mu.Unlock()
+				for _, s := range c.f.sandboxes {
+					if s.status != statusDeleted {
+						t.Fatalf("remove left %s", s.id)
+					}
+				}
+				return
+			}
+			recovered, err := e.Commit(ctx, inst)
+			if err != nil || recovered.ID != cut {
+				t.Fatalf("recover through the engine: %+v, %v, want %s", recovered, err, cut)
+			}
+			for _, inst := range []machine.Instance{{Name: "a"}, {Name: "a", ID: left}} {
+				if found, err := c.d.sandboxOf(ctx, inst); err != nil || found.ID != cut {
+					t.Fatalf("the VM by %+v after recovery is %s, %v, want %s", inst, found.ID, err, cut)
+				}
+			}
+			if found, err := e.Get(ctx, "a"); err != nil || found.ID != cut {
+				t.Fatalf("the engine's VM after recovery is %+v, %v, want %s", found, err, cut)
+			}
+			if err := e.Remove(ctx, recovered, false); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
-	for _, id := range []string{left, winner, next} {
-		if _, err := c.d.State(ctx, machine.Instance{Name: "a", ID: id}); !errors.Is(err, ErrCommitInterrupted) {
-			t.Fatalf("the VM by ID %s: %v, want ErrCommitInterrupted", id, err)
-		}
-	}
-	if all, err := c.d.Instances(ctx); err != nil || len(all) != 1 || all[0].ID != next {
-		t.Fatalf("instances of an interrupted VM: %+v, %v, want %s", all, err, next)
-	}
-	recovered, err := c.d.Commit(ctx, machine.Instance{Name: "a", ID: left})
-	if err != nil || recovered.ID != next {
-		t.Fatalf("recover: %+v, %v, want %s", recovered, err, next)
-	}
-	if found, err := c.d.Instance(ctx, "a"); err != nil || found.ID != next {
-		t.Fatalf("the VM after recovery is %+v, %v, want %s", found, err, next)
-	}
-	if found, err := c.d.sandboxOf(ctx, machine.Instance{Name: "a", ID: left}); err != nil || found.ID != next {
-		t.Fatalf("the VM by the left fork's ID is %s, %v, want %s", found.ID, err, next)
-	}
-	if err := c.d.Destroy(ctx, machine.Instance{Name: "a", ID: next}); err != nil {
-		t.Fatal(err)
-	}
-	c.f.mu.Lock()
-	defer c.f.mu.Unlock()
-	for _, s := range c.f.sandboxes {
-		if s.status != statusDeleted {
-			t.Fatalf("destroy left %s", s.id)
-		}
+}
+
+// TestRecoveryNeverPublishesAForkStillBeingPrepared is the ordering the
+// review of 3cf17b2 found: an older commit's fork, labeled a candidate, is
+// held renewing its lifecycle, unseen by the listing, while a newer commit
+// deletes the old sandbox and has its published label refused. Recovery
+// publishes the newer, prepared fork, not the older candidate. The older
+// commit then fails its renewal and removes its own fork, or goes on and
+// yields to the recovered one; either way the recovered fork is the VM.
+func TestRecoveryNeverPublishesAForkStillBeingPrepared(t *testing.T) {
+	for _, olderFails := range []bool{true, false} {
+		t.Run(fmt.Sprintf("older fails %v", olderFails), func(t *testing.T) {
+			c := newCommitRace(t)
+			ctx := t.Context()
+			var hidden atomic.Bool
+			hidden.Store(true)
+			held, release := newGate(), newGate()
+			// f.mu is held: the older fork is the first made.
+			c.f.hideFromSearch = func(id string) bool {
+				if !hidden.Load() {
+					return false
+				}
+				for _, s := range c.f.sandboxes {
+					if s.forkedFrom == c.inst.ID {
+						return id == s.id
+					}
+				}
+				return false
+			}
+			c.f.renewStep = func(id string) bool {
+				if id != c.forks(1)[0] {
+					return false
+				}
+				held.open()
+				release.wait()
+				return olderFails
+			}
+			var newer atomic.Value
+			newer.Store("")
+			c.f.failLabels = func(id string, labels map[string]string) bool {
+				if id == c.forks(1)[0] || labels[labelCommit] != phasePublished {
+					return false
+				}
+				newer.Store(id)
+				return true
+			}
+			olderDone := make(chan error, 1)
+			go func() {
+				_, err := c.d.Commit(ctx, c.inst)
+				olderDone <- err
+			}()
+			held.wait()
+			if _, err := c.d.Commit(ctx, c.inst); !errors.Is(err, ErrCommitInterrupted) {
+				release.open()
+				<-olderDone
+				t.Fatalf("the newer commit: %v, want ErrCommitInterrupted", err)
+			}
+			c.f.failLabels = nil
+			e := &engine.Engine{Driver: c.d, Pool: "p"}
+			inst, err := e.Get(ctx, "a")
+			if err == nil {
+				inst, err = e.Commit(ctx, inst)
+			}
+			hidden.Store(false)
+			release.open()
+			olderErr := <-olderDone
+			prepared, _ := newer.Load().(string)
+			if err != nil || inst.ID != prepared {
+				t.Fatalf("recover: %+v, %v, want %s, the prepared fork", inst, err, prepared)
+			}
+			if olderFails != (olderErr != nil) {
+				t.Fatalf("the older commit: %v, want it to fail %v", olderErr, olderFails)
+			}
+			c.want(t, []machine.Instance{inst}, []error{nil}, prepared)
+		})
 	}
 }
 

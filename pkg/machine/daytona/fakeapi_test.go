@@ -89,6 +89,14 @@ type fakeAPI struct {
 	// holdLabels, if set, is called with a sandbox's ID before its labels
 	// are set, f.mu not held: a test holds a label write there.
 	holdLabels func(id string)
+	// lastCreated is the newest sandbox's creation time (createdAt).
+	lastCreated time.Time
+	// hideFromSearch, if set, leaves each sandbox it reports out of the
+	// listing, as a label write the listing lags; f.mu is held.
+	hideFromSearch func(id string) bool
+	// renewStep, if set, is called with a sandbox's ID before its
+	// lifecycle is set, f.mu not held, and refuses it if it reports so.
+	renewStep func(id string) (fail bool)
 	// failLabels, if set, refuses each label write it reports.
 	failLabels func(id string, labels map[string]string) bool
 	// failDelete, if set, refuses the delete of each sandbox it reports.
@@ -389,7 +397,7 @@ func (f *fakeAPI) createSandbox(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError, "INTERNAL_SERVER_ERROR", err.Error())
 		return
 	}
-	now := time.Now()
+	now := f.createdAt()
 	s := &fakeSandbox{
 		id: "sbx_" + randomHex(8), name: req.Name, status: statusRunning, labels: req.Labels, root: root,
 		cores: req.CoresMax, memoryMiB: req.MemoryMaxMiB, created: now, listedFrom: now.Add(f.lag),
@@ -443,6 +451,9 @@ func (f *fakeAPI) searchSandboxes(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 	var match []map[string]any
 	for _, s := range f.sandboxes {
+		if f.hideFromSearch != nil && f.hideFromSearch(s.id) {
+			continue
+		}
 		if now.Before(s.listedFrom) {
 			continue
 		}
@@ -635,7 +646,7 @@ func (f *fakeAPI) forkSandbox(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError, "INTERNAL_SERVER_ERROR", err.Error())
 		return
 	}
-	now := time.Now()
+	now := f.createdAt()
 	s := &fakeSandbox{
 		id: "sbx_" + randomHex(8), name: req.Name, status: statusStopped, labels: map[string]string{}, root: root,
 		cores: src.cores, memoryMiB: src.memoryMiB, created: now, listedFrom: now.Add(f.lag), forkedFrom: src.id,
@@ -672,6 +683,10 @@ func (f *fakeAPI) setLifecycle(w http.ResponseWriter, r *http.Request) {
 	var req lifecycle
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		fail(w, http.StatusBadRequest, "BAD_REQUEST", err.Error())
+		return
+	}
+	if f.renewStep != nil && f.renewStep(r.PathValue("id")) {
+		fail(w, http.StatusServiceUnavailable, "UNAVAILABLE", "try again later")
 		return
 	}
 	if req.TimeoutSeconds > runLimit {
@@ -1298,4 +1313,16 @@ func copyOut(path string, stdin io.Reader, stdout, stderr io.Writer) int {
 func readFile(dir, name string) (string, error) {
 	b, err := os.ReadFile(filepath.Join(dir, name))
 	return string(b), err
+}
+
+// createdAt is a new sandbox's creation time, f.mu held: now, or just past
+// the last one's, so sandboxes made in one tick of a coarse clock
+// (Windows') are still ordered as made, as Daytona's are.
+func (f *fakeAPI) createdAt() time.Time {
+	now := time.Now()
+	if !now.After(f.lastCreated) {
+		now = f.lastCreated.Add(time.Microsecond)
+	}
+	f.lastCreated = now
+	return now
 }

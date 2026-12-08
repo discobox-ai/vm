@@ -86,17 +86,19 @@ func (d *Driver) vms(all []sandbox) map[string]sandbox {
 }
 
 // resolve picks the sandbox that is each VM of the pool, of the live ones
-// labeled for it. A yielded fork never is. A commit's fork it has yet to
-// settle (a candidate, or publishing) counts only once the sandbox it
-// forked is gone: until then that sandbox is the VM. Of what counts, the
+// labeled for it. A yielded fork never is, nor a candidate, which a commit
+// may still be preparing and may yet remove. A publishing fork, which its
+// commit has fully prepared and no longer removes unless the sandbox it
+// forked is there, counts once that sandbox is gone. Of what counts, the
 // latest generation holds the VM's disk, and the VM is its oldest settled
 // sandbox (made, or a published fork). So a published fork a failed
 // cleanup left is not the VM once a later commit has published, and of two
 // published forks of one sandbox the VM is the one Commit returned, the
 // older. A latest generation with nothing settled is a commit cut short
-// after it deleted the old sandbox: the VM is in interrupted, with those
-// forks, oldest first, and not in vms, as no settled sandbox there may be
-// taken for it, an older generation's least of all (Commit recovers it).
+// after it deleted the old sandbox: the VM is in interrupted, with its
+// publishing forks, oldest first, and not in vms, as no settled sandbox
+// there may be taken for it, an older generation's least of all (Commit
+// recovers it).
 func (d *Driver) resolve(all []sandbox) (vms map[string]sandbox, interrupted map[string][]sandbox) {
 	livePool := map[string]bool{}
 	byName := map[string][]sandbox{}
@@ -115,7 +117,7 @@ func (d *Driver) resolve(all []sandbox) (vms map[string]sandbox, interrupted map
 		var counted []sandbox
 		top := -1
 		for _, sb := range sbs {
-			if !settled(sb) && livePool[sb.ForkedFrom] {
+			if !settled(sb) && (sb.Labels[labelCommit] != phasePublishing || livePool[sb.ForkedFrom]) {
 				continue
 			}
 			counted = append(counted, sb)

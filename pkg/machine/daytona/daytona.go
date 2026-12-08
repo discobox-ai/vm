@@ -374,11 +374,10 @@ func (d *Driver) instances(ctx context.Context, name string) ([]machine.Instance
 		return nil, fmt.Errorf("daytona: list sandboxes: %w", err)
 	}
 	vms, interrupted := d.resolve(all)
-	if cut, ok := interrupted[name]; ok && name != "" {
-		return nil, interruptedError(name, cut)
-	}
-	// A VM whose commit was interrupted is listed, at its oldest fork, so
-	// it is not taken for gone; any call to it reports the interruption.
+	// A VM whose commit was interrupted is read, by name too, at the fork a
+	// commit of it would publish, stopped, so it is not taken for gone, and
+	// a commit or a destroy of it is asked (Engine.Commit, Engine.Remove);
+	// any other call to it reports the interruption.
 	for n, cut := range interrupted {
 		vms[n] = cut[0]
 	}
@@ -754,7 +753,9 @@ func (d *Driver) Boot(ctx context.Context, inst machine.Instance, opts machine.B
 func (d *Driver) State(ctx context.Context, inst machine.Instance) (machine.State, error) {
 	sb, err := d.sandboxOf(ctx, inst)
 	switch {
-	case errors.Is(err, machine.ErrNotFound):
+	case errors.Is(err, machine.ErrNotFound), errors.Is(err, ErrCommitInterrupted):
+		// A VM whose commit was interrupted is its forks, all stopped: so
+		// it is committed again, which recovers it, or destroyed.
 		return machine.StateStopped, nil
 	case err != nil:
 		return "", err
@@ -866,14 +867,23 @@ func (d *Driver) Commit(ctx context.Context, inst machine.Instance) (machine.Ins
 	// is publishing, so each commit returns the oldest published fork, the
 	// VM, which nothing removes.
 	if err := d.api.setLabels(ctx, id, withPhase(candidate, phasePublishing)); err != nil {
-		return undo(fmt.Errorf("daytona: commit %s: label its fork: %w", inst.Name, err))
+		// The write may have been made all the same: the fork is removed
+		// only with the old sandbox read there.
+		cause := fmt.Errorf("daytona: commit %s: label its fork publishing: %w", inst.Name, err)
+		if gone, gerr := d.sourceGone(ctx, sb.ID); gerr == nil && !gone {
+			return undo(cause)
+		}
+		return machine.Instance{}, fmt.Errorf("%w; its fork %s is kept", cause, id)
 	}
 	commitStep("elected", id)
-	switch src, err := d.api.sandbox(ctx, sb.ID); {
-	case isNotFound(err) || err == nil && !live(src):
-		return d.yield(ctx, inst.Name, sb.ID, id, candidate, fence)
+	// Publishing, the fork is removed only with the old sandbox read
+	// there: once that is gone, the fork may be the VM's only disk, and a
+	// recovery may have published it (recoverCommit).
+	switch gone, err := d.sourceGone(ctx, sb.ID); {
 	case err != nil:
-		return undo(fmt.Errorf("daytona: commit %s: %w", inst.Name, err))
+		return machine.Instance{}, fmt.Errorf("daytona: commit %s: read its old sandbox: %w; its fork %s is kept", inst.Name, err, id)
+	case gone:
+		return d.yield(ctx, inst.Name, sb.ID, id, candidate, fence)
 	}
 	commitStep("read", id)
 	// The fork is the VM's disk now. A delete that fails leaves the old
@@ -900,6 +910,28 @@ func (d *Driver) Commit(ctx context.Context, inst machine.Instance) (machine.Ins
 	return d.leaveFor(ctx, inst.Name, id, candidate, vm, fence)
 }
 
+// sourceGone reads the old sandbox src by ID, trying a few times, and
+// reports whether it is gone.
+func (d *Driver) sourceGone(ctx context.Context, src string) (bool, error) {
+	var err error
+	for range 3 {
+		var sb sandbox
+		sb, err = d.api.sandbox(ctx, src)
+		switch {
+		case isNotFound(err):
+			return true, nil
+		case err == nil:
+			return !live(sb), nil
+		}
+		select {
+		case <-ctx.Done():
+			return false, err
+		case <-time.After(d.poll):
+		}
+	}
+	return false, err
+}
+
 // publish labels a commit's fork published, trying a few times: past the
 // old sandbox's delete, a fork not published is a commit interrupted.
 func (d *Driver) publish(ctx context.Context, id string, candidate map[string]string) error {
@@ -919,10 +951,12 @@ func (d *Driver) publish(ctx context.Context, id string, candidate map[string]st
 
 // recoverCommit finishes a commit of the VM name that was interrupted
 // after it deleted the sandbox it forked (ErrCommitInterrupted): the
-// oldest of the forks left is published, as the commit would have, the
-// others are marked yielded and removed, and it is returned, committed.
-// It is a commit's caller that recovers one, once that commit has failed;
-// one still running alongside settles on the same fork, the oldest.
+// oldest publishing fork, one its commit fully prepared and no longer
+// removes, is published, as the commit would have, the other publishing
+// forks are marked yielded and removed, and it is returned, committed. A
+// candidate is never published here: its commit may still be preparing
+// it. A commit still running alongside settles on the same fork, the
+// oldest published.
 func (d *Driver) recoverCommit(ctx context.Context, name string) (machine.Instance, error) {
 	all, err := d.listed(ctx, d.poolLabels(name))
 	if err != nil {
