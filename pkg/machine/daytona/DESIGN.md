@@ -71,9 +71,14 @@ driver was rewritten on it, along archil's lines.
   no commit waits on it, so the VM stays committable, and the next commit
   to read the old sandbox there removes it before deleting that sandbox,
   or fails if it can't (`TestAFailedCommitLeavesTheVMCommittable`). A
-  commit whose undo can't remove its fork labels it `yielded`, which never
-  counts, and the next commit removes it the same way
-  (`TestAnUndoThatCantRemoveItsForkLeavesTheVMCommittable`). Once
+  commit whose undo can't remove its fork, or a losing one that can't
+  remove its own, labels it `yielded`, which never counts, and the next
+  commit removes it the same way
+  (`TestAnUndoThatCantRemoveItsForkLeavesTheVMCommittable`,
+  `TestALosingForkLeftBehindDoesNotBlockTheVM`). A commit whose delete of
+  the old sandbox fails reads it again: still there, the commit undoes
+  (`TestARefusedDeleteOfTheOldSandboxUndoesTheCommit`); gone or unread,
+  its fork is kept, abandoned. Once
   the old sandbox is gone it counts as a publishing fork does: a recovery
   may have published it before the label replaced that one, so it may be
   the VM's only disk (`TestAnAbandonedForkARecoveryPublishedIsStillTheVM`).

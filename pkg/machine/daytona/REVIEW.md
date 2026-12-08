@@ -51,15 +51,19 @@ version's.
   Daytona keeps 8 MiB of a process's output; past that a reader fails with
   `CURSOR_EXPIRED` rather than lose bytes.
 - **A failed commit never blocks a later one.** A commit that keeps its
-  fork, because it couldn't read the old sandbox, labels it `abandoned`.
-  One whose undo can't remove its fork labels it `yielded`, since that
-  fork may not be fully prepared and must never count. While the old
+  fork, because it couldn't read the old sandbox, or because its delete of
+  the old sandbox failed and the old sandbox is gone or can't be read,
+  labels it `abandoned`. One whose undo can't remove its fork, and a
+  losing one that can't remove its own (`giveWay`), label it `yielded`,
+  since that fork may not be fully prepared and must never count. While the old
   sandbox stands, neither counts, no election (`commitWinner`) picks
   either, and no commit waits on them (`awaitPublished`); the next commit
   that reads the old sandbox there removes them (`clearLeftovers`) before
   it deletes that sandbox, or fails
   (`TestAFailedCommitLeavesTheVMCommittable`,
-  `TestAnUndoThatCantRemoveItsForkLeavesTheVMCommittable`).
+  `TestAnUndoThatCantRemoveItsForkLeavesTheVMCommittable`,
+  `TestALosingForkLeftBehindDoesNotBlockTheVM`,
+  `TestARefusedDeleteOfTheOldSandboxUndoesTheCommit`).
   Every way for a commit to fail and keep its fork labels it one of these
   ways, or every later commit of the VM gives way to it and fails. Only if
   that label write fails too is the fork left as it was, and the error
