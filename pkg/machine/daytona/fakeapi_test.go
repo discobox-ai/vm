@@ -64,6 +64,8 @@ type fakeAPI struct {
 	// (a create's run included) hang every call until the sandbox is
 	// restarted, as one started fork in eight was seen to.
 	deafStarts int
+	// restarts counts the sandbox restarts asked for.
+	restarts int
 	// refuseRenew answers every lifecycle change 503.
 	refuseRenew bool
 	// refuseStop answers every stop 503.
@@ -84,6 +86,9 @@ type fakeAPI struct {
 	// requests are every request's host, path, and Authorization, for the
 	// test of where the key goes.
 	requests []fakeRequest
+	// holdLabels, if set, is called with a sandbox's ID before its labels
+	// are set, f.mu not held: a test holds a label write there.
+	holdLabels func(id string)
 }
 
 type fakeRequest struct{ host, path, auth string }
@@ -539,6 +544,7 @@ func (f *fakeAPI) restartSandbox(w http.ResponseWriter, r *http.Request) {
 	case s.status != statusRunning:
 		fail(w, http.StatusConflict, "CONFLICT", "the sandbox is "+s.status)
 	default:
+		f.restarts++
 		f.halt(s)
 		s.deaf = false
 		reply(w, http.StatusAccepted, map[string]string{"id": s.id, "status": "assigned"})
@@ -638,6 +644,9 @@ func (f *fakeAPI) setLabels(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		fail(w, http.StatusBadRequest, "BAD_REQUEST", err.Error())
 		return
+	}
+	if f.holdLabels != nil {
+		f.holdLabels(r.PathValue("id"))
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()

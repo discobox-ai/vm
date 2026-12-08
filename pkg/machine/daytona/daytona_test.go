@@ -265,6 +265,75 @@ func TestADeafToolboxIsRestarted(t *testing.T) {
 	}
 }
 
+// TestARunningOrResumedVMIsNotRestarted: a Start of a VM that ran, or was
+// paused, before the call does not restart it when its toolbox does not
+// answer, as a restart would end its processes: it fails, a running one is
+// left running, and a resumed one is paused again.
+func TestARunningOrResumedVMIsNotRestarted(t *testing.T) {
+	oldLimit, oldAttempt := readyLimit, readyAttempt
+	readyLimit, readyAttempt = 300*time.Millisecond, 100*time.Millisecond
+	t.Cleanup(func() { readyLimit, readyAttempt = oldLimit, oldAttempt })
+	for _, tc := range []struct {
+		name  string
+		pause bool
+		want  string
+	}{
+		{name: "running", want: statusRunning},
+		{name: "resumed", pause: true, want: statusPaused},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeAPI(t, t.TempDir())
+			d := f.driver(t, "p", "")
+			ctx := t.Context()
+			inst, err := d.Create(ctx, machine.InstanceSpec{Name: "a"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := d.Start(ctx, inst, machine.BootOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			if tc.pause {
+				if err := d.pauseAndWait(ctx, f.liveSandbox(t).id); err != nil {
+					t.Fatal(err)
+				}
+			}
+			sb := f.liveSandbox(t)
+			f.mu.Lock()
+			sb.deaf = true
+			f.mu.Unlock()
+			if _, err := d.Start(ctx, inst, machine.BootOptions{}); !errors.Is(err, errDeaf) {
+				t.Fatalf("start with a deaf toolbox: %v, want errDeaf", err)
+			}
+			f.mu.Lock()
+			restarts, status := f.restarts, sb.status
+			f.mu.Unlock()
+			if restarts != 0 {
+				t.Fatalf("%d restarts, want none", restarts)
+			}
+			if status != tc.want {
+				t.Fatalf("left %s, want %s", status, tc.want)
+			}
+		})
+	}
+}
+
+// liveSandbox is the one sandbox not deleted.
+func (f *fakeAPI) liveSandbox(t *testing.T) *fakeSandbox {
+	t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var live []*fakeSandbox
+	for _, s := range f.sandboxes {
+		if s.status != statusDeleted {
+			live = append(live, s)
+		}
+	}
+	if len(live) != 1 {
+		t.Fatalf("%d live sandboxes, want one", len(live))
+	}
+	return live[0]
+}
+
 // TestADestroyedVMListedAgainIsGone: Daytona's listing was seen to show a
 // sandbox deleted after it had once left it out, so a VM is what the
 // listing shows and a read by ID confirms: one destroyed is not found,
@@ -358,6 +427,72 @@ func TestConcurrentCommitsConverge(t *testing.T) {
 	}
 	if found, err := d.Instance(ctx, "a"); err != nil || found.ID != got[0].ID {
 		t.Fatalf("the VM is %+v, %v, want %s", found, err, got[0].ID)
+	}
+}
+
+// TestADelayedCommitYields: the older of two commits' forks, its labels held
+// until the newer commit has published and returned, yields to it: both
+// return the newer fork, and it alone is left.
+func TestADelayedCommitYields(t *testing.T) {
+	for range 3 {
+		f := newFakeAPI(t, t.TempDir())
+		f.lag = 100 * time.Millisecond
+		d := f.driver(t, "p", "")
+		ctx := t.Context()
+		inst, err := d.Create(ctx, machine.InstanceSpec{Name: "a"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		release := make(chan struct{})
+		var hold sync.Once
+		f.holdLabels = func(id string) {
+			f.mu.Lock()
+			first := ""
+			for _, s := range f.sandboxes {
+				if s.forkedFrom == inst.ID {
+					first = s.id
+					break
+				}
+			}
+			f.mu.Unlock()
+			if id == first {
+				hold.Do(func() { <-release })
+			}
+		}
+		var (
+			wg   sync.WaitGroup
+			got  [2]machine.Instance
+			errs [2]error
+			done = make(chan int, 2)
+		)
+		for i := range got {
+			wg.Go(func() { got[i], errs[i] = d.Commit(ctx, inst); done <- i })
+		}
+		first := <-done
+		if errs[first] != nil {
+			t.Fatalf("the commit not held: %v", errs[first])
+		}
+		close(release)
+		wg.Wait()
+		for i, err := range errs {
+			if err != nil {
+				t.Fatalf("commit %d: %v", i, err)
+			}
+		}
+		if got[0].ID != got[1].ID {
+			t.Fatalf("the commits returned %s and %s, want one VM", got[0].ID, got[1].ID)
+		}
+		f.mu.Lock()
+		var live []string
+		for _, s := range f.sandboxes {
+			if s.status != statusDeleted {
+				live = append(live, s.id)
+			}
+		}
+		f.mu.Unlock()
+		if len(live) != 1 || live[0] != got[first].ID {
+			t.Fatalf("left %v, want %s, the published fork, alone", live, got[first].ID)
+		}
 	}
 }
 
