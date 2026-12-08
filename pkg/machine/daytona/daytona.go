@@ -887,9 +887,13 @@ func (d *Driver) Commit(ctx context.Context, inst machine.Instance) (machine.Ins
 	}
 	commitStep("read", id)
 	// The old sandbox is there, so a fork an earlier commit abandoned is
-	// not the VM's disk, and never will be: it goes before the old sandbox
-	// does, so no recovery finds it beside this commit's fork.
-	d.clearAbandoned(ctx, inst.Name, sb.ID)
+	// not the VM's disk: it goes before the old sandbox does, since once
+	// that is gone an abandoned fork counts, and a recovery could take its
+	// older disk over this commit's fork. One that can't be removed fails
+	// the commit, the old sandbox still the VM.
+	if err := d.clearAbandoned(ctx, inst.Name, sb.ID); err != nil {
+		return undo(fmt.Errorf("daytona: commit %s: %w", inst.Name, err))
+	}
 	// The fork is the VM's disk now. A delete that fails leaves the old
 	// sandbox the VM, as it was; Destroy removes both. One another commit
 	// deleted first is gone all the same.
@@ -956,12 +960,16 @@ func (d *Driver) publish(ctx context.Context, id string, candidate map[string]st
 // abandon ends a commit that keeps its fork because it could not tell
 // whether the old sandbox is still there: the fork may be the VM's only
 // disk, so it is not removed, but its commit is over, so it is labeled
-// abandoned (tried a few times). An abandoned fork never counts, as the VM
-// or for recovery (resolve), no election picks it (commitWinner), and no
+// abandoned (tried a few times). While the old sandbox stands, an
+// abandoned fork never counts, no election picks it (commitWinner), and no
 // commit waits on it (awaitPublished), so a failed commit never blocks a
-// later one. The next commit that reads the old sandbox there removes it
-// (clearAbandoned), and Destroy does too. If the label write fails as
-// well, the fork is left as it was and the error says so.
+// later one; the next commit that reads the old sandbox there removes it
+// (clearAbandoned), and Destroy does too. Once the old sandbox is gone it
+// counts as a publishing fork does (resolve): it was fully prepared, and a
+// recovery may have published it before this label replaced that one, so
+// it may be the VM's only disk, and recovery publishes it again. If the
+// label write fails as well, the fork is left as it was and the error says
+// so.
 func (d *Driver) abandon(ctx context.Context, id string, candidate map[string]string, cause error) error {
 	ctx = context.WithoutCancel(ctx)
 	var err error
@@ -976,24 +984,27 @@ func (d *Driver) abandon(ctx context.Context, id string, candidate map[string]st
 
 // clearAbandoned removes the forks of the old sandbox src that earlier
 // commits abandoned. The caller has read src there, so none is the VM's
-// disk. A removal that fails leaves the fork for Destroy; it never counts.
-func (d *Driver) clearAbandoned(ctx context.Context, name, src string) {
+// disk.
+func (d *Driver) clearAbandoned(ctx context.Context, name, src string) error {
 	all, err := d.listed(ctx, d.poolLabels(name))
 	if err != nil {
-		return
+		return err
 	}
 	for _, sb := range all {
 		if sb.ForkedFrom == src && sb.Labels[labelCommit] == phaseAbandoned {
-			_ = d.removeSandbox(ctx, sb.ID)
+			if err := d.removeSandbox(ctx, sb.ID); err != nil {
+				return fmt.Errorf("remove the fork %s an earlier commit abandoned: %w", sb.ID, err)
+			}
 		}
 	}
+	return nil
 }
 
 // recoverCommit finishes a commit of the VM name that was interrupted
 // after it deleted the sandbox it forked (ErrCommitInterrupted): the
-// oldest publishing fork, one its commit fully prepared and no longer
-// removes, is published, as the commit would have, the other publishing
-// forks are marked yielded and removed, and it is returned, committed. A
+// oldest publishing or abandoned fork, one its commit fully prepared and no
+// longer removes, is published, as the commit would have, the others are
+// marked yielded and removed, and it is returned, committed. A
 // candidate is never published here: its commit may still be preparing
 // it. A commit still running alongside settles on the same fork, the
 // oldest published.
