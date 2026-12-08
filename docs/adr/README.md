@@ -66,4 +66,5 @@ Follow `template.md` and the `repostd` skill.
 | [26-12-08-279](26-12-08-279-archil-process-leases.md) | Lease Archil guest processes to their clients | Accepted |
 | [26-12-08-286](26-12-08-286-revoke-listener-credentials-by-handle.md) | Revoke one listener credential by its handle | Accepted |
 | [26-12-08-374](26-12-08-374-update-egress-on-the-existing-machine.md) | Update egress on the existing machine | Accepted |
+| [26-12-08-540](26-12-08-540-providers-own-disk-configuration-and-archil-repairs-with-verified-disks.md) | Providers own disk configuration and Archil repairs with verified disks | Proposed |
 <!-- /repostd:adr-index -->
