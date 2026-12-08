@@ -70,10 +70,17 @@ driver was rewritten on it, along archil's lines.
   sandbox stands, an abandoned fork never counts, no election picks it and
   no commit waits on it, so the VM stays committable, and the next commit
   to read the old sandbox there removes it before deleting that sandbox,
-  or fails if it can't (`TestAFailedCommitLeavesTheVMCommittable`). Once
+  or fails if it can't (`TestAFailedCommitLeavesTheVMCommittable`). A
+  commit whose undo can't remove its fork labels it `yielded`, which never
+  counts, and the next commit removes it the same way
+  (`TestAnUndoThatCantRemoveItsForkLeavesTheVMCommittable`). Once
   the old sandbox is gone it counts as a publishing fork does: a recovery
   may have published it before the label replaced that one, so it may be
   the VM's only disk (`TestAnAbandonedForkARecoveryPublishedIsStillTheVM`).
+  One narrow race is known and left: with three commits elected through
+  listing lag, a transient read error and a recovery in the same window, a
+  commit can remove a fork the recovery has just published while the
+  recovery yields that commit's own fork.
   A latest generation with only publishing forks is a commit cut short
   after it deleted the old sandbox. Calls that would use it report
   `ErrCommitInterrupted` instead of taking an older generation's sandbox;

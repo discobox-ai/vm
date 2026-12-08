@@ -52,13 +52,18 @@ version's.
   `CURSOR_EXPIRED` rather than lose bytes.
 - **A failed commit never blocks a later one.** A commit that keeps its
   fork, because it couldn't read the old sandbox, labels it `abandoned`.
-  While the old sandbox stands, an abandoned fork never counts, no election
-  (`commitWinner`) picks it, and no commit waits on it (`awaitPublished`);
-  the next commit that reads the old sandbox there removes it
-  (`clearAbandoned`) before it deletes that sandbox, or fails
-  (`TestAFailedCommitLeavesTheVMCommittable`). A new way for a commit to
-  fail and keep its fork must label it the same way, or every later
-  commit of the VM gives way to it and fails.
+  One whose undo can't remove its fork labels it `yielded`, since that
+  fork may not be fully prepared and must never count. While the old
+  sandbox stands, neither counts, no election (`commitWinner`) picks
+  either, and no commit waits on them (`awaitPublished`); the next commit
+  that reads the old sandbox there removes them (`clearLeftovers`) before
+  it deletes that sandbox, or fails
+  (`TestAFailedCommitLeavesTheVMCommittable`,
+  `TestAnUndoThatCantRemoveItsForkLeavesTheVMCommittable`).
+  Every way for a commit to fail and keep its fork labels it one of these
+  ways, or every later commit of the VM gives way to it and fails. Only if
+  that label write fails too is the fork left as it was, and the error
+  says so.
 - **An abandoned fork counts once its source is gone.** The label is
   written whatever the fork's labels are by then, and a recovery may have
   published it in between, so it may be the VM's only disk. `resolve`
