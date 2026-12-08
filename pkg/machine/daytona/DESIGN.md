@@ -54,12 +54,19 @@ driver was rewritten on it, along archil's lines.
   published fork, or a yielded or losing one, is removed, so the VM's disk
   always keeps a fork, every commit returns the same one, and a yielded
   fork is never the VM by name. A fork carries its generation
-  (`ai.discobox.vm.generation`, one past the sandbox it forked), and the VM
-  by name is a settled sandbox (made, or a published fork) before a
-  candidate, then the latest generation, then the oldest. So a losing
-  fork, marked yielded before it is removed, is left for Destroy if its
-  removal fails, and is not the VM after a later commit either; nor is a
-  candidate a failed yield restored (`TestTheVMIsTheLatestSettledSandbox`,
+  (`ai.discobox.vm.generation`, one past the sandbox it forked). The VM is
+  resolved one way, by name or by ID (an ID's sandbox, read by ID, joins
+  the listing): a fork not yet published counts only once the sandbox it
+  forked is gone, the latest generation holds the VM's disk, and the VM is
+  its oldest settled sandbox (made, or a published fork). A losing fork is
+  marked yielded before it is removed, and left for Destroy if that fails.
+  A latest generation with nothing published is a commit cut short after
+  it deleted the old sandbox: lookups and calls report
+  `ErrCommitInterrupted` instead of taking an older generation's sandbox,
+  `Instances` lists the VM so it is not taken for gone, `Destroy` removes
+  it, and a commit of it recovers it by publishing the oldest fork left
+  (`TestAnInterruptedCommitNeverExposesAnOlderDisk`,
+  `TestTheVMIsTheLatestSettledSandbox`,
   `TestADelayedCommitYields`,
   `TestACommitThatGivesWayAfterPublishingKeepsItsFork`,
   `TestThreeCommitsReturnThePublishedFork`,

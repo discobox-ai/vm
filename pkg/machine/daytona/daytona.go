@@ -274,7 +274,11 @@ func (d *Driver) create(ctx context.Context, spec machine.InstanceSpec, src *san
 	if err != nil {
 		return machine.Instance{}, err
 	}
-	if vm, ok := d.vms(all)[spec.Name]; ok && vm.ID != id {
+	vms, interrupted := d.resolve(all)
+	if _, ok := interrupted[spec.Name]; ok {
+		return machine.Instance{}, fmt.Errorf("daytona: a VM named %q: %w", spec.Name, machine.ErrExists)
+	}
+	if vm, ok := vms[spec.Name]; ok && vm.ID != id {
 		return machine.Instance{}, fmt.Errorf("daytona: a VM named %q: %w", spec.Name, machine.ErrExists)
 	}
 	fence, err := d.setFence(ctx, id, spec.Egress)
@@ -369,8 +373,17 @@ func (d *Driver) instances(ctx context.Context, name string) ([]machine.Instance
 	if err != nil {
 		return nil, fmt.Errorf("daytona: list sandboxes: %w", err)
 	}
+	vms, interrupted := d.resolve(all)
+	if cut, ok := interrupted[name]; ok && name != "" {
+		return nil, interruptedError(name, cut)
+	}
+	// A VM whose commit was interrupted is listed, at its oldest fork, so
+	// it is not taken for gone; any call to it reports the interruption.
+	for n, cut := range interrupted {
+		vms[n] = cut[0]
+	}
 	var out []machine.Instance
-	for n, sb := range d.vms(all) {
+	for n, sb := range vms {
 		inst := d.instance(n, sb)
 		fence, err := d.fence(ctx, sb.ID)
 		if isNotFound(err) {
@@ -417,23 +430,45 @@ func (d *Driver) sandboxOf(ctx context.Context, inst machine.Instance) (sandbox,
 	if machine.ValidateName(inst.Name) != nil {
 		return sandbox{}, fmt.Errorf("daytona: VM %q: %w", inst.Name, machine.ErrNotFound)
 	}
-	if inst.ID != "" {
-		sb, err := d.api.sandbox(ctx, inst.ID)
-		switch {
-		case err == nil && live(sb) && sb.Labels[labelPool] == d.pool && sb.Labels[labelInstance] == inst.Name && settled(sb):
-			return sb, nil
-		case err != nil && !isNotFound(err):
-			return sb, err
-		}
-	}
 	all, err := d.listed(ctx, d.poolLabels(inst.Name))
 	if err != nil {
 		return sandbox{}, err
 	}
-	if sb, ok := d.vms(all)[inst.Name]; ok {
+	// The sandbox of inst.ID, read by ID, which does not lag, joins the
+	// listing, which lags a create or a commit; the VM is then picked from
+	// both as by name, so a call by ID and one by name reach the same VM,
+	// and an ID of a sandbox that is no longer it reaches the one that is.
+	if inst.ID != "" && !slices.ContainsFunc(all, func(sb sandbox) bool { return sb.ID == inst.ID }) {
+		sb, err := d.api.sandbox(ctx, inst.ID)
+		switch {
+		case err == nil && live(sb) && sb.Labels[labelInstance] == inst.Name:
+			all = append(all, sb)
+		case err != nil && !isNotFound(err):
+			return sb, err
+		}
+	}
+	vms, interrupted := d.resolve(all)
+	if sb, ok := vms[inst.Name]; ok {
 		return sb, nil
 	}
+	if cut, ok := interrupted[inst.Name]; ok {
+		return sandbox{}, interruptedError(inst.Name, cut)
+	}
 	return sandbox{}, fmt.Errorf("daytona: VM %q: %w", inst.Name, machine.ErrNotFound)
+}
+
+// ErrCommitInterrupted is a VM whose commit was cut short after it deleted
+// the sandbox it forked, before it published a fork: the forks hold the
+// VM's disk, and no other sandbox may be taken for it. A commit of the VM
+// recovers it; Destroy removes it.
+var ErrCommitInterrupted = errors.New("daytona: a commit of the VM was interrupted; commit it again to recover it")
+
+func interruptedError(name string, cut []sandbox) error {
+	ids := make([]string, len(cut))
+	for i, sb := range cut {
+		ids[i] = sb.ID
+	}
+	return fmt.Errorf("daytona: VM %q, forks %v: %w", name, ids, ErrCommitInterrupted)
 }
 
 // listed is Daytona's listing of the pool's sandboxes, a VM's alone with
@@ -768,6 +803,9 @@ func (d *Driver) Attach(ctx context.Context, inst machine.Instance) (machine.Mac
 // the commit (ADR 26-11-03-606).
 func (d *Driver) Commit(ctx context.Context, inst machine.Instance) (machine.Instance, error) {
 	sb, err := d.sandboxOf(ctx, inst)
+	if errors.Is(err, ErrCommitInterrupted) {
+		return d.recoverCommit(ctx, inst.Name)
+	}
 	if err != nil {
 		return machine.Instance{}, err
 	}
@@ -844,8 +882,8 @@ func (d *Driver) Commit(ctx context.Context, inst machine.Instance) (machine.Ins
 	if err := d.removeSandbox(ctx, sb.ID); err != nil {
 		return machine.Instance{}, fmt.Errorf("daytona: commit %s: delete its old sandbox: %w", inst.Name, err)
 	}
-	if err := d.api.setLabels(ctx, id, withPhase(candidate, phasePublished)); err != nil {
-		return machine.Instance{}, fmt.Errorf("daytona: commit %s: label its fork published: %w", inst.Name, err)
+	if err := d.publish(ctx, id, candidate); err != nil {
+		return machine.Instance{}, fmt.Errorf("daytona: commit %s: label its fork %s published: %w (%w)", inst.Name, id, err, ErrCommitInterrupted)
 	}
 	if err := d.waitListed(ctx, inst.Name, sb.ID, false); err != nil {
 		return machine.Instance{}, fmt.Errorf("daytona: commit %s: %w", inst.Name, err)
@@ -860,6 +898,55 @@ func (d *Driver) Commit(ctx context.Context, inst machine.Instance) (machine.Ins
 	}
 	// Another commit deleted the old sandbox too, and its fork is older.
 	return d.leaveFor(ctx, inst.Name, id, candidate, vm, fence)
+}
+
+// publish labels a commit's fork published, trying a few times: past the
+// old sandbox's delete, a fork not published is a commit interrupted.
+func (d *Driver) publish(ctx context.Context, id string, candidate map[string]string) error {
+	var err error
+	for range 3 {
+		if err = d.api.setLabels(ctx, id, withPhase(candidate, phasePublished)); err == nil {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(d.poll):
+		}
+	}
+	return err
+}
+
+// recoverCommit finishes a commit of the VM name that was interrupted
+// after it deleted the sandbox it forked (ErrCommitInterrupted): the
+// oldest of the forks left is published, as the commit would have, the
+// others are marked yielded and removed, and it is returned, committed.
+// It is a commit's caller that recovers one, once that commit has failed;
+// one still running alongside settles on the same fork, the oldest.
+func (d *Driver) recoverCommit(ctx context.Context, name string) (machine.Instance, error) {
+	all, err := d.listed(ctx, d.poolLabels(name))
+	if err != nil {
+		return machine.Instance{}, err
+	}
+	_, interrupted := d.resolve(all)
+	cut, ok := interrupted[name]
+	if !ok {
+		return machine.Instance{}, fmt.Errorf("daytona: commit %s: recover it: the interrupted commit is no longer there", name)
+	}
+	vm := cut[0]
+	if err := d.publish(ctx, vm.ID, vm.Labels); err != nil {
+		return machine.Instance{}, fmt.Errorf("daytona: commit %s: recover it: label %s published: %w (%w)", name, vm.ID, err, ErrCommitInterrupted)
+	}
+	for _, sb := range cut[1:] {
+		if err := d.api.setLabels(ctx, sb.ID, withPhase(sb.Labels, phaseYielded)); err == nil {
+			_ = d.removeSandbox(ctx, sb.ID)
+		}
+	}
+	fence, err := d.fence(ctx, vm.ID)
+	if err != nil {
+		return machine.Instance{}, err
+	}
+	return d.read(ctx, vm.ID, name, fence)
 }
 
 // The phases of a commit's fork (labelCommit).
