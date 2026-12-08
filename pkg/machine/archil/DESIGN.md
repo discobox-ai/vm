@@ -237,6 +237,11 @@ nothing on the host, and the guest runs systemd (ADR 26-11-20-447):
     `X-Archil-Token`; the driver never keeps it, and Archil never returns it
     again. The hostname is both URLs, the same across stop and start; the
     ingress URL is withheld where it was asked off.
+  - **One token is revoked by its handle** (ADR 26-12-08-286): a credential's
+    `ID` is `<sandbox>:<token>`, and `RevokeCredential` deletes that token
+    alone, for the VM's sandbox or, for a member's `Reach`, the host's. A
+    sandbox that is neither the pool's nor its host is refused; one gone is
+    nothing to do.
   - **A token never outlives its machine:** Destroy, Commit, and Upgrade
     revoke the sandbox's tokens before they delete or freeze it, and a fork's
     are revoked at Create (and by a failed Create's undo), since Archil documents

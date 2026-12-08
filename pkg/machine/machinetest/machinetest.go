@@ -736,6 +736,9 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 	t.Run("credentialed-url", func(t *testing.T) {
 		if !caps.URLs.Credential {
 			// start-attach-and-stop checks it gives none.
+			if err := driver.RevokeCredential(ctx, "none"); !errors.Is(err, machine.ErrUnsupported) {
+				t.Fatalf("revoke a credential on a driver that mints none: %v, want ErrUnsupported", err)
+			}
 			t.Skip("the driver's URLs need no credential")
 		}
 		inst := create(t, copied)
@@ -770,7 +773,25 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 		if err != nil || again.Credential == nil || again.Credential.Token == cred.Token {
 			t.Fatalf("a second Service gave no credential of its own (one given: %v; error: %v)", again.Credential != nil, err)
 		}
+		// The credential carries a handle that revokes it alone, and
+		// revoking it twice is not an error (ADR 26-12-08-286).
+		if cred.ID == "" {
+			t.Fatal("a credential with no ID: it cannot be revoked alone")
+		}
+		if again.Credential.ID == cred.ID {
+			t.Fatalf("two credentials share the ID %q", cred.ID)
+		}
 		reach := !cfg.UnreachedIngress
+		for i := range 2 {
+			if err := driver.RevokeCredential(ctx, again.Credential.ID); err != nil {
+				t.Fatalf("revoke a credential by its ID (call %d of 2, which must agree): %v", i+1, err)
+			}
+		}
+		if reach {
+			for _, u := range urls {
+				refused(ctx, t, cfg.URLClient, again.Credential.InURL(), "with a credential revoked by its ID", u, again.Credential)
+			}
+		}
 		if reach {
 			for _, u := range urls {
 				if cred.InURL() {
@@ -940,6 +961,16 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 		}
 		if (reach.URL == "") == (reach.Port == 0) {
 			t.Fatalf("a member's reach %+v names neither a URL nor a port, or both", reach)
+		}
+		if c := reach.Credential; c != nil {
+			for range 2 {
+				if err := members.RevokeCredential(ctx, c.ID); err != nil {
+					t.Fatalf("revoke a member's reach credential by its ID: %v", err)
+				}
+			}
+			if reach, err = members.Reach(ctx, a); err != nil {
+				t.Fatalf("a member's reach after one credential was revoked: %v", err)
+			}
 		}
 		if reach.Port != 0 {
 			t.Skip("the suite reaches a host over a guest port with no tool in the guest yet")

@@ -624,6 +624,18 @@ func (e *Engine) Reach(ctx context.Context, inst Instance) (machine.Reach, error
 	return reach, nil
 }
 
+// RevokeCredential revokes the credential that URL or Reach returned with
+// this id (machine.Credential.ID), alone: the instance it was minted for
+// may be committed or gone, and its other credentials stay. One already
+// revoked is not an error. A driver that mints no credential is
+// machine.ErrUnsupported.
+func (e *Engine) RevokeCredential(ctx context.Context, id string) error {
+	if id == "" {
+		return errors.New("revoke a credential: no id")
+	}
+	return e.Driver.RevokeCredential(ctx, id)
+}
+
 // announceService tells a started guest where its service listens
 // (Driver.Listen, which mints nothing), in its guest.ServiceFile, before the
 // start returns. A write that does not reach the guest yet is made again

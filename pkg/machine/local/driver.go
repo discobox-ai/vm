@@ -957,6 +957,11 @@ func (d *Driver) Reach(context.Context, machine.Instance) (machine.Reach, error)
 	return machine.Reach{}, fmt.Errorf("%s: a pool with a host: %w", d.Name(), machine.ErrUnsupported)
 }
 
+// RevokeCredential is ErrUnsupported: the driver mints no credential.
+func (d *Driver) RevokeCredential(context.Context, string) error {
+	return fmt.Errorf("%s: no credential to revoke: %w", d.Name(), machine.ErrUnsupported)
+}
+
 // Service is the URL the instance's shim serves its service at while it
 // runs (listenService): both scopes' where the guests share the host's
 // loopback, and otherwise the pool's, and the ingress's unless it was asked

@@ -705,6 +705,38 @@ func TestReach(t *testing.T) {
 	}
 }
 
+type revoker struct {
+	machine.Driver
+	revoked []string
+}
+
+func (d *revoker) RevokeCredential(_ context.Context, id string) error {
+	d.revoked = append(d.revoked, id)
+	return nil
+}
+
+// A credential's revoke crosses by its ID, with the characters a handle
+// holds intact, only where OpRevokeCredential is listed.
+func TestRevokeCredential(t *testing.T) {
+	ctx := t.Context()
+	driver := &revoker{Driver: fakeDriver(t, agent(t), t.TempDir(), "p")}
+	id := "sbx_1:tok/2 %"
+	c := client(t, serve(t, driver, served.Options{Version: "v1", Allow: []served.Op{served.OpCapabilities, served.OpRevokeCredential}}), "v1")
+	if err := c.RevokeCredential(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if len(driver.revoked) != 1 || driver.revoked[0] != id {
+		t.Fatalf("the driver revoked %q, not %q", driver.revoked, id)
+	}
+	c = client(t, serve(t, driver, served.Options{Version: "v1", Allow: []served.Op{served.OpCapabilities}}), "v1")
+	if err := c.RevokeCredential(ctx, id); !errors.Is(err, served.ErrRefused) {
+		t.Fatalf("a revoke with OpRevokeCredential unlisted: %v, not ErrRefused", err)
+	}
+	if len(driver.revoked) != 1 {
+		t.Fatal("a refused revoke reached the driver")
+	}
+}
+
 type egressDriver struct {
 	machine.Driver
 	updated atomic.Pointer[machine.Instance]

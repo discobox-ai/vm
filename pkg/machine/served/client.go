@@ -267,6 +267,12 @@ func (d *Driver) Reach(ctx context.Context, inst machine.Instance) (machine.Reac
 	return reach, d.call(ctx, http.MethodGet, vmPath(inst.Name, "/reach"), nil, &reach)
 }
 
+// RevokeCredential is the served driver's (OpRevokeCredential), where the
+// server grants it.
+func (d *Driver) RevokeCredential(ctx context.Context, id string) error {
+	return d.call(ctx, http.MethodDelete, "/v1/credentials/"+url.PathEscape(id), nil, nil)
+}
+
 // Caches lists none: caches are never served.
 func (d *Driver) Caches(context.Context) ([]machine.Cache, error) { return nil, nil }
 
