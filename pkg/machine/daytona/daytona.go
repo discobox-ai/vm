@@ -749,7 +749,8 @@ func (d *Driver) Boot(ctx context.Context, inst machine.Instance, opts machine.B
 }
 
 // State is the sandbox's as Daytona has it: running, paused (or pausing),
-// which Start resumes, or else stopped. A VM gone is stopped.
+// which Start resumes, or else stopped. A VM gone is stopped. One starting
+// is read until it runs or stops (settled).
 func (d *Driver) State(ctx context.Context, inst machine.Instance) (machine.State, error) {
 	sb, err := d.sandboxOf(ctx, inst)
 	switch {
@@ -758,6 +759,9 @@ func (d *Driver) State(ctx context.Context, inst machine.Instance) (machine.Stat
 		// it is committed again, which recovers it, or destroyed.
 		return machine.StateStopped, nil
 	case err != nil:
+		return "", err
+	}
+	if sb, err = d.settled(ctx, sb); err != nil {
 		return "", err
 	}
 	switch sb.Status {
@@ -769,15 +773,36 @@ func (d *Driver) State(ctx context.Context, inst machine.Instance) (machine.Stat
 	return machine.StateStopped, nil
 }
 
+// startingLimit bounds a wait for a sandbox read starting to settle.
+var startingLimit = 2 * time.Minute
+
+// settled is the sandbox once it is no longer starting. A read by ID
+// right after a start was seen to answer an earlier status: a start that
+// had waited for running, and whose toolbox then answered, was read
+// assigned 0.1 s later and running again 1 s after that (Dec 8, 2026). So
+// a starting sandbox is on its way to running, not stopped, and is read
+// until it runs or stops.
+func (d *Driver) settled(ctx context.Context, sb sandbox) (sandbox, error) {
+	if !starting[sb.Status] {
+		return sb, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, startingLimit)
+	defer cancel()
+	return waitFor(ctx, d.api, sb.ID, d.poll, statusRunning, statusPaused, statusPausing, statusStopping, statusStopped)
+}
+
 // Attach is the running sandbox's machine, and restarts its timeout's
 // countdown where it can. One paused (or pausing) is machine.ErrPaused, and is left
-// paused: Start alone resumes it.
+// paused: Start alone resumes it. One starting is waited for (settled).
 func (d *Driver) Attach(ctx context.Context, inst machine.Instance) (machine.Machine, error) {
 	sb, err := d.sandboxOf(ctx, inst)
 	switch {
 	case errors.Is(err, machine.ErrNotFound):
 		return nil, fmt.Errorf("daytona: %s is gone: %w", inst.Name, machine.ErrNotRunning)
 	case err != nil:
+		return nil, err
+	}
+	if sb, err = d.settled(ctx, sb); err != nil {
 		return nil, err
 	}
 	switch sb.Status {

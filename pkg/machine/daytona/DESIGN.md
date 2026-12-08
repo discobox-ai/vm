@@ -268,6 +268,18 @@ project, by hand:
   running. The guest reached example.org (200) and not example.com, and
   Daytona reported `applied_revision` equal to `desired_revision`. An empty
   fence reached nothing, and a stopped VM was refused with its policy kept.
+- Through discobox (Dec 8, 2026, us), a start right after a stop failed
+  about one time in three with "instance … is not running". The driver's
+  Start had seen the sandbox running and its toolbox answer, and a read by
+  ID 0.1 s later answered `assigned`, then `running` again 1 s after:
+  Daytona's reads can go back to an earlier status just after a start. So
+  `Attach` and `State` read a starting sandbox (queued, pending, assigned,
+  booting) again until it runs or stops (`settled`), rather than taking it
+  as stopped.
+- In the same runs, box and snapshot creates failed with "the fence was not
+  applied: waiting for a live runner": a new sandbox's policy is pending,
+  with its `error` naming what it waits for, while the sandbox already
+  reads running. The fence is now waited for unless its status is `error`.
 
 ## Started forks with a toolbox that never answers
 

@@ -100,6 +100,36 @@ func TestAFenceWaitsOutABootingSandbox(t *testing.T) {
 	}
 }
 
+// TestAStartReadStartingAgainIsStillRunning: right after a start, a read
+// by ID may answer an earlier status, assigned, as Daytona's did (Dec 8,
+// 2026). A VM read so is starting, not stopped: Attach and State wait for
+// it to run.
+func TestAStartReadStartingAgainIsStillRunning(t *testing.T) {
+	f := newFakeAPI(t, t.TempDir())
+	d := f.driver(t, "p", "")
+	ctx := t.Context()
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Start(ctx, inst, machine.BootOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	stale := func() {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.sandboxes[0].stale = 2
+	}
+	stale()
+	if _, err := d.Attach(ctx, inst); err != nil {
+		t.Fatalf("attach while a read answers assigned: %v", err)
+	}
+	stale()
+	if state, err := d.State(ctx, inst); err != nil || state != machine.StateRunning {
+		t.Fatalf("state while a read answers assigned: %s, %v, want running", state, err)
+	}
+}
+
 // TestCreateWaitsForTheListing: Daytona's listing lags a create and a
 // delete, and a VM made is listed, and one destroyed is not, once the call
 // returns.
