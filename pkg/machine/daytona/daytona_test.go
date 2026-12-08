@@ -1127,19 +1127,28 @@ func TestAnUndoThatCantRemoveItsForkLeavesTheVMCommittable(t *testing.T) {
 // 9ff63a9 found: of two commits at once, the winner's publishing write is
 // refused, so it undoes, and the loser can't remove its own fork, which is
 // left labeled yielded. A third commit is not held up by it: it removes it
-// and returns its own fork as the VM.
+// and returns its own fork as the VM. The winner's refused publishing
+// write waits until the other commit has lost, so the winner's fork is
+// there for the other's election: without that, the winner could undo
+// before the other forked, and both would be elected alone.
 func TestALosingForkLeftBehindDoesNotBlockTheVM(t *testing.T) {
 	c := newCommitRace(t)
 	ctx := t.Context()
+	lost := newGate()
 	var loser atomic.Value
 	loser.Store("")
 	commitStep = func(step, fork string) {
 		if step == "losing" {
 			loser.Store(fork)
+			lost.open()
 		}
 	}
 	c.f.failLabels = func(_ string, labels map[string]string) bool {
-		return labels[labelCommit] == phasePublishing
+		if labels[labelCommit] != phasePublishing {
+			return false
+		}
+		lost.wait()
+		return true
 	}
 	c.f.failDelete = func(id string) bool { return id == loser.Load() }
 	_, errs := c.run(t, 2)
