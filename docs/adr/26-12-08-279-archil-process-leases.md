@@ -2,7 +2,7 @@
 
 - **Status**: Accepted
 - **Date**: 2026-12-08
-  Accepted with #280
+- Accepted with #280
 
 ## Context
 
