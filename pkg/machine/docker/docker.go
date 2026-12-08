@@ -893,6 +893,11 @@ func (*Driver) Reach(context.Context, machine.Instance) (machine.Reach, error) {
 	return machine.Reach{}, fmt.Errorf("docker: a pool with a host: %w", machine.ErrUnsupported)
 }
 
+// RevokeCredential is ErrUnsupported: the driver mints no credential.
+func (*Driver) RevokeCredential(context.Context, string) error {
+	return fmt.Errorf("docker: no credential to revoke: %w", machine.ErrUnsupported)
+}
+
 // Service is guest.ServicePort on the container's network, published on the
 // host's loopback at a port the daemon picked when the container started, so
 // its ingress URL lasts only as long as the container runs. A daemon on

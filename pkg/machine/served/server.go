@@ -72,6 +72,7 @@ func Handler(driver machine.Driver, opts Options) (http.Handler, error) {
 	mux.HandleFunc("GET /v1/vms/{name}/listen", s.vm(OpStart, s.listen))
 	mux.HandleFunc("GET /v1/vms/{name}/reach", s.vm(OpReach, s.reach))
 	mux.HandleFunc("PUT /v1/vms/{name}/egress", s.vm(OpSetEgress, s.setEgress))
+	mux.HandleFunc("DELETE /v1/credentials/{id}", s.op(OpRevokeCredential, s.revokeCredential))
 	mux.HandleFunc("GET /v1/vms/{name}/guest", s.guestOps)
 	mux.HandleFunc("GET /v1/vms/{name}/dial", s.vm(OpDial, s.dial))
 	return s.versioned(mux), nil
@@ -451,6 +452,14 @@ func (s *server) reach(w http.ResponseWriter, r *http.Request, inst machine.Inst
 		return
 	}
 	writeJSON(w, http.StatusOK, reach)
+}
+
+func (s *server) revokeCredential(w http.ResponseWriter, r *http.Request) {
+	if err := s.driver.RevokeCredential(r.Context(), r.PathValue("id")); err != nil {
+		writeError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // guestOp is the operation of a request in the agent's protocol, which a
