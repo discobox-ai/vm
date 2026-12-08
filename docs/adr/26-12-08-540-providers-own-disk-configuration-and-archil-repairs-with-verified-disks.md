@@ -1,6 +1,10 @@
 # 26-12-08-540 — Providers own disk configuration and Archil repairs with verified disks
 
-- **Status**: Proposed
+- **Status**: Proposed (would supersede in part ADR 26-11-02-180 §§1–2
+  and §4's common volume and cache contract, ADR 26-11-03-782 §§2 and 4's
+  common upgrade gate, ADR 26-11-24-905 §5's replacement of leftover disks,
+  ADR 26-11-28-860 §§1–3's common volume fields and upgrade gate, and
+  ADR 26-12-07-520 §§1–2's cache methods and volume capability)
 - **Date**: 2026-12-08
 
 ## Context
@@ -30,13 +34,15 @@ existing driver configuration schema (ADR 26-11-11-215). Archil keeps
 `dataDisk`, default false. With it enabled, ordinary create provisions a
 separate workspace disk. It controls new VMs only. Docker and the local
 drivers declare the settings for the storage they already support,
-including cache selection and sizing where supported. Cache inventory,
-publication and deletion become provider operations. Preserve the
-generation check for providers that publish caches.
+including cache selection and sizing where supported. The standalone CLI is
+the caller of provider-specific cache list, save and delete commands for
+Docker and local drivers with cache support. These commands call those
+providers directly and preserve the existing generation check on save.
+Discobox and the served driver expose no cache admin operations.
 
 Remove the common data and cache create options, instance fields,
-volume capabilities, cache methods and CLI flags and commands that
-depend on them. A provider owns its mount layout, storage validation
+volume capabilities, cache methods and their common CLI flags and
+commands. A provider owns its mount layout, storage validation
 and reporting. Retain the existing paths for persisted guests and
 consumers that use them. The engine delegates root replacement to the
 driver, which refuses before mutation when it cannot preserve the VM's
@@ -69,23 +75,53 @@ supply missing evidence about a box already created.
 
 ### Archil repair
 
-Expose repair on the concrete Archil provider, at the authority that
-holds its credentials. Discobox's pool agent uses its trusted repair
-path to invoke it. If that authority is across a stream, route the
-operation through the authorized discobox provider control path with
-the same pool and box binding. Ordinary served create and caller-supplied
-driver configuration confer no authority to attach an existing disk.
+Repair runs on the account-side Archil driver held by the discobox
+server. A pool agent submits a box repair to the server's authenticated
+box lifecycle control plane. The server resolves the box's placement,
+serializes its lifecycle, and invokes Archil's concrete
+`RepairMissingSandbox` operation. The request carries a box identity,
+and the authority derives provider scope, disk identity and fence from
+trusted state. The pool agent then reconciles the replacement returned
+by the server. The served driver remains the host's normal lifecycle
+channel, with no repair or disk-attachment request in its protocol.
 
-While the original sandbox is available, read its actual workspace
-attachment from Archil and persist its disk ID with the box's durable
-placement, bound to provider account, region, pool, logical VM name and
-box incarnation. Use provider-confirmed evidence, independent of guest
-files and guest input. Capture it on creation and backfill from a verified
-original sandbox during migration. For an already missing sandbox with
-no recorded disk ID, allow repair only after an operator verifies the
-original attachment from independent records and records the binding.
-If evidence cannot be established, report the blocked repair and keep
-the disk available for investigation.
+Enabling this requires ADR 26-12-07-520 §5's served access for Archil.
+The server retires the pool agents' swapped-key access and upgrades or
+fences off older writers before enabling repair. All lifecycle paths
+that can affect the target disk must obey the same exclusion. External
+account-key users must be removed from automated writes or coordinated
+with the authority before rollout.
+
+The account-side Archil driver exposes `WorkspaceAttachment` for a live
+provider record, including a stopped sandbox that Archil still reports.
+It resolves the original sandbox by its provider ID and checks its pool
+and VM labels, the mount path, the attached disk ID and the disk's
+provider record. The server calls it after the attachment is established
+at provisioning and during migration. Through discobox's placement
+record, the pool agent receives the confirmed workspace placement.
+Persist the attachment ID with provider account, region, pool, logical
+VM name and box incarnation. Missing mount evidence is unknown unless
+the authority has affirmative evidence of root-only placement.
+
+For an already missing sandbox, an account administrator may import
+the binding through an audited server-side repair administration
+operation. Require a historical provider sandbox response or
+provider audit record that ties the original sandbox ID to the disk ID
+at the workspace mount, plus the durable box record tying that sandbox
+to the current incarnation. Check the surviving disk's ID and scope
+against Archil before storing the binding. Disk name, timestamps, and a
+record of the old config alone are insufficient. For the already-missing
+box in discobox#1953, recovery is conditional on obtaining this
+evidence. With no evidence, repair is blocked and preserves the disk.
+
+An Archil member of a pool with a host cannot be repaired by attaching
+a disk. Archil permits mounted sandboxes to reach its storage hosts,
+which breaks ADR 26-12-01-532 §4's host-only boundary. Refuse before
+provider mutation, leave the disk intact, and report that the
+administrator must arrange separate data recovery. Discobox must
+suppress any automatic remake, destroy or cleanup in response. This
+proposal leaves workspace transfer to a member root outside the repair
+operation.
 
 The pool agent selects this operation before archive, removal or fresh
 create, under the box lifecycle lock. The provider must confirm that the
@@ -100,8 +136,8 @@ existing root-only repair policy. An unknown placement remains blocked.
 
 Reserve the normal sandbox name and verify that the replacement owns
 the logical VM identity using the pool and VM labels. Create it with
-the pool's current fence and ingress policy using the same authority
-and checks as member creation. Keep guest access and service credentials
+the pool's current fence and ingress policy using the account-side authority and verify the provider
+applied the requested policy before attaching workspace data. Keep guest access and service credentials
 unavailable until the provider verifies the effective fence. Attach only
 the checked disk ID at the existing Archil workspace mount. If the API
 requires starting the replacement to set network policy, establish the
@@ -133,10 +169,19 @@ or accept the same replacement only after verifying identity, disk
 and fence. If ownership or outcome is uncertain, keep the resources
 and report a retryable error. Commit the replacement placement after
 successful checks, retaining the workspace identity and path for
-bootstrap. A failed repair never falls back to destroy or ordinary
-create. Ordinary fresh create still attaches only a newly allocated
-disk, with its existing protection against adopting a disk found by
-name alone.
+bootstrap. A failed or blocked repair never falls back to destroy or
+ordinary create. Automatic cleanup of a disk-only remnant is disallowed
+while the box is retained or its ownership is unresolved. Disk removal
+requires an explicit operator decommission action that verifies the
+disk ID under the same exclusion.
+
+Ordinary create refuses any pre-existing disk of the target name,
+including root-only create and a disk allocation that returns an
+existing ID. Check before provisioning and while holding the lifecycle
+claim. Roll back only resources known to have been allocated by the
+attempt. This applies between attempts and when no repair intent
+exists. It replaces the current rule that lets create delete a
+same-name disk after it claims the sandbox name.
 
 ## Alternatives rejected
 
@@ -144,6 +189,10 @@ name alone.
   [vm#275](https://github.com/discobox-ai/vm/pull/275). That would carry
   Archil's attachment semantics through the engine and served protocol
   and put a destructive operation behind the same entry point as repair.
+- Add a core driver repair method. Discobox needs to orchestrate repair
+  across providers, but this recovery operation depends on Archil's
+  resource identity and mount rules. The server already owns both
+  the placement decision and the concrete driver.
 - Adopt the disk with the expected name whenever the sandbox is missing.
   The same name can identify a previous incarnation or a competing
   create's disk. The disk ID and its durable attachment binding distinguish
@@ -157,14 +206,17 @@ name alone.
 This replaces the common volume contract in ADRs 26-11-02-180 and
 26-11-03-782 and the common capability and instance fields in ADR
 26-11-28-860. The existing Archil mount layout and fresh-create ownership
-rule in ADR 26-11-24-905 still apply. The pool agent needs provider repair
+check against adopting a disk by name still apply. The pool agent needs provider repair
 support and durable placement migration before it can preserve the
 workspace in discobox#1953.
 
 Implementation must test legacy settings and attachments, protocol skew,
 fresh-create exclusion, wrong and missing identities, concurrent lifecycle
 calls, and faults during replacement, fencing, mounting and placement
-commit. On real Archil, verify that a deleted sandbox can be repaired with
+commit. Cover a hosted pool member with a leftover disk and verify
+repair refuses, preserves the disk, and leaves the host-only boundary
+intact. Cover ordinary create both during and between repairs, even
+with disk provisioning disabled. On real Archil, verify that a deleted sandbox can be repaired with
 the same disk ID and readable workspace contents under the current pool
 fence, including a failed attempt followed by a retry.
 
