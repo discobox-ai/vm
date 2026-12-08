@@ -1215,6 +1215,9 @@ func parseLine(line string) (dir, user string, argv []string, entered bool, err 
 		return "", "", nil, false, fmt.Errorf("sh read %q: %w", line, err)
 	}
 	words := strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")
+	if isScript(words, leaseScript) && len(words) == 10 {
+		return parseLine(words[9])
+	}
 	if !isScript(words, enterScript) {
 		return "", "", words, false, nil
 	}
@@ -1321,6 +1324,8 @@ func runCommand(ctx context.Context, req startRequest, root, hostname string, la
 	}
 	if !entered {
 		switch {
+		case isScript(argv, renewLeaseScript):
+			return 0, nil
 		case isScript(argv, ensureScript):
 			return fakeSystemd(root, stderr), nil
 		case isScript(argv, haltScript):
@@ -1332,7 +1337,7 @@ func runCommand(ctx context.Context, req startRequest, root, hostname string, la
 		_, _ = io.WriteString(stderr, "systemd is not running in the guest")
 		return 125, nil
 	}
-	_, _ = io.WriteString(stdout, enteredMarker)
+	_, _ = io.WriteString(stdout, leaseMarker+"1\x00"+enteredMarker)
 	arg := func() string { return guest.Resolve(root, argv[len(argv)-1]) }
 	switch {
 	case isScript(argv, infoScript):

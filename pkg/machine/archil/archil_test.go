@@ -266,8 +266,14 @@ func fakeArchilServer(t *testing.T, start func(http.Handler) *httptest.Server) *
 			}
 			var req startRequest
 			_ = json.Unmarshal(raw, &req)
+			for _, command := range []string{"not-entered", "entered-dropped"} {
+				if strings.HasSuffix(req.Command, " "+quote(command)) {
+					req.Command = command
+					break
+				}
+			}
 			if req.Type != "start" || req.Command != "echo" && req.Command != "not-entered" && req.Command != "entered-dropped" {
-				_ = c.Write(ctx, websocket.MessageText, []byte(`{"type":"error","error":"bad","message":"`+req.Command+`"}`))
+				_ = c.Write(ctx, websocket.MessageText, []byte(`{"type":"error","error":"bad","message":"unknown command"}`))
 				return
 			}
 			_ = c.Write(ctx, websocket.MessageText, []byte(`{"type":"started","process_id":"p1"}`))
@@ -546,8 +552,10 @@ func fakeCopy(t *testing.T, blob []byte, drop, tarring bool, killed *atomic.Bool
 				cursor += uint64(len(b))
 				_ = c.Write(ctx, websocket.MessageBinary, out)
 			}
-			// enterScript's marker, split across frames, then the script's.
-			send([]byte(enteredMarker[:3]))
+			// Split the lease and entry markers across frames, then
+			// follow them with the copy script's ready byte.
+			send([]byte(leaseMarker[:3]))
+			send([]byte(leaseMarker[3:] + "1\x00" + enteredMarker[:3]))
 			if tarring {
 				send([]byte(enteredMarker[3:]))
 				_, _, _ = c.Read(ctx)
