@@ -1,7 +1,8 @@
 # 26-12-08-279 — Lease Archil guest processes to their clients
 
-- **Status**: Proposed
+- **Status**: Accepted
 - **Date**: 2026-12-08
+  Accepted with #280
 
 ## Context
 
