@@ -1094,8 +1094,10 @@ type Driver interface {
 	// spec.From, or a fresh one from the driver's base, that boots from
 	// power-off with a machine identity of its own. It is stopped when
 	// Create returns, or, with spec.Start, running as Start leaves it,
-	// attached by Attach (ADR 26-11-23-458); a create whose start fails
-	// leaves nothing. A name the pool
+	// attached by Attach (ADR 26-11-23-458), and holding to Start's
+	// promise below; a create whose start fails leaves nothing. A remote
+	// provider hands back a machine running, and a driver for one is
+	// asked to start it. A name the pool
 	// already has, committed or not, is ErrExists; a From the provider no
 	// longer has is ErrNotFound, and a running one is refused; a From on a
 	// driver that does not report Capabilities.Commit, a From or a Forward
@@ -1135,6 +1137,18 @@ type Driver interface {
 	// Boot does: under a shim of its own
 	// where the machine would die with its process, or as its service
 	// owns it. The machine returned is attached, as Attach's is.
+	//
+	// Once Start, or a Create asked to start, returns, the instance is
+	// running for every caller: State reads StateRunning and Attach
+	// attaches, from this process or any other, until something stops or
+	// pauses it, and its guest operations answer (or, on a driver that
+	// reaches its guest through its provider, return ErrUnreachable until
+	// they do, as Boot says). A provider that schedules a machine before it
+	// boots it, or whose reads lag its own start, is waited out by the
+	// driver, on the provider's state and never a fixed sleep: a read that
+	// answers a machine just started as still starting is running, not
+	// stopped (Daytona, Dec 8, 2026). machinetest reads each instance a few
+	// times after its start to check it.
 	Start(ctx context.Context, inst Instance, opts BootOptions) (Machine, error)
 	// State is the instance's power state, as its provider has it now:
 	// StateRunning where Attach finds a machine its provider runs,

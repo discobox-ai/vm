@@ -60,7 +60,8 @@ func (d *Driver) pause(ctx context.Context, inst machine.Instance) error {
 
 // TestConformanceFakeAPI runs the conformance suite against the fake
 // Daytona, whose listing pages two at a time and lags a create and a
-// delete, and finds nothing left behind in it.
+// delete, whose reads answer a sandbox just started assigned again, and
+// finds nothing left behind in it.
 func TestConformanceFakeAPI(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("the fake Daytona's guests run on the host, and Daytona's guests are linux")
@@ -69,6 +70,7 @@ func TestConformanceFakeAPI(t *testing.T) {
 	f.lag = 50 * time.Millisecond
 	f.pendingFence = true
 	f.bootingFence = 2
+	f.staleStarts = 2
 	// Registered first, so it runs once the suite's own cleanups have.
 	t.Cleanup(func() {
 		f.mu.Lock()

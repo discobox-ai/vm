@@ -98,6 +98,10 @@ type fakeAPI struct {
 	// hideFromSearch, if set, leaves each sandbox it reports out of the
 	// listing, as a label write the listing lags; f.mu is held.
 	hideFromSearch func(id string) bool
+	// staleStarts is how many reads by ID answer a sandbox assigned after
+	// the first that answers it running, each time it is created, started
+	// or resumed, as Daytona's did on Dec 8, 2026.
+	staleStarts int
 	// renewStep, if set, is called with a sandbox's ID before its
 	// lifecycle is set, f.mu not held, and refuses it if it reports so.
 	renewStep func(id string) (fail bool)
@@ -147,6 +151,9 @@ type fakeSandbox struct {
 	// stale is how many more reads by ID answer a running sandbox
 	// assigned, as Daytona's did right after a start.
 	stale int
+	// staleNext is stale once a read answers the sandbox running
+	// (staleStarts).
+	staleNext int
 	// systemd is set while the sandbox's systemdProcess runs.
 	systemd bool
 	// deaf is set while the sandbox's toolbox hangs every call.
@@ -423,6 +430,7 @@ func (f *fakeAPI) createSandbox(w http.ResponseWriter, r *http.Request) {
 		id: "sbx_" + randomHex(8), name: req.Name, status: statusRunning, labels: req.Labels, root: root,
 		cores: req.CoresMax, memoryMiB: req.MemoryMaxMiB, created: now, listedFrom: now.Add(f.lag),
 		gateways: map[uint32]string{}, lifecycle: req.Lifecycle, deaf: f.takeDeaf(),
+		staleNext: f.staleStarts,
 	}
 	if s.cores == 0 {
 		s.cores = 1
@@ -456,9 +464,13 @@ func (f *fakeAPI) getSandbox(w http.ResponseWriter, r *http.Request) {
 	}
 	if s := f.sandbox(w, r); s != nil {
 		v := f.withToolbox(s)
-		if s.stale > 0 && s.status == statusRunning {
+		switch {
+		case s.status != statusRunning:
+		case s.stale > 0:
 			s.stale--
 			v["status"] = "assigned"
+		case s.staleNext > 0:
+			s.stale, s.staleNext = s.staleNext, 0
 		}
 		reply(w, http.StatusOK, v)
 	}
@@ -573,6 +585,7 @@ func (f *fakeAPI) startSandbox(w http.ResponseWriter, r *http.Request) {
 		s.status = statusRunning
 		s.applied, s.waiting = s.desired, false
 		s.deaf = f.takeDeaf()
+		s.staleNext = f.staleStarts
 		reply(w, http.StatusAccepted, map[string]string{"id": s.id, "status": "assigned"})
 	}
 }
@@ -648,6 +661,7 @@ func (f *fakeAPI) resumeSandbox(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusConflict, "CONFLICT", "the sandbox is not paused")
 	default:
 		s.status = statusRunning
+		s.staleNext = f.staleStarts
 		reply(w, http.StatusAccepted, map[string]string{"id": s.id, "status": "assigned"})
 	}
 }
