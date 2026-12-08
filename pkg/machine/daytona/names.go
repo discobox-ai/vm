@@ -6,14 +6,15 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/discobox-ai/vm/pkg/machine"
 )
 
-// A VM is the live sandbox its labels name: its pool's and its own. Daytona
-// keeps a sandbox's labels but not its name unique, so two sandboxes may be
-// labeled for one VM (a second create racing the first): the oldest is the
-// VM (vms), as on archil. Its sandbox is named dvm-<pool>--<name>, for a
+// A VM is the live sandbox its labels name: its region's, its pool's, and
+// its own. Daytona keeps no sandbox's labels or name unique, so more than
+// one sandbox may be labeled for a VM (a second create racing the first, or
+// a commit's forks): resolve says which is the VM. Its sandbox is named dvm-<pool>--<name>, for a
 // person reading Daytona's dashboard. Nothing else is kept: Daytona holds
 // every fact the driver reports.
 
@@ -24,17 +25,18 @@ const (
 	maxSandboxName = 63
 )
 
-// A sandbox the driver makes carries labels naming its pool, its VM, and
-// the VM it was copied from, and whether its ingress URL was asked off,
+// A sandbox the driver makes carries labels naming its region, as
+// configured, its pool, its VM, and the VM it was copied from, and whether its ingress URL was asked off,
 // which Daytona's preview URL has no setting for (edge.go).
 const (
+	labelRegion   = "ai.discobox.vm.region"
 	labelPool     = "ai.discobox.vm.pool"
 	labelInstance = "ai.discobox.vm.instance"
 	labelFrom     = "ai.discobox.vm.from"
 	labelIngress  = "ai.discobox.vm.ingress"
 	// labelCommit is where a commit's fork is in its publication (Commit):
-	// candidate, then publishing, and published or yielded. A VM no commit
-	// made has none.
+	// candidate, then publishing, and published, yielded, or abandoned. A
+	// VM no commit made has none.
 	labelCommit = "ai.discobox.vm.commit"
 	// labelGeneration counts the commits a VM's disk has been through: a
 	// commit's fork is one past the sandbox it forked, a VM made has none
@@ -59,7 +61,7 @@ func (d *Driver) checkName(name string) error {
 
 // labels are the labels of the sandbox of a VM spec makes.
 func (d *Driver) labels(spec machine.InstanceSpec) map[string]string {
-	labels := map[string]string{labelPool: d.pool, labelInstance: spec.Name}
+	labels := map[string]string{labelRegion: d.region, labelPool: d.pool, labelInstance: spec.Name}
 	if spec.From != nil {
 		labels[labelFrom] = spec.From.Name
 	}
@@ -69,13 +71,31 @@ func (d *Driver) labels(spec machine.InstanceSpec) map[string]string {
 	return labels
 }
 
-// poolLabels find the pool's sandboxes; with a name, that VM's.
+// poolLabels find the pool's sandboxes in the region; with a name, that
+// VM's.
 func (d *Driver) poolLabels(name string) map[string]string {
-	labels := map[string]string{labelPool: d.pool}
+	labels := map[string]string{labelRegion: d.region, labelPool: d.pool}
 	if name != "" {
 		labels[labelInstance] = name
 	}
 	return labels
+}
+
+// ours is a sandbox labeled as the pool's, in the region.
+func (d *Driver) ours(sb sandbox) bool {
+	return sb.Labels[labelPool] == d.pool && sb.Labels[labelRegion] == d.region
+}
+
+// unlabeled is the VM name of a sandbox of the pool with no labels: a fork
+// whose labels were never written, since Daytona takes none with a fork. A
+// create sends its labels, so only a fork is one. Its region is not told by
+// a label, so every region of the pool finds it.
+func (d *Driver) unlabeled(sb sandbox) (string, bool) {
+	name, ok := strings.CutPrefix(sb.Name, d.prefix())
+	if !ok || !live(sb) || sb.ForkedFrom == "" || sb.Labels[labelPool] != "" || machine.ValidateName(name) != nil {
+		return "", false
+	}
+	return name, true
 }
 
 // vms picks the sandbox that is each VM of the pool from sandboxes Daytona
@@ -104,7 +124,7 @@ func (d *Driver) resolve(all []sandbox) (vms map[string]sandbox, interrupted map
 	byName := map[string][]sandbox{}
 	for _, sb := range all {
 		name := sb.Labels[labelInstance]
-		if !live(sb) || sb.Labels[labelPool] != d.pool || machine.ValidateName(name) != nil {
+		if !live(sb) || !d.ours(sb) || machine.ValidateName(name) != nil {
 			continue
 		}
 		livePool[sb.ID] = true

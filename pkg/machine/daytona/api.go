@@ -283,6 +283,10 @@ const (
 	statusLost     = "lost"
 )
 
+// runs is a sandbox that may have a guest running: running, or read as
+// starting, which a read right after a start was seen to answer (settled).
+func (sb sandbox) runs() bool { return sb.Status == statusRunning || starting[sb.Status] }
+
 // live is a sandbox not deleted or being deleted.
 func live(sb sandbox) bool { return sb.Status != statusDeleted && sb.Status != statusDeleting }
 
@@ -338,19 +342,17 @@ var vmLifecycle = lifecycle{TimeoutSeconds: runLimit, OnTimeout: "pause", IdleEx
 
 // createAnswer is the answer to POST /sandboxes (SandboxCreateOperation).
 type createAnswer struct {
-	ID          string    `json:"id"`
-	Status      string    `json:"status"`
-	ToolboxURL  string    `json:"toolbox_proxy_url"`
-	AccessToken string    `json:"access_token"`
-	Expires     time.Time `json:"access_token_expires_at"`
+	ID         string `json:"id"`
+	Status     string `json:"status"`
+	ToolboxURL string `json:"toolbox_proxy_url"`
 }
 
 func (a *api) createSandbox(ctx context.Context, body createSandbox) (createAnswer, error) {
 	var out createAnswer
+	// The access token the answer carries is not kept: what it may do is
+	// not documented, and the toolbox gets one for its operations alone
+	// (accessToken).
 	err := a.call(ctx, http.MethodPost, "/sandboxes", nil, body, &out)
-	if err == nil && out.AccessToken != "" && out.ToolboxURL != "" {
-		a.keepToken(out.ID, accessToken{Token: out.AccessToken, Expires: out.Expires})
-	}
 	return out, err
 }
 
@@ -373,11 +375,22 @@ func (a *api) sandboxes(ctx context.Context, labels map[string]string) ([]sandbo
 	if err != nil {
 		return nil, err
 	}
+	return a.search(ctx, "labels", string(filter))
+}
+
+// named lists every sandbox whose name starts with prefix, labeled or not.
+func (a *api) named(ctx context.Context, prefix string) ([]sandbox, error) {
+	return a.search(ctx, "name_prefix", prefix)
+}
+
+// search is every page of GET /sandboxes/search with one filter. A page
+// with nothing on it is not the last while it names another.
+func (a *api) search(ctx context.Context, filter, value string) ([]sandbox, error) {
 	var all []sandbox
 	seen := map[string]bool{}
 	cursor := ""
 	for {
-		query := url.Values{"labels": {string(filter)}, "limit": {"200"}, "sort": {"created_at"}, "order": {"asc"}}
+		query := url.Values{filter: {value}, "limit": {"200"}, "sort": {"created_at"}, "order": {"asc"}}
 		if cursor != "" {
 			query.Set("cursor", cursor)
 		}
@@ -389,7 +402,7 @@ func (a *api) sandboxes(ctx context.Context, labels map[string]string) ([]sandbo
 			return nil, err
 		}
 		all = append(all, page.Sandboxes...)
-		if page.NextCursor == nil || *page.NextCursor == "" || len(page.Sandboxes) == 0 {
+		if page.NextCursor == nil || *page.NextCursor == "" {
 			return all, nil
 		}
 		if seen[*page.NextCursor] {
@@ -552,23 +565,30 @@ const imageLimit = 30 * time.Minute
 type accessToken struct {
 	Token   string    `json:"access_token"`
 	Expires time.Time `json:"expires_at"`
+	// key is the key it was minted with, where it is cached.
+	key string
 }
 
 // tokenSlack is how long before its expiry a token is minted again.
 const tokenSlack = 5 * time.Minute
 
 // accessToken is a token for the sandbox's toolbox: the one minted for it
-// before, while it lasts, or a new one (POST .../access-token, toolbox
-// operations alone). It reaches nothing but that sandbox, so the key never
+// before, while it lasts and the key is the one it was minted with, or a
+// new one (POST .../access-token, toolbox operations alone). It reaches nothing but that sandbox, so the key never
 // goes to a toolbox's host, whatever the API names for it.
 func (a *api) accessToken(ctx context.Context, id string, fresh bool) (string, error) {
+	key, err := a.key(ctx)
+	if err != nil {
+		return "", err
+	}
 	a.mu.Lock()
 	t, ok := a.tokens[id]
 	a.mu.Unlock()
-	if ok && !fresh && (t.Expires.IsZero() || time.Until(t.Expires) > tokenSlack) {
+	if ok && !fresh && t.key == key && (t.Expires.IsZero() || time.Until(t.Expires) > tokenSlack) {
 		return t.Token, nil
 	}
-	err := a.call(ctx, http.MethodPost, "/sandboxes/"+url.PathEscape(id)+"/access-token", nil, map[string]any{"operations": []string{"toolbox"}}, &t)
+	t = accessToken{key: key}
+	err = a.call(ctx, http.MethodPost, "/sandboxes/"+url.PathEscape(id)+"/access-token", nil, map[string]any{"operations": []string{"toolbox"}}, &t)
 	if err != nil {
 		return "", fmt.Errorf("daytona: a toolbox token for %s: %w", id, err)
 	}
