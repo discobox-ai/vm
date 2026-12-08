@@ -969,7 +969,8 @@ func TestRecoveryNeverPublishesAForkStillBeingPrepared(t *testing.T) {
 // old sandbox once its fork is publishing keeps the fork, labeled
 // abandoned, and fails. The VM is still the old sandbox, and the next
 // commit is not held up by the kept fork: it wins, removes it, and
-// returns its own fork as the VM.
+// returns its own fork as the VM. One that can't remove it fails before
+// it deletes the old sandbox.
 func TestAFailedCommitLeavesTheVMCommittable(t *testing.T) {
 	c := newCommitRace(t)
 	ctx := t.Context()
@@ -1001,6 +1002,20 @@ func TestAFailedCommitLeavesTheVMCommittable(t *testing.T) {
 		t.Fatalf("the VM after a failed commit: %+v, %v, want the old sandbox %s", found, err, c.inst.ID)
 	}
 	commitStep = func(_, _ string) {}
+	// A commit that can't remove the abandoned fork fails before it
+	// deletes the old sandbox, which is still the VM.
+	c.f.mu.Lock()
+	c.f.failDelete = func(id string) bool { return id == kept }
+	c.f.mu.Unlock()
+	if _, err := c.d.Commit(ctx, c.inst); err == nil || !strings.Contains(err.Error(), "abandoned") {
+		t.Fatalf("a commit that can't remove the abandoned fork: %v, want it failed", err)
+	}
+	if found, err := c.d.Instance(ctx, "a"); err != nil || found.ID != c.inst.ID {
+		t.Fatalf("the VM after that: %+v, %v, want the old sandbox %s", found, err, c.inst.ID)
+	}
+	c.f.mu.Lock()
+	c.f.failDelete = nil
+	c.f.mu.Unlock()
 	inst, err := c.d.Commit(ctx, c.inst)
 	if err != nil {
 		t.Fatalf("the next commit: %v", err)
@@ -1009,6 +1024,90 @@ func TestAFailedCommitLeavesTheVMCommittable(t *testing.T) {
 		t.Fatal("the next commit returned the abandoned fork")
 	}
 	c.want(t, []machine.Instance{inst}, []error{nil}, inst.ID)
+}
+
+// TestAnAbandonedForkARecoveryPublishedIsStillTheVM is the schedule the
+// review of 619d001 found to lose the VM. The older commit labels its fork
+// publishing; the newer, elected while the listing lagged, deletes the old
+// sandbox and has its published write refused; a recovery publishes the
+// older fork; then the older commit can't read the old sandbox and labels
+// its fork abandoned over the published label. The VM is still that fork,
+// by name too, and a commit recovers it again.
+func TestAnAbandonedForkARecoveryPublishedIsStillTheVM(t *testing.T) {
+	c := newCommitRace(t)
+	ctx := t.Context()
+	newerRead, olderElected, newerRefused, recovered := newGate(), newGate(), newGate(), newGate()
+	c.f.holdLabels = func(id string) {
+		if id == c.forks(1)[0] {
+			newerRead.wait()
+		}
+	}
+	commitStep = func(step, fork string) {
+		forks := c.forks(2)
+		switch {
+		case step == "read" && fork == forks[1]:
+			newerRead.open()
+			olderElected.wait()
+		case step == "elected" && fork == forks[0]:
+			olderElected.open()
+			recovered.wait()
+		}
+	}
+	c.f.failLabels = func(id string, labels map[string]string) bool {
+		if labels[labelCommit] != phasePublished || id != c.forks(2)[1] {
+			return false
+		}
+		newerRefused.open()
+		return true
+	}
+	type result struct {
+		got  []machine.Instance
+		errs []error
+	}
+	done := make(chan result, 1)
+	go func() {
+		got, errs := c.run(t, 2)
+		done <- result{got, errs}
+	}()
+	newerRefused.wait()
+	older := c.forks(2)[0]
+	e := &engine.Engine{Driver: c.d, Pool: "p"}
+	inst, err := e.Get(ctx, "a")
+	if err == nil {
+		inst, err = e.Commit(ctx, inst)
+	}
+	if err != nil || inst.ID != older {
+		recovered.open()
+		<-done
+		t.Fatalf("recover: %+v, %v, want %s, the older fork", inst, err, older)
+	}
+	// The older commit reads the old sandbox now, and the read fails.
+	c.f.mu.Lock()
+	c.f.failRead = c.inst.ID
+	c.f.mu.Unlock()
+	recovered.open()
+	r := <-done
+	c.f.mu.Lock()
+	c.f.failRead, c.f.failLabels, c.f.holdLabels = "", nil, nil
+	phase := ""
+	for _, s := range c.f.sandboxes {
+		if s.id == older {
+			phase = s.labels[labelCommit]
+		}
+	}
+	c.f.mu.Unlock()
+	if phase != phaseAbandoned {
+		t.Fatalf("the published fork is %q after the older commit failed, want %q (errors %v)", phase, phaseAbandoned, r.errs)
+	}
+	commitStep = func(_, _ string) {}
+	found, err := c.d.Instance(ctx, "a")
+	if err != nil || found.ID != older {
+		t.Fatalf("the VM after its fork was abandoned: %+v, %v, want %s", found, err, older)
+	}
+	if inst, err = e.Commit(ctx, found); err != nil || inst.ID != older {
+		t.Fatalf("recover again: %+v, %v, want %s", inst, err, older)
+	}
+	c.want(t, []machine.Instance{inst}, []error{nil}, older)
 }
 
 // TestTheVMIsTheLatestSettledSandbox: of a VM's sandboxes, a fork not yet

@@ -52,13 +52,27 @@ version's.
   `CURSOR_EXPIRED` rather than lose bytes.
 - **A failed commit never blocks a later one.** A commit that keeps its
   fork, because it couldn't read the old sandbox, labels it `abandoned`.
-  An abandoned fork never counts as the VM or for recovery, no election
+  While the old sandbox stands, an abandoned fork never counts, no election
   (`commitWinner`) picks it, and no commit waits on it (`awaitPublished`);
   the next commit that reads the old sandbox there removes it
-  (`clearAbandoned`) before it deletes that sandbox
+  (`clearAbandoned`) before it deletes that sandbox, or fails
   (`TestAFailedCommitLeavesTheVMCommittable`). A new way for a commit to
   fail and keep its fork must label it the same way, or every later
   commit of the VM gives way to it and fails.
+- **An abandoned fork counts once its source is gone.** The label is
+  written whatever the fork's labels are by then, and a recovery may have
+  published it in between, so it may be the VM's only disk. `resolve`
+  counts it as a publishing fork once the old sandbox is gone, so the VM
+  is still found and recovery publishes it again
+  (`TestAnAbandonedForkARecoveryPublishedIsStillTheVM`). Making it never
+  count loses the VM in that case.
+- **A commit's listing of one VM fits in one page.** The driver lists with
+  `limit=200`, and a VM has a few sandboxes at a time, so Daytona returns
+  them in one page. Whether Daytona's cursor holds a place or a count is
+  not checked, and the fake pages by count, the cautious model: a VM with
+  more sandboxes than a page, or a pool listing (`Instances`) past 200,
+  could miss one that leaves the listing between pages, and a VM mid-commit
+  would read as interrupted for that call.
 - **The fake plays the driver's scripts, not sh.** Like archil's, it runs a
   request's argv on the host and acts out `ensureScript`, `haltScript`, the
   copies, and Info in Go, so the scripts themselves run only against

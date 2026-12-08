@@ -117,7 +117,12 @@ func (d *Driver) resolve(all []sandbox) (vms map[string]sandbox, interrupted map
 		var counted []sandbox
 		top := -1
 		for _, sb := range sbs {
-			if !settled(sb) && (sb.Labels[labelCommit] != phasePublishing || livePool[sb.ForkedFrom]) {
+			// A publishing or abandoned fork was fully prepared, so it counts
+			// once the sandbox it forked is gone: it may be the VM's only
+			// disk, published by a recovery.
+			phase := sb.Labels[labelCommit]
+			prepared := phase == phasePublishing || phase == phaseAbandoned
+			if !settled(sb) && (!prepared || livePool[sb.ForkedFrom]) {
 				continue
 			}
 			counted = append(counted, sb)
