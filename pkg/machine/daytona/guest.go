@@ -382,15 +382,19 @@ func (m *guestMachine) waitReadyFor(ctx context.Context, limit time.Duration) er
 	}
 }
 
-// ready waits until the sandbox's toolbox answers. One whose toolbox does
-// not is restarted (POST .../restart) and waited for twice as long, then,
-// still deaf, stopped and started and waited for again. About one started
+// ready waits until the sandbox's toolbox answers. With cold, for a
+// sandbox the caller has just booted cold, one whose toolbox does not is
+// restarted (POST .../restart) and waited for twice as long, then, still
+// deaf, stopped and started and waited for again. Without it, for one that
+// ran or was paused before the call, a deaf toolbox is an error and the
+// sandbox is left running: a restart would end its processes, and a resume
+// is meant to keep them. About one started
 // fork in eight was seen running with a toolbox that never answered, its
 // boot log as any other's; a restart, or a stop and a start, brought it
 // back, though once a restart did not within a minute (Dec 5, 2026).
-func (m *guestMachine) ready(ctx context.Context) error {
+func (m *guestMachine) ready(ctx context.Context, cold bool) error {
 	err := m.waitReady(ctx)
-	if !errors.Is(err, errDeaf) {
+	if !cold || !errors.Is(err, errDeaf) {
 		return err
 	}
 	if rerr := m.api.restart(ctx, m.id); rerr != nil {

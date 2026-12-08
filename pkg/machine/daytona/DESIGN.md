@@ -44,7 +44,14 @@ driver was rewritten on it, along archil's lines.
   deletes the sandbox, so the committed VM has an identity of its own and a
   service token from before reaches a sandbox gone (see URLs). A VM created
   from it is a fork of its disk too, which stands on its own: the committed
-  VM was deleted with its fork booting as before.
+  VM was deleted with its fork booting as before. Two commits of one VM
+  return one fork: the oldest, by the listing, before and after the delete;
+  and a commit that finds the old sandbox already deleted, read by ID just
+  before its own delete, yields to the commit that deleted it
+  (`TestADelayedCommitYields`, its fork's labels held until the other
+  returned). Daytona has no compare-and-set, so two commits that both pass
+  that read rely on the listing showing writes in order; discobox commits
+  one VM once.
 - **Listing** is `GET /sandboxes/search` by labels (`GET /sandboxes` is not
   served). It lags: a sandbox made was listed about 4 s later, and one
   deleted listed for about 14 s more. A create, a commit, and a destroy wait
@@ -203,7 +210,11 @@ copies started by the driver, and once in eight forks of a committed VM by
 hand; none in eight forks of a sandbox that never ran systemd). A restart
 (`POST .../restart`), or a stop and a start, brought it back. So a start
 or a create whose toolbox does not answer within a minute restarts the
-sandbox once (`guestMachine.ready`). Not reported to Daytona yet.
+sandbox once (`guestMachine.ready`), if the call booted it cold. A start of
+a sandbox that ran, or was paused, before it is not restarted, as that
+would end its processes: it fails, a running one left running and a resumed
+one paused again (`TestARunningOrResumedVMIsNotRestarted`). Not reported to
+Daytona yet.
 
 ## Not checked against Daytona
 
