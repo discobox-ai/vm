@@ -97,9 +97,11 @@ type fakeAPI struct {
 	// renewStep, if set, is called with a sandbox's ID before its
 	// lifecycle is set, f.mu not held, and refuses it if it reports so.
 	renewStep func(id string) (fail bool)
-	// refuseNetwork refuses every policy write; staleNetwork takes one but
-	// goes on reporting the rules it held as applied.
-	refuseNetwork, staleNetwork bool
+	// refuseNetwork refuses every policy write. staleNetwork takes one but
+	// goes on reporting the previous revision applied, as Daytona does until
+	// it applies the new one (applyNetwork catches up). wrongNetwork takes
+	// one and reports its revision applied with the rules held before.
+	refuseNetwork, staleNetwork, wrongNetwork bool
 	// failLabels, if set, refuses each label write it reports.
 	failLabels func(id string, labels map[string]string) bool
 	// failDelete, if set, refuses the delete of each sandbox it reports.
@@ -122,10 +124,13 @@ type fakeSandbox struct {
 	// delete.
 	lastListed string
 	forkedFrom string
-	// desired and applied are the policy's rules, rev its revision.
+	// desired and applied are the policy's rules, rev its revision. lag,
+	// if set, is the revision reported applied while a newer one waits.
 	desired, applied *networkRules
-	rev              int64
-	pending          bool
+	rev, lag         int64
+	// failed, if set, is the error Daytona reports applying the policy.
+	failed  string
+	pending bool
 	// waiting is a policy set while the sandbox was stopped, not applied
 	// until it starts.
 	waiting bool
@@ -453,7 +458,8 @@ func (f *fakeAPI) searchSandboxes(w http.ResponseWriter, r *http.Request) {
 	defer f.mu.Unlock()
 	now := time.Now()
 	var match []map[string]any
-	for _, s := range f.sandboxes {
+	var at []int
+	for i, s := range f.sandboxes {
 		if f.hideFromSearch != nil && f.hideFromSearch(s.id) {
 			continue
 		}
@@ -473,8 +479,13 @@ func (f *fakeAPI) searchSandboxes(w http.ResponseWriter, r *http.Request) {
 		}
 		if ok {
 			match = append(match, v)
+			at = append(at, i)
 		}
 	}
+	// The cursor is the place of the last sandbox a page held, in the order
+	// made, so a sandbox that leaves the listing between pages does not move
+	// the next page past one still listed. Daytona's cursor is opaque; this
+	// assumes it holds a place, not a count, which is not checked.
 	from := 0
 	if c := r.URL.Query().Get("cursor"); c != "" {
 		n, err := strconv.Atoi(c)
@@ -482,14 +493,18 @@ func (f *fakeAPI) searchSandboxes(w http.ResponseWriter, r *http.Request) {
 			fail(w, http.StatusBadRequest, "BAD_REQUEST", "bad cursor")
 			return
 		}
-		// A sandbox may leave the listing between pages: a cursor past
-		// its end is an empty last page, as Daytona's opaque one would be.
-		from = min(n, len(match))
+		from = len(match)
+		for k, i := range at {
+			if i > n {
+				from = k
+				break
+			}
+		}
 	}
 	to := min(from+f.pageSize, len(match))
 	page := map[string]any{"sandboxes": match[from:to], "total": len(match), "total_relation": "eq", "next_cursor": nil}
 	if to < len(match) {
-		page["next_cursor"] = strconv.Itoa(to)
+		page["next_cursor"] = strconv.Itoa(at[to-1])
 	}
 	if page["sandboxes"] == nil {
 		page["sandboxes"] = []any{}
@@ -715,6 +730,10 @@ func (s *fakeSandbox) policy() map[string]any {
 		s.pending = false
 	}
 	v := map[string]any{"desired": s.desired, "desired_revision": s.rev, "status": nil}
+	if s.failed != "" {
+		v["status"], v["error"] = "error", s.failed
+		return v
+	}
 	if s.waiting {
 		v["status"], v["error"] = "pending", "waiting for running state (current status "+s.status+")"
 		return v
@@ -723,9 +742,19 @@ func (s *fakeSandbox) policy() map[string]any {
 		v["status"] = status
 		if status == "applied" {
 			v["applied"], v["applied_revision"] = s.applied, s.rev
+			if s.lag > 0 {
+				v["applied_revision"] = s.lag
+			}
 		}
 	}
 	return v
+}
+
+// applyNetwork applies a sandbox's waiting revision, as Daytona catches up.
+func (f *fakeAPI) applyNetwork(s *fakeSandbox) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	s.applied, s.lag = s.desired, 0
 }
 
 func (f *fakeAPI) getNetwork(w http.ResponseWriter, r *http.Request) {
@@ -765,6 +794,7 @@ func (f *fakeAPI) putNetwork(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.rev++
+	s.failed = ""
 	if req.BlockAll || len(req.AllowDomains) > 0 || len(req.AllowCIDRs) > 0 {
 		rules := req
 		s.desired = &rules
@@ -774,8 +804,14 @@ func (f *fakeAPI) putNetwork(w http.ResponseWriter, r *http.Request) {
 	// Daytona applies a policy to a running sandbox alone; a stopped one's
 	// waits for its start.
 	s.waiting = s.status != statusRunning
-	if !s.waiting && !f.staleNetwork {
-		s.applied = s.desired
+	switch {
+	case s.waiting || f.wrongNetwork:
+	case f.staleNetwork:
+		if s.lag == 0 {
+			s.lag = s.rev - 1
+		}
+	default:
+		s.applied, s.lag = s.desired, 0
 	}
 	s.pending = f.pendingFence
 	w.Header().Set("Etag", fmt.Sprintf(`"np-%d"`, s.rev))

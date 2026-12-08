@@ -63,6 +63,13 @@ driver was rewritten on it, along archil's lines.
   prepared, counts once the sandbox it forked is gone, and from then its
   commit removes it only with the old sandbox read there. A losing fork is
   marked yielded before it is removed, and left for Destroy if that fails.
+  A commit that yields and then sees no fork published labels its fork
+  publishing again, as it was, so recovery can publish it. A commit that
+  can't tell whether the old sandbox is still there keeps its fork, as it
+  may be the VM's only disk, but labels it `abandoned`: an abandoned fork
+  never counts, no election picks it and no commit waits on it, so the VM
+  stays committable, and the next commit to read the old sandbox there
+  removes it (`TestAFailedCommitLeavesTheVMCommittable`).
   A latest generation with only publishing forks is a commit cut short
   after it deleted the old sandbox. Calls that would use it report
   `ErrCommitInterrupted` instead of taking an older generation's sandbox;
@@ -127,16 +134,21 @@ driver was rewritten on it, along archil's lines.
   2026): `block_all` for nothing beyond the VM, allowed domains and IPv4
   ranges for a list. A change needs the policy's ETag (`If-Match`; 428
   without). Root in the guest cannot loosen it.
-- **Changing the fence** (`SetEgress`) writes a running VM's policy and
-  returns the rules Daytona reports applied, or fails where they differ
-  from the fence asked for. The policy is all of a sandbox's network
-  settings Daytona keeps, so nothing else changes. It needs the VM
+- **Changing the fence** (`SetEgress`) writes a running VM's policy, and
+  writes it again if Daytona failed to apply it before. It returns the
+  rules once Daytona reports the revision written applied: an applied
+  status for an earlier revision, or with none, is still pending. Rules
+  that differ at that revision fail. The policy is all of a sandbox's
+  network settings Daytona keeps, so nothing else changes. It needs the VM
   running: Daytona applies a stopped sandbox's policy only at its next
   start, so a read-back then is what was asked for, not what holds. A
   paused VM is `ErrPaused` and a stopped one `ErrNotRunning`, with the
-  policy left as it was. The VM is resolved as every call resolves it, so
-  an ID of a fork that is no longer the VM is `ErrNotFound`, and a VM whose
-  commit was interrupted is `ErrCommitInterrupted`.
+  policy left as it was, and a VM that stops before the revision applies
+  is `ErrNotRunning` too. The VM is resolved as every call resolves it,
+  and its ID must be the one resolved: an ID of a fork that is no longer
+  the VM, or none, is `ErrNotFound`, and a VM whose commit was interrupted
+  is `ErrCommitInterrupted`. The fence at create and commit also takes an
+  applied revision before the desired one as pending.
 - **Not close-dns.** Under an allow list Daytona's resolver answers an
   allowed name (an allowed example.com resolved and was reached), and Daytona
   connects to nothing by name for the guest, so a fence that closes DNS

@@ -583,6 +583,51 @@ func TestADelayedCommitYields(t *testing.T) {
 	}
 }
 
+// TestAYieldThatSeesNothingPublishedKeepsItsForkForRecovery: the newer
+// commit deletes the old sandbox and its published write is refused, so it
+// is interrupted; the older, held until then, finds the old sandbox gone,
+// yields, and times out waiting for a published fork. Its fork, fully
+// prepared, is labeled publishing again, so recovery through the engine
+// publishes it, and it alone is left, with the VM's disk.
+func TestAYieldThatSeesNothingPublishedKeepsItsForkForRecovery(t *testing.T) {
+	old := settleLimit
+	settleLimit = 500 * time.Millisecond
+	t.Cleanup(func() { settleLimit = old })
+	c := newCommitRace(t)
+	refused := newGate()
+	c.f.holdLabels = func(id string) {
+		if id == c.forks(1)[0] {
+			refused.wait()
+		}
+	}
+	c.f.failLabels = func(id string, labels map[string]string) bool {
+		if labels[labelCommit] != phasePublished || id != c.forks(2)[1] {
+			return false
+		}
+		refused.open()
+		return true
+	}
+	_, errs := c.run(t, 2)
+	for i, err := range errs {
+		if err == nil {
+			t.Fatalf("commit %d succeeded, want both to fail", i)
+		}
+	}
+	c.f.mu.Lock()
+	c.f.failLabels, c.f.holdLabels = nil, nil
+	c.f.mu.Unlock()
+	older := c.forks(2)[0]
+	e := &engine.Engine{Driver: c.d, Pool: "p"}
+	inst, err := e.Get(t.Context(), "a")
+	if err == nil {
+		inst, err = e.Commit(t.Context(), inst)
+	}
+	if err != nil || inst.ID != older {
+		t.Fatalf("recover: %+v, %v, want %s, the older fork", inst, err, older)
+	}
+	c.want(t, []machine.Instance{inst}, []error{nil}, older)
+}
+
 // TestACommitThatGivesWayAfterPublishingKeepsItsFork is the ordering the
 // review of 32e9917 found to lose the VM: the newer fork wins its election
 // and reads the old sandbox while the older fork's labels are held; the
@@ -898,12 +943,14 @@ func TestRecoveryNeverPublishesAForkStillBeingPrepared(t *testing.T) {
 				t.Fatalf("the newer commit: %v, want ErrCommitInterrupted", err)
 			}
 			c.f.failLabels = nil
+			// The older candidate is listed from here, so recovery sees it
+			// and must pass it over.
+			hidden.Store(false)
 			e := &engine.Engine{Driver: c.d, Pool: "p"}
 			inst, err := e.Get(ctx, "a")
 			if err == nil {
 				inst, err = e.Commit(ctx, inst)
 			}
-			hidden.Store(false)
 			release.open()
 			olderErr := <-olderDone
 			prepared, _ := newer.Load().(string)
@@ -916,6 +963,52 @@ func TestRecoveryNeverPublishesAForkStillBeingPrepared(t *testing.T) {
 			c.want(t, []machine.Instance{inst}, []error{nil}, prepared)
 		})
 	}
+}
+
+// TestAFailedCommitLeavesTheVMCommittable: a commit that can't read the
+// old sandbox once its fork is publishing keeps the fork, labeled
+// abandoned, and fails. The VM is still the old sandbox, and the next
+// commit is not held up by the kept fork: it wins, removes it, and
+// returns its own fork as the VM.
+func TestAFailedCommitLeavesTheVMCommittable(t *testing.T) {
+	c := newCommitRace(t)
+	ctx := t.Context()
+	var kept string
+	commitStep = func(step, fork string) {
+		if step == "elected" && kept == "" {
+			kept = fork
+			c.f.mu.Lock()
+			c.f.failRead = c.inst.ID
+			c.f.mu.Unlock()
+		}
+	}
+	if _, err := c.d.Commit(ctx, c.inst); err == nil || !strings.Contains(err.Error(), "abandoned") {
+		t.Fatalf("a commit that can't read its old sandbox: %v, want it failed with its fork abandoned", err)
+	}
+	c.f.mu.Lock()
+	c.f.failRead = ""
+	var phase string
+	for _, s := range c.f.sandboxes {
+		if s.id == kept {
+			phase = s.labels[labelCommit]
+		}
+	}
+	c.f.mu.Unlock()
+	if phase != phaseAbandoned {
+		t.Fatalf("the kept fork is %q, want %q", phase, phaseAbandoned)
+	}
+	if found, err := c.d.Instance(ctx, "a"); err != nil || found.ID != c.inst.ID {
+		t.Fatalf("the VM after a failed commit: %+v, %v, want the old sandbox %s", found, err, c.inst.ID)
+	}
+	commitStep = func(_, _ string) {}
+	inst, err := c.d.Commit(ctx, c.inst)
+	if err != nil {
+		t.Fatalf("the next commit: %v", err)
+	}
+	if inst.ID == kept {
+		t.Fatal("the next commit returned the abandoned fork")
+	}
+	c.want(t, []machine.Instance{inst}, []error{nil}, inst.ID)
 }
 
 // TestTheVMIsTheLatestSettledSandbox: of a VM's sandboxes, a fork not yet
