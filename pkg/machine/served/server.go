@@ -71,6 +71,7 @@ func Handler(driver machine.Driver, opts Options) (http.Handler, error) {
 	mux.HandleFunc("GET /v1/vms/{name}/service", s.vm(OpService, s.service))
 	mux.HandleFunc("GET /v1/vms/{name}/listen", s.vm(OpStart, s.listen))
 	mux.HandleFunc("GET /v1/vms/{name}/reach", s.vm(OpReach, s.reach))
+	mux.HandleFunc("PUT /v1/vms/{name}/egress", s.vm(OpSetEgress, s.setEgress))
 	mux.HandleFunc("GET /v1/vms/{name}/guest", s.guestOps)
 	mux.HandleFunc("GET /v1/vms/{name}/dial", s.vm(OpDial, s.dial))
 	return s.versioned(mux), nil
@@ -111,8 +112,7 @@ func (s *server) op(op Op, h http.HandlerFunc) http.HandlerFunc {
 func refused(op Op) error { return fmt.Errorf("%s: %w", op, ErrRefused) }
 
 // vm is op on the pool's VM the path names, found in the driver's pool. A
-// client names a VM, never its ID: what the driver is handed it found
-// itself.
+// client names a VM, and the driver receives the server-resolved instance.
 func (s *server) vm(op Op, h func(http.ResponseWriter, *http.Request, machine.Instance)) http.HandlerFunc {
 	return s.op(op, func(w http.ResponseWriter, r *http.Request) {
 		inst, err := s.find(r.Context(), r.PathValue("name"))
@@ -418,6 +418,30 @@ func (s *server) service(w http.ResponseWriter, r *http.Request, inst machine.In
 		return
 	}
 	writeJSON(w, http.StatusOK, service)
+}
+
+func (s *server) setEgress(w http.ResponseWriter, r *http.Request, inst machine.Instance) {
+	var req setEgressRequest
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		writeError(w, fmt.Errorf("set egress: %w: %w", err, ErrRefused))
+		return
+	}
+	if req.Egress == nil {
+		writeError(w, fmt.Errorf("set egress requires a fence: %w", ErrRefused))
+		return
+	}
+	if req.ID == "" || req.ID != inst.ID {
+		writeError(w, fmt.Errorf("set egress: VM %s: %w", inst.Name, machine.ErrNotFound))
+		return
+	}
+	got, err := s.driver.SetEgress(r.Context(), inst, *req.Egress)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, got)
 }
 
 func (s *server) reach(w http.ResponseWriter, r *http.Request, inst machine.Instance) {

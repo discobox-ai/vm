@@ -113,6 +113,7 @@ type fakeAPI struct {
 	// egressIgnored makes SetVmEgressAllow answer and keep nothing, so
 	// GetVm reports the machine unrestricted.
 	egressIgnored atomic.Bool
+	egressRefused atomic.Bool
 	// unseen makes the next lookups of a machine by ID or name answer
 	// NotFound, as boxd's SetAutoSuspendTimeout did for a machine CreateVm
 	// had just made (region fra, 2026-11-15). ListVms still lists it.
@@ -511,6 +512,9 @@ func (f *fakeAPI) SetVmNetworks(_ context.Context, req *boxdapi.SetVmNetworksReq
 // SetVmEgressAllow replaces the allowlist: empty is none, and "none" next to
 // other entries is dropped.
 func (f *fakeAPI) SetVmEgressAllow(_ context.Context, req *boxdapi.SetVmEgressAllowRequest) (*boxdapi.SetVmEgressAllowResponse, error) {
+	if f.egressRefused.Load() {
+		return nil, status.Error(codes.Unavailable, "fake boxd refused the fence")
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	v, err := f.vm(req.GetVm())

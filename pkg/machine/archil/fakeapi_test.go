@@ -62,7 +62,9 @@ type fakeAPI struct {
 	pageSize int
 	// refusePause answers a pause 409 and leaves the sandbox running, as
 	// Archil does one it will not pause as it is.
-	refusePause bool
+	refusePause                  bool
+	refuseNetwork, ignoreNetwork bool
+	extraNetworkRule             any
 	// refuseStop answers a stop 409 and leaves the sandbox as it is. It is
 	// a fault injected, not a behavior seen on Archil: no refused stop of a
 	// running sandbox has been seen, but the driver must not take one for a
@@ -720,8 +722,26 @@ func (f *fakeAPI) putNetwork(w http.ResponseWriter, r *http.Request) {
 	case s.status != "running":
 		fail(w, http.StatusConflict, "sandbox_invalid_state", "sandbox is "+s.status)
 		return
+	case f.refuseNetwork:
+		fail(w, http.StatusServiceUnavailable, "", "network write refused")
+		return
+	case !f.ignoreNetwork:
+		s.network = mountedPolicy(raw, len(s.mounts) > 0)
 	}
-	s.network = mountedPolicy(raw, len(s.mounts) > 0)
+	if f.extraNetworkRule != nil {
+		var p egressPolicy
+		if err := json.Unmarshal(s.network, &p); err != nil {
+			fail(w, http.StatusInternalServerError, "", err.Error())
+			return
+		}
+		p.Egress.Allow = append(p.Egress.Allow, f.extraNetworkRule)
+		s.network, err = json.Marshal(p)
+		if err != nil {
+			fail(w, http.StatusInternalServerError, "", err.Error())
+			return
+		}
+	}
+
 	reply(w, http.StatusOK, s.network, "")
 }
 

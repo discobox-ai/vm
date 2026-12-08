@@ -45,6 +45,10 @@ embedder authenticates the channel; the handler authenticates no one.
   driver minted where the host's front checks one, so the allow-list that
   grants it decides who gets one. The client reports `Members` and
   `HostAccount` as the driver's: facts of the provider, not requests.
+- `OpSetEgress` (`PUT /v1/vms/{name}/egress`) grants in-place fence
+  updates independently of the create field. The server resolves the name
+  in its own pool, then checks the supplied ID as a precondition and hands
+  its own instance to the driver. The response holds the verified fence.
 - **A VM's state is `Driver.State`.** `GET /v1/vms/{name}/state`
   (`OpState`) answers `state`: running, stopped, or paused. The client
   attaches to a running VM, refuses a paused one with `machine.ErrPaused`

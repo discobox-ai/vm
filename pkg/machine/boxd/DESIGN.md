@@ -199,7 +199,10 @@ machines and snapshots (the root
   it as asked is destroyed, and Create fails. A nil `Egress` sets nothing: a
   machine starts unrestricted, and so does a restore of a snapshot disco-vm
   made, since only a snapshot of a boxd machine spec carries an allowlist.
-  `Instance.Egress` is `egress_allow`, nil for none.
+  `Instance.Egress` is `egress_allow`, nil for none. `SetEgress` uses
+  the same write and read-back on the pool's existing machine ID. It
+  changes only the allowlist. For pool members it accepts only a fence
+  denying all external egress.
 - **A pool with a host is held on one network** (`pool.go`, ADR
   26-12-01-532 §4; `Capabilities.Members`: linux, `HostAccount`). A
   member is isolated, on `dvm-<pool>--host` alone, fenced to `none`, its

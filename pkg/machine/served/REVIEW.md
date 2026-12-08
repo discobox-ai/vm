@@ -1,10 +1,9 @@
 # pkg/machine/served review notes
 
-- **The server hands its driver only what it found.** A `machine.Instance`
-  from a client carries an ID a local driver reads as a directory; the
-  wire carries names, and the server finds each in its driver's pool
-  (`server.find`) before any call. A route that decodes an instance, or an
-  ID, from a request reaches another pool.
+- **Resolve instances by name in the server’s pool.** A local driver uses
+  the instance's ID as a directory. Always hand the driver the instance
+  returned by `server.find`. A fence update may compare a supplied ID to
+  that instance as a precondition for the write.
 - **A new route or body field is refused until it is listed.** Every route
   goes through `op` or `vm` with an `Op`; every create field is a `Field`
   checked in `createRequest.set`, and the body is decoded with unknown

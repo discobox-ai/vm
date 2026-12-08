@@ -1070,6 +1070,13 @@ type BootOptions struct {
 // or not (ADR 26-11-03-606). Every listing and lookup reads the provider;
 // nothing is cached between calls.
 type Driver interface {
+	// SetEgress replaces the fence of an existing instance and returns the
+	// policy read back from the provider. It preserves identity, storage,
+	// power state, and unrelated network settings. An empty allowlist denies
+	// all external egress. A provider may require the instance to be running.
+	// Unsupported fences or drivers return ErrUnsupported.
+	SetEgress(ctx context.Context, inst Instance, egress Egress) (Egress, error)
+
 	Name() string
 	Capabilities() Capabilities
 	// Check reports whether this host can run the driver: the hypervisor

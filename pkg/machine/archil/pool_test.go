@@ -152,6 +152,27 @@ func TestAMemberReachesItsHostAlone(t *testing.T) {
 		t.Errorf("a refused reach left tokens %v honored", left)
 	}
 
+	next, err := d.hostHostname(ctx)
+	if err != nil || next == hostname {
+		t.Fatalf("replacement hostname %q: %v", next, err)
+	}
+	if _, err := d.SetEgress(ctx, m, *memberFence(next)); !errors.Is(err, machine.ErrNotRunning) {
+		t.Fatalf("rotating the fence while stopped: %v", err)
+	}
+	if _, err := d.Start(ctx, m, machine.BootOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.SetEgress(ctx, m, *memberFence("other.example.com")); !errors.Is(err, machine.ErrUnsupported) {
+		t.Fatalf("fencing the member to an unrelated host: %v", err)
+	}
+	got, err := d.SetEgress(ctx, m, *memberFence(next))
+	if err != nil || !sameFence(&got, memberFence(next)) {
+		t.Fatalf("rotating the member fence: %+v, %v", got, err)
+	}
+	if got, err := d.Reach(ctx, m); err != nil || got.URL != "https://"+next {
+		t.Fatalf("reach to the replacement host: %+v, %v", got, err)
+	}
+
 	// A VM of the pool made before it had its host, its ingress URL on, is
 	// handed no reach, and nothing is minted for it.
 	before := f.driver(t, "pool1", "", false)
