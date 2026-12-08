@@ -430,50 +430,98 @@ func TestConcurrentCommitsConverge(t *testing.T) {
 	}
 }
 
+// commitRace is two commits of one VM, made with a marker file on its disk,
+// for a test to order against each other through holdLabels and
+// commitStep.
+type commitRace struct {
+	f      *fakeAPI
+	d      *Driver
+	inst   machine.Instance
+	marker string
+}
+
+func newCommitRace(t *testing.T) *commitRace {
+	t.Helper()
+	f := newFakeAPI(t, t.TempDir())
+	f.lag = 100 * time.Millisecond
+	d := f.driver(t, "p", "")
+	inst, err := d.Create(t.Context(), machine.InstanceSpec{Name: "a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	marker := randomHex(8)
+	if err := os.WriteFile(filepath.Join(f.liveSandbox(t).root, "marker"), []byte(marker), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return &commitRace{f: f, d: d, inst: inst, marker: marker}
+}
+
+// forks are the IDs of the VM's forks, oldest first, once there are n.
+func (c *commitRace) forks(n int) []string {
+	for {
+		c.f.mu.Lock()
+		var ids []string
+		for _, s := range c.f.sandboxes {
+			if s.forkedFrom == c.inst.ID {
+				ids = append(ids, s.id)
+			}
+		}
+		c.f.mu.Unlock()
+		if len(ids) >= n {
+			return ids
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// run runs two commits, calls release once the first has returned, and
+// returns both results and which returned first. Both are always joined.
+func (c *commitRace) run(t *testing.T, release func()) (got [2]machine.Instance, errs [2]error, first int) {
+	t.Helper()
+	var wg sync.WaitGroup
+	done := make(chan int, 2)
+	for i := range got {
+		wg.Go(func() { got[i], errs[i] = c.d.Commit(t.Context(), c.inst); done <- i })
+	}
+	first = <-done
+	release()
+	wg.Wait()
+	return got, errs, first
+}
+
+// live are the sandboxes not deleted, each checked to hold the VM's disk.
+func (c *commitRace) live(t *testing.T) []string {
+	t.Helper()
+	c.f.mu.Lock()
+	defer c.f.mu.Unlock()
+	var ids []string
+	for _, s := range c.f.sandboxes {
+		if s.status == statusDeleted {
+			continue
+		}
+		ids = append(ids, s.id)
+		if got, err := os.ReadFile(filepath.Join(s.root, "marker")); err != nil || string(got) != c.marker {
+			t.Errorf("sandbox %s holds marker %q, %v, want %q", s.id, got, err, c.marker)
+		}
+	}
+	return ids
+}
+
 // TestADelayedCommitYields: the older of two commits' forks, its labels held
 // until the newer commit has published and returned, yields to it: both
-// return the newer fork, and it alone is left.
+// return the newer fork, and it alone is left, with the VM's disk.
 func TestADelayedCommitYields(t *testing.T) {
 	for range 3 {
-		f := newFakeAPI(t, t.TempDir())
-		f.lag = 100 * time.Millisecond
-		d := f.driver(t, "p", "")
-		ctx := t.Context()
-		inst, err := d.Create(ctx, machine.InstanceSpec{Name: "a"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		release := make(chan struct{})
-		var hold sync.Once
-		f.holdLabels = func(id string) {
-			f.mu.Lock()
-			first := ""
-			for _, s := range f.sandboxes {
-				if s.forkedFrom == inst.ID {
-					first = s.id
-					break
-				}
-			}
-			f.mu.Unlock()
-			if id == first {
-				hold.Do(func() { <-release })
+		c := newCommitRace(t)
+		hold := make(chan struct{})
+		var once sync.Once
+		release := func() { once.Do(func() { close(hold) }) }
+		c.f.holdLabels = func(id string) {
+			if id == c.forks(1)[0] {
+				<-hold
 			}
 		}
-		var (
-			wg   sync.WaitGroup
-			got  [2]machine.Instance
-			errs [2]error
-			done = make(chan int, 2)
-		)
-		for i := range got {
-			wg.Go(func() { got[i], errs[i] = d.Commit(ctx, inst); done <- i })
-		}
-		first := <-done
-		if errs[first] != nil {
-			t.Fatalf("the commit not held: %v", errs[first])
-		}
-		close(release)
-		wg.Wait()
+		got, errs, first := c.run(t, release)
 		for i, err := range errs {
 			if err != nil {
 				t.Fatalf("commit %d: %v", i, err)
@@ -482,17 +530,122 @@ func TestADelayedCommitYields(t *testing.T) {
 		if got[0].ID != got[1].ID {
 			t.Fatalf("the commits returned %s and %s, want one VM", got[0].ID, got[1].ID)
 		}
-		f.mu.Lock()
-		var live []string
-		for _, s := range f.sandboxes {
-			if s.status != statusDeleted {
-				live = append(live, s.id)
-			}
-		}
-		f.mu.Unlock()
-		if len(live) != 1 || live[0] != got[first].ID {
+		if live := c.live(t); len(live) != 1 || live[0] != got[first].ID {
 			t.Fatalf("left %v, want %s, the published fork, alone", live, got[first].ID)
 		}
+	}
+}
+
+// TestACommitThatGivesWayAfterPublishingKeepsItsFork is the ordering the
+// review of 32e9917 found to lose the VM: the newer fork wins its election
+// and reads the old sandbox while the older fork's labels are held; the
+// older then wins its own election and waits there; the newer deletes the
+// old sandbox and sees the older listed. A commit that deleted the old
+// sandbox now keeps its fork, and the older, finding it gone, yields: both
+// return the newer fork, which holds the VM's disk.
+func TestACommitThatGivesWayAfterPublishingKeepsItsFork(t *testing.T) {
+	for range 3 {
+		c := newCommitRace(t)
+		newerRead, newerPublished := make(chan struct{}), make(chan struct{})
+		var readOnce, publishedOnce sync.Once
+		c.f.holdLabels = func(id string) {
+			if id == c.forks(1)[0] {
+				<-newerRead
+			}
+		}
+		old := commitStep
+		t.Cleanup(func() { commitStep = old })
+		commitStep = func(step, fork string) {
+			forks := c.forks(2)
+			switch {
+			case step == "read" && fork == forks[1]:
+				readOnce.Do(func() { close(newerRead) })
+			case step == "published" && fork == forks[1]:
+				publishedOnce.Do(func() { close(newerPublished) })
+			case step == "elected" && fork == forks[0]:
+				<-newerPublished
+			}
+		}
+		release := func() {
+			readOnce.Do(func() { close(newerRead) })
+			publishedOnce.Do(func() { close(newerPublished) })
+		}
+		got, errs, _ := c.run(t, release)
+		for i, err := range errs {
+			if err != nil {
+				t.Fatalf("commit %d: %v", i, err)
+			}
+		}
+		newer := c.forks(2)[1]
+		if got[0].ID != newer || got[1].ID != newer {
+			t.Fatalf("the commits returned %s and %s, want %s, the fork that published", got[0].ID, got[1].ID, newer)
+		}
+		if live := c.live(t); len(live) != 1 || live[0] != newer {
+			t.Fatalf("left %v, want %s alone", live, newer)
+		}
+		if found, err := c.d.Instance(t.Context(), "a"); err != nil || found.ID != newer {
+			t.Fatalf("the VM is %+v, %v, want %s", found, err, newer)
+		}
+	}
+}
+
+// TestTwoCommitsThatBothPublishKeepBothForks: two commits that both read the
+// old sandbox before either deletes it both delete it. Neither removes its
+// fork: the older returns its own, the newer fails with errCommitConflict,
+// and the VM is the older, its disk kept.
+func TestTwoCommitsThatBothPublishKeepBothForks(t *testing.T) {
+	oldLimit := settleLimit
+	settleLimit = time.Second
+	t.Cleanup(func() { settleLimit = oldLimit })
+	c := newCommitRace(t)
+	// The older fork's labels are held until the newer has read the old
+	// sandbox, so the newer elects itself; then the older elects itself as
+	// the older, and reads the old sandbox too. Both wait at the read until
+	// both have made it, then both delete it.
+	newerRead := make(chan struct{})
+	var arrived sync.WaitGroup
+	arrived.Add(2)
+	both := make(chan struct{})
+	go func() { arrived.Wait(); close(both) }()
+	var readOnce sync.Once
+	c.f.holdLabels = func(id string) {
+		if id == c.forks(1)[0] {
+			<-newerRead
+		}
+	}
+	old := commitStep
+	t.Cleanup(func() { commitStep = old })
+	commitStep = func(step, fork string) {
+		if step != "read" {
+			return
+		}
+		if fork == c.forks(2)[1] {
+			readOnce.Do(func() { close(newerRead) })
+		}
+		arrived.Done()
+		<-both
+	}
+	got, errs, _ := c.run(t, func() {})
+	forks := c.forks(2)
+	var ok, conflict int
+	for i, err := range errs {
+		switch {
+		case err == nil && got[i].ID == forks[0]:
+			ok++
+		case errors.Is(err, errCommitConflict):
+			conflict++
+		default:
+			t.Errorf("commit %d: %+v, %v", i, got[i], err)
+		}
+	}
+	if ok != 1 || conflict != 1 {
+		t.Fatalf("%d returned the older fork and %d conflicted, want one each", ok, conflict)
+	}
+	if live := c.live(t); len(live) != 2 {
+		t.Fatalf("left %v, want both forks", live)
+	}
+	if found, err := c.d.Instance(t.Context(), "a"); err != nil || found.ID != forks[0] {
+		t.Fatalf("the VM is %+v, %v, want %s, the older", found, err, forks[0])
 	}
 }
 
