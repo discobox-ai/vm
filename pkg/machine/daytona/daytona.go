@@ -864,7 +864,7 @@ func (d *Driver) Commit(ctx context.Context, inst machine.Instance) (machine.Ins
 		return undo(fmt.Errorf("daytona: commit %s: %w", inst.Name, err))
 	}
 	if winner != id {
-		return d.giveWay(ctx, inst.Name, sb.ID, id, winner, fence)
+		return d.giveWay(ctx, inst.Name, sb.ID, id, winner, candidate, fence)
 	}
 	// From here a commit says where it is, on its fork, read by ID: one
 	// publishing reads the old sandbox, and either deletes it and is
@@ -900,11 +900,17 @@ func (d *Driver) Commit(ctx context.Context, inst machine.Instance) (machine.Ins
 	if err := d.clearLeftovers(ctx, inst.Name, sb.ID); err != nil {
 		return undo(fmt.Errorf("daytona: commit %s: %w", inst.Name, err))
 	}
-	// The fork is the VM's disk now. A delete that fails leaves the old
-	// sandbox the VM, as it was; Destroy removes both. One another commit
-	// deleted first is gone all the same.
+	// The fork is the VM's disk now. One another commit deleted first is
+	// gone all the same. A delete that fails may have been made: the old
+	// sandbox is read again, and if it is still there it is the VM, as it
+	// was, and the commit undoes; if not, or it can't be read, the fork
+	// may be the VM's disk, and is kept, abandoned.
 	if err := d.removeSandbox(ctx, sb.ID); err != nil {
-		return machine.Instance{}, fmt.Errorf("daytona: commit %s: delete its old sandbox: %w", inst.Name, err)
+		cause := fmt.Errorf("daytona: commit %s: delete its old sandbox: %w", inst.Name, err)
+		if gone, gerr := d.sourceGone(ctx, sb.ID); gerr == nil && !gone {
+			return undo(cause)
+		}
+		return machine.Instance{}, d.abandon(ctx, id, candidate, cause)
 	}
 	if err := d.publish(ctx, id, candidate); err != nil {
 		return machine.Instance{}, fmt.Errorf("daytona: commit %s: label its fork %s published: %w (%w)", inst.Name, id, err, ErrCommitInterrupted)
@@ -1153,10 +1159,17 @@ func (d *Driver) commitWinner(ctx context.Context, name, src string) (string, er
 // old sandbox src was still there: its own fork is removed, and once src
 // is gone it returns the VM, the oldest published fork, so every commit of
 // the VM returns the one committed VM. A winner that fails, and so never
-// deletes src, fails this commit too.
-func (d *Driver) giveWay(ctx context.Context, name, src, own, winner string, fence *machine.Egress) (machine.Instance, error) {
+// deletes src, fails this commit too. A losing fork is never the VM's
+// disk: one whose removal fails is labeled yielded, so no election picks
+// it, and the next commit removes it (clearLeftovers).
+func (d *Driver) giveWay(ctx context.Context, name, src, own, winner string, candidate map[string]string, fence *machine.Egress) (machine.Instance, error) {
+	commitStep("losing", own)
 	if err := d.removeSandbox(ctx, own); err != nil {
-		return machine.Instance{}, fmt.Errorf("daytona: commit %s: remove its fork %s, which lost to %s: %w", name, own, winner, err)
+		cause := fmt.Errorf("daytona: commit %s: remove its fork %s, which lost to %s: %w", name, own, winner, err)
+		if lerr := d.api.setLabels(context.WithoutCancel(ctx), own, withPhase(candidate, phaseYielded)); lerr != nil {
+			return machine.Instance{}, fmt.Errorf("%w; labeling it yielded failed too: %w", cause, lerr)
+		}
+		return machine.Instance{}, fmt.Errorf("%w; it is left, labeled yielded", cause)
 	}
 	if err := d.waitListed(ctx, name, own, false); err != nil {
 		return machine.Instance{}, fmt.Errorf("daytona: commit %s: %w", name, err)

@@ -1066,6 +1066,93 @@ func TestAnUndoThatCantRemoveItsForkLeavesTheVMCommittable(t *testing.T) {
 	c.want(t, []machine.Instance{inst}, []error{nil}, inst.ID)
 }
 
+// TestALosingForkLeftBehindDoesNotBlockTheVM is the schedule the review of
+// 9ff63a9 found: of two commits at once, the winner's publishing write is
+// refused, so it undoes, and the loser can't remove its own fork, which is
+// left labeled yielded. A third commit is not held up by it: it removes it
+// and returns its own fork as the VM.
+func TestALosingForkLeftBehindDoesNotBlockTheVM(t *testing.T) {
+	c := newCommitRace(t)
+	ctx := t.Context()
+	var loser atomic.Value
+	loser.Store("")
+	commitStep = func(step, fork string) {
+		if step == "losing" {
+			loser.Store(fork)
+		}
+	}
+	c.f.failLabels = func(_ string, labels map[string]string) bool {
+		return labels[labelCommit] == phasePublishing
+	}
+	c.f.failDelete = func(id string) bool { return id == loser.Load() }
+	_, errs := c.run(t, 2)
+	left, _ := loser.Load().(string)
+	if left == "" {
+		t.Fatalf("no commit gave way: %v", errs)
+	}
+	for i, err := range errs {
+		if err == nil {
+			t.Fatalf("commit %d succeeded, want both to fail", i)
+		}
+	}
+	c.f.mu.Lock()
+	c.f.failLabels, c.f.failDelete = nil, nil
+	phase := ""
+	for _, s := range c.f.sandboxes {
+		if s.id == left && s.status != statusDeleted {
+			phase = s.labels[labelCommit]
+		}
+	}
+	c.f.mu.Unlock()
+	if phase != phaseYielded {
+		t.Fatalf("the losing fork %s is %q, want %q left (errors %v)", left, phase, phaseYielded, errs)
+	}
+	commitStep = func(_, _ string) {}
+	if found, err := c.d.Instance(ctx, "a"); err != nil || found.ID != c.inst.ID {
+		t.Fatalf("the VM after both failed: %+v, %v, want the old sandbox %s", found, err, c.inst.ID)
+	}
+	inst, err := c.d.Commit(ctx, c.inst)
+	if err != nil {
+		t.Fatalf("the third commit: %v", err)
+	}
+	c.want(t, []machine.Instance{inst}, []error{nil}, inst.ID)
+}
+
+// TestARefusedDeleteOfTheOldSandboxUndoesTheCommit: a commit whose delete
+// of the old sandbox is refused, the old sandbox read there after, undoes:
+// its fork is removed, the VM is still the old sandbox, and the next
+// commit is not held up.
+func TestARefusedDeleteOfTheOldSandboxUndoesTheCommit(t *testing.T) {
+	c := newCommitRace(t)
+	ctx := t.Context()
+	c.f.mu.Lock()
+	c.f.failDelete = func(id string) bool { return id == c.inst.ID }
+	c.f.mu.Unlock()
+	if _, err := c.d.Commit(ctx, c.inst); err == nil || !strings.Contains(err.Error(), "delete its old sandbox") {
+		t.Fatalf("a commit whose delete of the old sandbox is refused: %v", err)
+	}
+	c.f.mu.Lock()
+	c.f.failDelete = nil
+	var left []string
+	for _, s := range c.f.sandboxes {
+		if s.forkedFrom == c.inst.ID && s.status != statusDeleted {
+			left = append(left, s.id)
+		}
+	}
+	c.f.mu.Unlock()
+	if len(left) != 0 {
+		t.Fatalf("forks left after the undo: %v", left)
+	}
+	if found, err := c.d.Instance(ctx, "a"); err != nil || found.ID != c.inst.ID {
+		t.Fatalf("the VM after the undo: %+v, %v, want the old sandbox %s", found, err, c.inst.ID)
+	}
+	inst, err := c.d.Commit(ctx, c.inst)
+	if err != nil {
+		t.Fatalf("the next commit: %v", err)
+	}
+	c.want(t, []machine.Instance{inst}, []error{nil}, inst.ID)
+}
+
 // TestAnAbandonedForkARecoveryPublishedIsStillTheVM is the schedule the
 // review of 619d001 found to lose the VM. The older commit labels its fork
 // publishing; the newer, elected while the listing lagged, deletes the old
