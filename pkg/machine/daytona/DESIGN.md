@@ -149,7 +149,12 @@ driver was rewritten on it, along archil's lines.
   until it is applied (it read pending for a couple of seconds, Dec 5,
   2026): `block_all` for nothing beyond the VM, allowed domains and IPv4
   ranges for a list. A change needs the policy's ETag (`If-Match`; 428
-  without). Root in the guest cannot loosen it.
+  without). Root in the guest cannot loosen it. A pending policy's
+  `error` is a note of what it waits for, not a failure: a sandbox just
+  made read running while its policy was pending with "waiting for running
+  state (current status booting)" (Dec 8, 2026), and discobox's creates
+  failed on "waiting for a live runner" while the driver took any error as
+  one. Only an `error` status is a policy Daytona failed to apply.
 - **Changing the fence** (`SetEgress`) writes a running VM's policy, and
   writes it again if Daytona failed to apply it before. It returns the
   rules once Daytona reports the revision written applied: an applied

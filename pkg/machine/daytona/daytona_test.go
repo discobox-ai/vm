@@ -76,6 +76,30 @@ func TestCloseDNSIsRefused(t *testing.T) {
 	}
 }
 
+// TestAFenceWaitsOutABootingSandbox: a sandbox just made reads running
+// while its policy is still pending, with an error naming what it waits
+// for (Dec 8, 2026). That is a fence on its way, and the create waits for
+// it rather than failing.
+func TestAFenceWaitsOutABootingSandbox(t *testing.T) {
+	f := newFakeAPI(t, t.TempDir())
+	f.bootingFence = 3
+	d := f.driver(t, "p", "")
+	fence := &machine.Egress{Allow: []string{"example.com"}}
+	inst, err := d.Create(t.Context(), machine.InstanceSpec{Name: "a", Egress: fence})
+	if err != nil {
+		t.Fatalf("create while the fence waits for the boot: %v", err)
+	}
+	if inst.Egress == nil || !slices.Equal(inst.Egress.Allow, fence.Allow) {
+		t.Errorf("fenced to %+v, want %+v", inst.Egress, fence)
+	}
+	f.mu.Lock()
+	left := f.sandboxes[0].booting
+	f.mu.Unlock()
+	if left != 0 {
+		t.Errorf("the create returned with %d pending reads still to come", left)
+	}
+}
+
 // TestCreateWaitsForTheListing: Daytona's listing lags a create and a
 // delete, and a VM made is listed, and one destroyed is not, once the call
 // returns.
