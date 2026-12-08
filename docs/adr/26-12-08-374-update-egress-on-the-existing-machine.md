@@ -1,7 +1,8 @@
 # 26-12-08-374 — Update egress on the existing machine
 
-- **Status**: Proposed
+- **Status**: Accepted
 - **Date**: 2026-12-08
+- Accepted with #282
 
 ## Context
 
