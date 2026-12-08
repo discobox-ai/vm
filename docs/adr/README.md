@@ -63,4 +63,5 @@ Follow `template.md` and the `repostd` skill.
 | [26-12-04-945](26-12-04-945-a-credential-with-no-header-is-a-token-in-the-url-itself.md) | A credential with no header is a token in the URL itself | Proposed |
 | [26-12-07-276](26-12-07-276-use-pools-to-recover-provider-resources.md) | Use pools to recover provider resources | Accepted |
 | [26-12-07-520](26-12-07-520-the-driver-interface-holds-what-discobox-needs-and-the-host-local-methods-are-an-optional-interface.md) | The driver interface holds what discobox needs, and the host-local methods are an optional interface | Proposed (would supersede in part, since each has shipped: [26-11-11-746](26-11-11-746-a-window-from-any-process-is-a-capability-and-reaches-the-guests-display-through-the-shims-own-route.md) §1's `View` and `ViewInstall` on `machine.Driver`, required of every driver, and `Capabilities.View`; its rejection of optional interfaces stands for behavior discobox requires.) |
+| [26-12-08-374](26-12-08-374-update-egress-on-the-existing-machine.md) | Update egress on the existing machine | Proposed |
 <!-- /repostd:adr-index -->
