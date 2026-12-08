@@ -132,10 +132,16 @@ func (d *Driver) waitFence(ctx context.Context, id string, fence *machine.Egress
 		if err != nil {
 			return nil, err
 		}
+		// A pending policy's error is a note of what it waits for, not a
+		// failure: a sandbox just made, which the API already reads
+		// running, has one "waiting for running state (current status
+		// booting)" until it is applied (Dec 8, 2026). Only an error
+		// status is a policy Daytona failed to apply.
+		failed := p.Status == "error"
 		switch {
-		case p.Error != "" && !stopped(ctx, d.api, id):
+		case failed && !stopped(ctx, d.api, id):
 			return nil, fmt.Errorf("daytona: the fence was not applied: %s", p.Error)
-		case p.Error != "" || p.Status != "applied" && stopped(ctx, d.api, id):
+		case failed || p.Status != "applied" && stopped(ctx, d.api, id):
 			// Daytona applies a policy only to a running sandbox, and to a
 			// stopped one at its next start ("waiting for running state
 			// (current status stopped)", Dec 5, 2026), which Start waits

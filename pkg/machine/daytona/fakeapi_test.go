@@ -57,6 +57,10 @@ type fakeAPI struct {
 	// pendingFence answers a fence pending once before it is applied, as
 	// Daytona did for a couple of seconds after a change.
 	pendingFence bool
+	// bootingFence is how many reads of a new sandbox's fence answer it
+	// pending, "waiting for running state (current status booting)", while
+	// the sandbox reads running, as Daytona did on Dec 8, 2026.
+	bootingFence int
 	// breakStreams cuts each process's first output stream after its first
 	// frame, with no eof, as a connection that breaks does.
 	breakStreams bool
@@ -137,6 +141,9 @@ type fakeSandbox struct {
 	// waiting is a policy set while the sandbox was stopped, not applied
 	// until it starts.
 	waiting bool
+	// booting is how many more reads answer the policy pending while the
+	// sandbox boots (bootingFence).
+	booting int
 	// systemd is set while the sandbox's systemdProcess runs.
 	systemd bool
 	// deaf is set while the sandbox's toolbox hangs every call.
@@ -423,6 +430,7 @@ func (f *fakeAPI) createSandbox(w http.ResponseWriter, r *http.Request) {
 	if req.Network != nil {
 		rules := *req.Network
 		s.desired, s.applied, s.rev, s.pending = &rules, &rules, 1, f.pendingFence
+		s.booting = f.bootingFence
 	}
 	if s.labels == nil {
 		s.labels = map[string]string{}
@@ -737,6 +745,11 @@ func (s *fakeSandbox) policy() map[string]any {
 	}
 	if s.waiting {
 		v["status"], v["error"] = "pending", "waiting for running state (current status "+s.status+")"
+		return v
+	}
+	if s.booting > 0 {
+		s.booting--
+		v["status"], v["error"] = "pending", "waiting for running state (current status booting)"
 		return v
 	}
 	if s.rev > 0 {
