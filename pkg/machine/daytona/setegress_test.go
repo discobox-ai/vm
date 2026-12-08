@@ -7,15 +7,18 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/discobox-ai/vm/pkg/machine"
 )
 
-// TestSetEgress: a running VM's fence is replaced in place and read back
-// as Daytona applied it; the sandbox, its disk and its power are as they
-// were. A refused write keeps Daytona's error, a read-back that is not the
-// fence asked for fails, a fence Daytona can't hold is ErrUnsupported, and
-// a paused or stopped VM is refused with its policy left as it was.
+// TestSetEgress: a running VM's fence is replaced in place and returned
+// once Daytona reports the revision written applied; the sandbox, its disk
+// and its power are as they were. A refused write keeps Daytona's error, a
+// policy that failed to apply is written again, rules that differ at the
+// written revision fail, a VM that stops before the fence applies is
+// ErrNotRunning, a fence Daytona can't hold is ErrUnsupported, and a paused
+// or stopped VM is refused with its policy left as it was.
 func TestSetEgress(t *testing.T) {
 	f := newFakeAPI(t, t.TempDir())
 	d := f.driver(t, "p", "")
@@ -28,52 +31,80 @@ func TestSetEgress(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(sb.root, "marker"), []byte("kept"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	policy := func() *networkRules {
-		t.Helper()
+	set := func(change func()) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
-		return sb.applied
+		change()
+	}
+	state := func() (desired, applied *networkRules, rev int64) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return sb.desired, sb.applied, sb.rev
 	}
 	want := machine.Egress{Allow: []string{"new.example.com", "10.0.0.0/8"}}
 
-	f.mu.Lock()
-	f.refuseNetwork = true
-	f.mu.Unlock()
+	set(func() { f.refuseNetwork = true })
 	if _, err := d.SetEgress(ctx, inst, want); err == nil {
 		t.Fatal("a refused policy write was taken")
 	} else if apiErr, ok := errors.AsType[*apiError](err); !ok || apiErr.Status != http.StatusServiceUnavailable {
 		t.Fatalf("Daytona's error was lost: %v", err)
 	}
-	if got := fenceOf(policy()); got == nil || !slices.Equal(got.Allow, []string{"old.example.com"}) {
-		t.Fatalf("a refused write changed the fence to %v", got)
+	set(func() { f.refuseNetwork = false })
+	if _, applied, _ := state(); !sameRules(applied, rulesOf(&machine.Egress{Allow: []string{"old.example.com"}})) {
+		t.Fatalf("a refused write changed the fence to %v", fenceOf(applied))
 	}
 
-	f.mu.Lock()
-	f.refuseNetwork, f.staleNetwork = false, true
-	f.mu.Unlock()
-	if _, err := d.SetEgress(ctx, inst, want); err == nil {
-		t.Fatal("a read-back of the old fence was taken for the new one")
-	}
-
-	// Daytona catches up: it applies what it was asked for.
-	f.mu.Lock()
-	f.staleNetwork = false
-	sb.applied = sb.desired
-	f.mu.Unlock()
+	// Daytona reports the previous revision applied for a while after the
+	// write: one call waits it out.
+	set(func() { f.staleNetwork = true })
+	go func() {
+		time.Sleep(200 * time.Millisecond)
+		f.applyNetwork(sb)
+	}()
 	got, err := d.SetEgress(ctx, inst, want)
+	set(func() { f.staleNetwork = false })
 	if err != nil || !slices.Equal(got.Allow, want.Allow) {
 		t.Fatalf("the fence read back: %+v, %v", got, err)
 	}
-	if applied := fenceOf(policy()); applied == nil || !slices.Equal(applied.Allow, want.Allow) {
-		t.Fatalf("Daytona holds %v, want %v", applied, want.Allow)
+	if _, applied, _ := state(); !sameRules(applied, rulesOf(&want)) {
+		t.Fatalf("Daytona holds %v, want %v", fenceOf(applied), want.Allow)
 	}
+
 	none, err := d.SetEgress(ctx, inst, machine.Egress{})
 	if err != nil || len(none.Allow) != 0 {
 		t.Fatalf("an empty fence: %+v, %v", none, err)
 	}
-	if rules := policy(); rules == nil || !rules.BlockAll || len(rules.AllowDomains)+len(rules.AllowCIDRs) != 0 {
-		t.Fatalf("an empty fence holds %+v, want all egress blocked", rules)
+	if _, applied, _ := state(); applied == nil || !applied.BlockAll || len(applied.AllowDomains)+len(applied.AllowCIDRs) != 0 {
+		t.Fatalf("an empty fence holds %+v, want all egress blocked", applied)
 	}
+
+	// The policy asked for failed to apply: the same fence is written again.
+	set(func() { sb.failed = "apply failed" })
+	_, _, before := state()
+	if _, err := d.SetEgress(ctx, inst, machine.Egress{}); err != nil {
+		t.Fatalf("a fence that failed to apply, asked for again: %v", err)
+	}
+	if _, _, after := state(); after <= before {
+		t.Fatalf("the failed policy was not written again (revision %d, then %d)", before, after)
+	}
+
+	set(func() { f.wrongNetwork = true })
+	if _, err := d.SetEgress(ctx, inst, machine.Egress{Allow: []string{"wrong.example.com"}}); err == nil {
+		t.Fatal("rules that differ at the written revision were taken")
+	}
+	set(func() { f.wrongNetwork = false; sb.applied, sb.lag = sb.desired, 0 })
+
+	// The VM stops before Daytona applies the new revision.
+	set(func() { f.staleNetwork = true })
+	go func() {
+		time.Sleep(200 * time.Millisecond)
+		set(func() { sb.status = statusStopped })
+	}()
+	if _, err := d.SetEgress(ctx, inst, machine.Egress{Allow: []string{"late.example.com"}}); !errors.Is(err, machine.ErrNotRunning) {
+		t.Fatalf("a VM that stopped before the fence applied: %v, want ErrNotRunning", err)
+	}
+	set(func() { f.staleNetwork = false; sb.status = statusRunning; sb.applied, sb.lag = sb.desired, 0 })
+
 	after, err := d.sandboxOf(ctx, inst)
 	if err != nil || after.ID != sb.id || after.Status != statusRunning {
 		t.Fatalf("the VM after: %+v, %v, want sandbox %s running", after, err, sb.id)
@@ -86,26 +117,22 @@ func TestSetEgress(t *testing.T) {
 		t.Fatalf("close-dns: %v, want ErrUnsupported", err)
 	}
 
-	held := policy()
+	held, _, _ := state()
 	for status, wantErr := range map[string]error{statusPaused: machine.ErrPaused, statusStopped: machine.ErrNotRunning} {
-		f.mu.Lock()
-		sb.status = status
-		f.mu.Unlock()
+		set(func() { sb.status = status })
 		if _, err := d.SetEgress(ctx, inst, machine.Egress{Allow: []string{"other.example.com"}}); !errors.Is(err, wantErr) {
 			t.Errorf("%s: %v, want %v", status, err, wantErr)
 		}
-		f.mu.Lock()
-		desired := sb.desired
-		f.mu.Unlock()
-		if !sameRules(desired, held) {
+		if desired, _, _ := state(); !sameRules(desired, held) {
 			t.Errorf("%s: the policy changed to %+v", status, desired)
 		}
 	}
 }
 
 // TestSetEgressResolvesTheVM: SetEgress resolves the VM as every call does:
-// an ID of a sandbox that is no longer the VM is ErrNotFound, and a VM
-// whose commit was interrupted reports it, its forks' policies untouched.
+// an ID of a sandbox that is no longer the VM, or none, is ErrNotFound, and
+// a VM whose commit was interrupted reports it, its forks' policies
+// untouched.
 func TestSetEgressResolvesTheVM(t *testing.T) {
 	c := newCommitRace(t)
 	ctx := t.Context()
@@ -116,6 +143,9 @@ func TestSetEgressResolvesTheVM(t *testing.T) {
 	}
 	if _, err := c.d.SetEgress(ctx, stale, machine.Egress{Allow: []string{"x.example.com"}}); !errors.Is(err, machine.ErrNotFound) {
 		t.Fatalf("a stale ID: %v, want ErrNotFound", err)
+	}
+	if _, err := c.d.SetEgress(ctx, machine.Instance{Name: "a", Pool: "p"}, machine.Egress{Allow: []string{"x.example.com"}}); !errors.Is(err, machine.ErrNotFound) {
+		t.Fatalf("no ID: %v, want ErrNotFound", err)
 	}
 	c.inst = committed
 	_, cut := interruptAfterRefusedYield(t, c)
