@@ -791,7 +791,10 @@ func (d *Driver) Commit(ctx context.Context, inst machine.Instance) (machine.Ins
 		}
 		return machine.Instance{}, cause
 	}
-	if err := d.api.setLabels(ctx, id, sb.Labels); err != nil {
+	// A candidate carries no phase, whatever the VM's last commit left on
+	// the sandbox it forked.
+	candidate := withPhase(sb.Labels, "")
+	if err := d.api.setLabels(ctx, id, candidate); err != nil {
 		return undo(fmt.Errorf("daytona: commit %s: label its fork: %w", inst.Name, err))
 	}
 	if _, err := waitFor(ctx, d.api, id, d.poll, statusStopped); err != nil {
@@ -816,14 +819,19 @@ func (d *Driver) Commit(ctx context.Context, inst machine.Instance) (machine.Ins
 	if winner != id {
 		return d.giveWay(ctx, inst.Name, sb.ID, id, winner, fence)
 	}
+	// From here a commit says where it is, on its fork, read by ID: one
+	// publishing reads the old sandbox, and either deletes it and is
+	// published, or finds it gone and yields. A published fork is removed
+	// only for an older published one, and the others wait while any fork
+	// is publishing, so each commit returns the oldest published fork, the
+	// VM, which nothing removes.
+	if err := d.api.setLabels(ctx, id, withPhase(candidate, phasePublishing)); err != nil {
+		return undo(fmt.Errorf("daytona: commit %s: label its fork: %w", inst.Name, err))
+	}
 	commitStep("elected", id)
-	// A commit whose labels were held up until another had published finds
-	// itself the oldest fork only once the old sandbox is gone: the other's
-	// fork is already the VM, and this one yields to it. The old sandbox is
-	// read by ID, which does not lag as the listing does.
 	switch src, err := d.api.sandbox(ctx, sb.ID); {
 	case isNotFound(err) || err == nil && !live(src):
-		return d.yield(ctx, inst.Name, sb.ID, id, fence)
+		return d.yield(ctx, inst.Name, sb.ID, id, candidate, fence)
 	case err != nil:
 		return undo(fmt.Errorf("daytona: commit %s: %w", inst.Name, err))
 	}
@@ -834,11 +842,43 @@ func (d *Driver) Commit(ctx context.Context, inst machine.Instance) (machine.Ins
 	if err := d.removeSandbox(ctx, sb.ID); err != nil {
 		return machine.Instance{}, fmt.Errorf("daytona: commit %s: delete its old sandbox: %w", inst.Name, err)
 	}
+	if err := d.api.setLabels(ctx, id, withPhase(candidate, phasePublished)); err != nil {
+		return machine.Instance{}, fmt.Errorf("daytona: commit %s: label its fork published: %w", inst.Name, err)
+	}
 	if err := d.waitListed(ctx, inst.Name, sb.ID, false); err != nil {
 		return machine.Instance{}, fmt.Errorf("daytona: commit %s: %w", inst.Name, err)
 	}
 	commitStep("published", id)
-	return d.settle(ctx, inst.Name, sb.ID, id, fence)
+	vm, err := d.awaitPublished(ctx, inst.Name, sb.ID, id)
+	if err != nil {
+		return machine.Instance{}, fmt.Errorf("daytona: commit %s: %w", inst.Name, err)
+	}
+	if vm.ID == id {
+		return d.read(ctx, id, inst.Name, fence)
+	}
+	// Another commit deleted the old sandbox too, and its fork is older.
+	return d.leaveFor(ctx, inst.Name, id, vm, fence)
+}
+
+// The phases of a commit's fork (labelCommit).
+const (
+	phasePublishing = "publishing"
+	phasePublished  = "published"
+	phaseYielded    = "yielded"
+)
+
+// withPhase is labels with labelCommit set to phase, or without it for "".
+func withPhase(labels map[string]string, phase string) map[string]string {
+	out := make(map[string]string, len(labels)+1)
+	for k, v := range labels {
+		if k != labelCommit {
+			out[k] = v
+		}
+	}
+	if phase != "" {
+		out[labelCommit] = phase
+	}
+	return out
 }
 
 // commitStep, in a test, is called as a commit passes a step of its
@@ -846,41 +886,66 @@ func (d *Driver) Commit(ctx context.Context, inst machine.Instance) (machine.Ins
 // against another.
 var commitStep = func(_, _ string) {}
 
-// settleLimit bounds a published commit's wait for an older fork to yield.
+// settleLimit bounds a commit's wait for the other forks of the old
+// sandbox to finish publishing.
 var settleLimit = 2 * time.Minute
 
-// settle ends a commit that deleted the old sandbox src: from here on its
-// own fork is never removed, as it may be the only disk the VM has left.
-// An older fork listed is a commit that will find src gone and yield to
-// this one (yield), which removes itself; settle waits for that. One that
-// stays is a commit that deleted src too: both forks are kept, the VM is
-// the older (sandboxOf), and this commit fails with a conflict.
-func (d *Driver) settle(ctx context.Context, name, src, own string, fence *machine.Egress) (machine.Instance, error) {
+// awaitPublished waits until no fork of the old sandbox src but own is
+// publishing, and returns the oldest published one, the VM: one publishing
+// may yet delete src, and an older one may yet be published. A fork that
+// has not started publishing by then never will, as src is gone. Each fork
+// is read by ID (listed). None published is an error: src went otherwise.
+func (d *Driver) awaitPublished(ctx context.Context, name, src, own string) (sandbox, error) {
 	waitCtx, cancel := context.WithTimeout(ctx, settleLimit)
 	defer cancel()
 	for {
-		winner, err := d.commitWinner(waitCtx, name, src)
-		switch {
-		case err == nil && winner == own:
-			return d.read(ctx, own, name, fence)
-		case err != nil && ctx.Err() != nil:
-			return machine.Instance{}, fmt.Errorf("daytona: commit %s: %w", name, err)
+		all, err := d.listed(waitCtx, d.poolLabels(name))
+		if err == nil {
+			pending := false
+			var vm *sandbox
+			for i, sb := range all {
+				if sb.ForkedFrom != src {
+					continue
+				}
+				switch sb.Labels[labelCommit] {
+				case phasePublishing:
+					pending = pending || sb.ID != own
+				case phasePublished:
+					if vm == nil || older(sb, *vm) {
+						vm = &all[i]
+					}
+				}
+			}
+			switch {
+			case !pending && vm != nil:
+				return *vm, nil
+			case !pending:
+				return sandbox{}, fmt.Errorf("its old sandbox %s is gone, and no commit's fork of it is published", src)
+			}
 		}
 		select {
 		case <-waitCtx.Done():
-			if err != nil {
-				return machine.Instance{}, fmt.Errorf("daytona: commit %s: %w", name, err)
+			if err == nil {
+				err = waitCtx.Err()
 			}
-			return machine.Instance{}, fmt.Errorf("daytona: commit %s: another commit published fork %s too, older than its %s: both are kept, and the VM is %s: %w", name, winner, own, winner, errCommitConflict)
+			return sandbox{}, fmt.Errorf("waiting for the other commits of the old sandbox %s: %w", src, err)
 		case <-time.After(d.poll):
 		}
 	}
 }
 
-// errCommitConflict is a commit that ran alongside another of the same VM
-// and could not settle on one fork: the VM is the older, and nothing is
-// lost.
-var errCommitConflict = errors.New("two commits of the VM both published")
+// leaveFor removes the commit's own fork, as vm is the VM, and returns vm.
+func (d *Driver) leaveFor(ctx context.Context, name, own string, vm sandbox, fence *machine.Egress) (machine.Instance, error) {
+	if err := d.removeSandbox(ctx, own); err != nil {
+		return machine.Instance{}, fmt.Errorf("daytona: commit %s: remove its fork %s, as %s is the VM: %w", name, own, vm.ID, err)
+	}
+	if err := d.waitListed(ctx, name, own, false); err != nil {
+		return machine.Instance{}, fmt.Errorf("daytona: commit %s: %w", name, err)
+	}
+	inst := d.instance(name, vm)
+	inst.Egress = fence
+	return inst, nil
+}
 
 // commitWinner is the ID of the oldest live fork of the sandbox src labeled
 // as the VM: the committed VM, whichever commit made it.
@@ -901,10 +966,11 @@ func (d *Driver) commitWinner(ctx context.Context, name, src string) (string, er
 	return winner.ID, nil
 }
 
-// giveWay ends a commit whose fork lost to another commit's: its own fork
-// is removed, and it returns the winner's once the winner has deleted the
-// old sandbox, so every commit of the VM returns the one committed VM. A
-// winner that fails, and so never deletes it, fails this commit too.
+// giveWay ends a commit whose fork lost the election to another's while the
+// old sandbox src was still there: its own fork is removed, and once src
+// is gone it returns the VM, the oldest published fork, so every commit of
+// the VM returns the one committed VM. A winner that fails, and so never
+// deletes src, fails this commit too.
 func (d *Driver) giveWay(ctx context.Context, name, src, own, winner string, fence *machine.Egress) (machine.Instance, error) {
 	if err := d.removeSandbox(ctx, own); err != nil {
 		return machine.Instance{}, fmt.Errorf("daytona: commit %s: remove its fork %s, which lost to %s: %w", name, own, winner, err)
@@ -915,55 +981,33 @@ func (d *Driver) giveWay(ctx context.Context, name, src, own, winner string, fen
 	if err := d.waitListed(ctx, name, src, false); err != nil {
 		return machine.Instance{}, fmt.Errorf("daytona: commit %s: another commit's fork %s won, and the old sandbox is still there: %w", name, winner, err)
 	}
-	sb, err := d.api.sandbox(ctx, winner)
-	switch {
-	case isNotFound(err) || err == nil && !live(sb):
-		return machine.Instance{}, fmt.Errorf("daytona: commit %s: another commit's fork %s won, and is gone", name, winner)
-	case err != nil:
+	vm, err := d.awaitPublished(ctx, name, src, own)
+	if err != nil {
 		return machine.Instance{}, fmt.Errorf("daytona: commit %s: %w", name, err)
 	}
-	inst := d.instance(name, sb)
+	inst := d.instance(name, vm)
 	inst.Egress = fence
 	return inst, nil
 }
 
-// yield ends a commit that found the old sandbox src already deleted by
-// another commit, whose fork is the VM. Its own fork is removed only once
-// another live fork of src is listed (read by ID, as listed does), so the
-// VM's disk is never left with no fork; it returns that one. A commit that
-// deleted src never removes its own fork (settle), so the fork it yields to
-// stays. None listed within settleLimit fails the commit, its fork kept.
-func (d *Driver) yield(ctx context.Context, name, src, own string, fence *machine.Egress) (machine.Instance, error) {
-	waitCtx, cancel := context.WithTimeout(ctx, settleLimit)
-	defer cancel()
-	for {
-		all, err := d.listed(waitCtx, d.poolLabels(name))
-		var other *sandbox
-		for i, sb := range all {
-			if sb.ForkedFrom == src && sb.ID != own && (other == nil || older(sb, *other)) {
-				other = &all[i]
-			}
-		}
-		if err == nil && other != nil {
-			if err := d.removeSandbox(ctx, own); err != nil {
-				return machine.Instance{}, fmt.Errorf("daytona: commit %s: remove its fork %s, as another commit published %s first: %w", name, own, other.ID, err)
-			}
-			if err := d.waitListed(ctx, name, own, false); err != nil {
-				return machine.Instance{}, fmt.Errorf("daytona: commit %s: %w", name, err)
-			}
-			inst := d.instance(name, *other)
-			inst.Egress = fence
-			return inst, nil
-		}
-		select {
-		case <-waitCtx.Done():
-			if err == nil {
-				err = waitCtx.Err()
-			}
-			return machine.Instance{}, fmt.Errorf("daytona: commit %s: its old sandbox was deleted and no other fork is listed, so its fork %s is kept: %w", name, own, err)
-		case <-time.After(d.poll):
-		}
+// yield ends a commit that found the old sandbox src already deleted, so
+// another commit is publishing or published: its fork is marked yielded,
+// so it is never taken for the VM, and removed once the VM, the oldest
+// published fork, is known. If none is, src went some other way, and the
+// fork is kept as a candidate again, so the VM still has a disk.
+func (d *Driver) yield(ctx context.Context, name, src, own string, candidate map[string]string, fence *machine.Egress) (machine.Instance, error) {
+	if err := d.api.setLabels(ctx, own, withPhase(candidate, phaseYielded)); err != nil {
+		return machine.Instance{}, fmt.Errorf("daytona: commit %s: label its fork yielded: %w", name, err)
 	}
+	commitStep("yielded", own)
+	vm, err := d.awaitPublished(ctx, name, src, own)
+	if err != nil {
+		if lerr := d.api.setLabels(context.WithoutCancel(ctx), own, candidate); lerr != nil {
+			return machine.Instance{}, fmt.Errorf("daytona: commit %s: %w (and its fork %s is left yielded: %w)", name, err, own, lerr)
+		}
+		return machine.Instance{}, fmt.Errorf("daytona: commit %s: %w; its fork %s is kept", name, err, own)
+	}
+	return d.leaveFor(ctx, name, own, vm, fence)
 }
 
 // Upgrade is refused: the driver lists no data volume to keep across one.

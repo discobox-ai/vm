@@ -45,17 +45,20 @@ driver was rewritten on it, along archil's lines.
   service token from before reaches a sandbox gone (see URLs). A VM created
   from it is a fork of its disk too, which stands on its own: the committed
   VM was deleted with its fork booting as before. Two commits of one VM
-  each fork it, and the oldest fork by the listing is elected. A commit
-  reads the old sandbox by ID just before deleting it; one that finds it
-  gone yields, and removes its fork only once another live fork is listed
-  (`TestADelayedCommitYields`). A commit that deleted the old sandbox never
-  removes its own fork, so the VM's disk always keeps one: it waits for an
-  older fork to yield, and if that one deleted the old sandbox too, both
-  forks stay, the VM is the older, and the newer commit fails with a
-  conflict (`TestACommitThatGivesWayAfterPublishingKeepsItsFork`,
-  `TestTwoCommitsThatBothPublishKeepBothForks`, each checking the disk
-  left). Daytona has no compare-and-set, so a conflict is how two commits
-  that both publish end. discobox commits one VM once.
+  each fork it, and the oldest fork by the listing is elected while the old
+  sandbox stands. Daytona has no compare-and-set, so a commit says where it
+  is on its fork (`ai.discobox.vm.commit`), read by ID: `publishing` before
+  it reads the old sandbox, then `published` once it has deleted it, or
+  `yielded` if it found it gone. Every commit waits while another fork is
+  publishing, then takes the oldest published fork as the VM. Only a newer
+  published fork, or a yielded or losing one, is removed, so the VM's disk
+  always keeps a fork, every commit returns the same one, and a yielded
+  fork is never the VM by name (`TestADelayedCommitYields`,
+  `TestACommitThatGivesWayAfterPublishingKeepsItsFork`,
+  `TestThreeCommitsReturnThePublishedFork`,
+  `TestTwoCommitsThatBothPublishSettleOnOne`, each checking the disk left).
+  A commit that fails while waiting keeps its fork. discobox commits one VM
+  once.
 - **Listing** is `GET /sandboxes/search` by labels (`GET /sandboxes` is not
   served). It lags: a sandbox made was listed about 4 s later, and one
   deleted listed for about 14 s more. A create, a commit, and a destroy wait
