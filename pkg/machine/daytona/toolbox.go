@@ -27,9 +27,10 @@ import (
 // channel stdout or stderr and its exact bytes, a "state" event with the
 // exit code once it ends, then "eof". Each event's id is a cursor the
 // stream resumes after (Last-Event-ID). Daytona keeps up to 8 MiB of a
-// process's output and evicts the oldest past that, so a reader that falls
-// that far behind loses output, which the resumed stream reports
-// (CURSOR_EXPIRED, truncatedHead) and the process fails with.
+// process's output and evicts the oldest past that. A reader that falls
+// that far behind loses output, and the process fails: a resumed stream is
+// refused (CURSOR_EXPIRED), and a first read that starts past the head has
+// no enteredMarker, which every guest command writes before its output.
 
 // stdinChunk is the most stdin one call carries.
 const stdinChunk = 512 << 10
@@ -98,6 +99,8 @@ type process struct {
 	id      string
 
 	writeMu sync.Mutex
+	// lost is why stdin did not all reach the process (cut).
+	lost atomic.Pointer[error]
 
 	stdout, stderr *pipeBuffer
 	done           chan struct{}
@@ -116,6 +119,7 @@ type process struct {
 	enters, entered bool
 	held            []heldOutput
 	heldOut         []byte
+	heldSize        int
 }
 
 // heldOutput is a frame's bytes of one stream, held until the process
@@ -125,10 +129,10 @@ type heldOutput struct {
 	b      []byte
 }
 
-// enterHoldLimit is the most output held before a process enters. Past it,
-// what is held is passed on as it is and no marker is looked for: nothing
-// but enterScript's own output comes before the marker, and that is short.
-const enterHoldLimit = 64 << 10
+// enterHoldLimit is the most output, of both streams, held before a process
+// enters. Nothing but enterScript's own output comes before the marker, and
+// that is short, so a stream past it with no marker has lost its head.
+const enterHoldLimit = 1 << 20
 
 // startProcess starts argv in the sandbox, in cwd, with pipes and stdin
 // open, named name where it is not empty. The process outlives ctx, which
@@ -250,7 +254,7 @@ func (p *process) follow(ctx context.Context, cursor *string) (ended, progressed
 	}()
 	resp, err := p.api.toolboxCall(ctx, p.sandbox, p.base, http.MethodGet, "/processes/"+url.PathEscape(p.id)+"/logs", query, header, nil)
 	if _, code := statusOf(err); code == "CURSOR_EXPIRED" || code == "INVALID_CURSOR" {
-		p.err = fmt.Errorf("daytona: process %s: output it wrote was evicted before it was read (Daytona keeps 8 MiB of a process's output): %w", p.id, err)
+		p.err = p.evicted(err)
 		return true, false, nil
 	}
 	if err != nil {
@@ -301,6 +305,9 @@ func (p *process) follow(ctx context.Context, cursor *string) (ended, progressed
 			case "stderr":
 				p.output(false, b)
 			}
+			if p.err != nil {
+				return true, progressed, nil
+			}
 			progressed = true
 		case "state":
 			if ev.State == "terminal" {
@@ -323,6 +330,16 @@ func (p *process) follow(ctx context.Context, cursor *string) (ended, progressed
 		return false, progressed, fmt.Errorf("daytona: process %s: its output stream: %w", p.id, err)
 	}
 	return false, progressed, fmt.Errorf("daytona: process %s: its output stream ended before the process did", p.id)
+}
+
+// evicted is the failure of a process whose output Daytona dropped before
+// it was read.
+func (p *process) evicted(cause error) error {
+	err := fmt.Errorf("daytona: process %s: output it wrote was evicted before it was read (Daytona keeps 8 MiB of a process's output)", p.id)
+	if cause != nil {
+		err = fmt.Errorf("%w: %w", err, cause)
+	}
+	return err
 }
 
 // ended records the process's end, once its stream's eof is read: an exit
@@ -354,15 +371,17 @@ func (p *process) output(stdout bool, b []byte) {
 	if stdout {
 		p.heldOut = append(p.heldOut, b...)
 	}
+	p.heldSize += len(b)
 	at := bytes.Index(p.heldOut, []byte(enteredMarker))
-	if at < 0 && len(p.heldOut) <= enterHoldLimit {
+	if at < 0 {
+		if p.heldSize > enterHoldLimit {
+			p.held, p.heldOut = nil, nil
+			p.err = p.evicted(nil)
+		}
 		return
 	}
 	// The marker's bytes are cut from stdout wherever its frames split it.
 	cut, cutEnd := at, at+len(enteredMarker)
-	if at < 0 {
-		cut, cutEnd = 0, 0
-	}
 	p.entered = true
 	pos := 0
 	for _, h := range p.held {
@@ -420,6 +439,7 @@ func (p *process) Write(b []byte) (int, error) {
 	for len(b) > 0 {
 		chunk := b[:min(len(b), stdinChunk)]
 		if err := p.stdin(stdinRequest{Data: base64.StdEncoding.EncodeToString(chunk), Encoding: "base64"}); err != nil {
+			p.cut(err)
 			return n, err
 		}
 		n += len(chunk)
@@ -433,11 +453,35 @@ func (p *process) Write(b []byte) (int, error) {
 func (p *process) CloseStdin() error {
 	p.writeMu.Lock()
 	defer p.writeMu.Unlock()
+	if lost := p.lost.Load(); lost != nil {
+		return *lost
+	}
 	err := p.stdin(stdinRequest{EOF: true})
-	if _, code := statusOf(err); code == "PROCESS_TERMINAL" || code == "STDIN_CLOSED" {
+	if stdinOver(err) {
 		return nil
 	}
+	if err != nil {
+		p.cut(err)
+	}
 	return err
+}
+
+// stdinOver is a stdin call refused because the process takes no more.
+func stdinOver(err error) bool {
+	_, code := statusOf(err)
+	return code == "PROCESS_TERMINAL" || code == "STDIN_CLOSED"
+}
+
+// cut ends a process whose stdin could not be delivered whole: it is killed
+// before it can read an end of input and succeed on part of its input, and
+// Wait fails with err. One that already exited, or was killed, or takes no
+// more, is left as it is.
+func (p *process) cut(err error) {
+	if stdinOver(err) || p.exited.Load() || p.killed.Load() {
+		return
+	}
+	p.lost.Store(&err)
+	_ = p.Kill()
 }
 
 func (p *process) stdin(req stdinRequest) error {
@@ -528,6 +572,9 @@ func (l *lockedWriter) Write(b []byte) (int, error) {
 // must be read, or the process's reader waits on it.
 func (p *process) result() (int, error) {
 	<-p.done
+	if lost := p.lost.Load(); lost != nil {
+		return -1, fmt.Errorf("daytona: process %s: its stdin did not all reach it: %w", p.id, *lost)
+	}
 	if p.err != nil {
 		return -1, p.err
 	}

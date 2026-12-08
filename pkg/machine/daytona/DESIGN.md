@@ -4,7 +4,7 @@ A driver for Daytona's v2 platform (`https://api.daytona.com`), on which
 every Linux sandbox is a Firecracker microVM. It runs on every host OS: the
 hypervisor is Daytona's (ADR 26-11-03-676). ADR
 [26-12-03-271](../../../docs/adr/26-12-03-271-a-daytona-vm-is-a-v2-linux-sandbox-running-systemd-as-archil-does.md)
-(Proposed) records the decisions; this file records how they are carried out
+records the decisions; this file records how they are carried out
 and what was seen on Daytona.
 
 Its first version (#263 before Dec 5, 2026) called Daytona's v0 API
@@ -15,13 +15,16 @@ driver was rewritten on it, along archil's lines.
 
 ## How a VM is kept
 
-- **A VM is a persistent sandbox** labeled `ai.discobox.vm.pool` and
-  `ai.discobox.vm.instance`, and named `dvm-<pool>--<name>` for someone
-  reading the dashboard (`names.go`). Daytona keeps labels but no name
-  unique (two creates of one name both succeeded, Dec 5, 2026), so the
-  oldest live sandbox labeled for a VM is the VM (`vms`), as on archil, and
-  a create that finds an older one once it has made its own gives way
-  (`ErrExists`) and removes its own.
+- **A VM is a persistent sandbox** labeled `ai.discobox.vm.region` (the
+  configured region, so one pool in two regions is two sets of VMs),
+  `ai.discobox.vm.pool`, and `ai.discobox.vm.instance`, and named
+  `dvm-<pool>--<name>` (`names.go`). Daytona keeps no label or name unique
+  (two creates of one name both succeeded, Dec 5, 2026), so `resolve` picks
+  the VM: the oldest settled sandbox (made, or a published fork) of the
+  latest commit generation. A create that finds another once it has made its
+  own gives way (`ErrExists`) and removes its own. A create that fails
+  without Daytona refusing it is replayed by its idempotency key, to learn
+  the sandbox and remove it.
 - **Persistent**, because Daytona stops, starts, pauses, and forks only a
   persistent Linux sandbox, and keeps its disk across a stop.
 - **A lifecycle on every sandbox** (`vmLifecycle`). With none, Daytona
@@ -44,12 +47,22 @@ driver was rewritten on it, along archil's lines.
   deletes the sandbox, so the committed VM has an identity of its own and a
   service token from before reaches a sandbox gone (see URLs). A VM created
   from it is a fork of its disk too, which stands on its own: the committed
-  VM was deleted with its fork booting as before. Two commits of one VM
+  VM was deleted with its fork booting as before.
+  Everything up to the old sandbox's delete is done within `commitWindow`
+  (10 min): a fork that much older than a commit's own, by Daytona's
+  `created_at`, is of a commit that ended or whose process died, so it wins
+  no election and is removed (`TestACommitWhoseProcessDiedDoesNotBlockTheVM`).
+  Until the window passes, a dead commit's fork still makes a commit of the
+  VM fail. Just before the delete the old sandbox and the fork are read
+  again: a VM started since is not deleted
+  (`TestACommitNeverDeletesAVMStartedUnderIt`). Two commits of one VM
   each fork it, and the oldest fork by the listing is elected while the old
   sandbox stands. Daytona has no compare-and-set, so a commit says where it
   is on its fork (`ai.discobox.vm.commit`), read by ID: `publishing` before
   it reads the old sandbox, then `published` once it has deleted it, or
-  `yielded` if it found it gone. Every commit waits while another fork is
+  `yielded` if it found it gone. Before that it reads the old sandbox while
+  its fork is still a candidate: gone already, the fork is removed, as no
+  recovery publishes a candidate (`bowOut`). Every commit waits while another fork is
   publishing, then takes the oldest published fork as the VM. Only a newer
   published fork, or a yielded or losing one, is removed, so the VM's disk
   always keeps a fork, every commit returns the same one, and a yielded
@@ -63,8 +76,14 @@ driver was rewritten on it, along archil's lines.
   prepared, counts once the sandbox it forked is gone, and from then its
   commit removes it only with the old sandbox read there. A losing fork is
   marked yielded before it is removed, and left for Destroy if that fails.
-  A commit that yields and then sees no fork published labels its fork
-  publishing again, as it was, so recovery can publish it. A commit that
+  A candidate that finds its source gone with no fork published, being
+  published, or abandoned was not beaten by another commit: the VM was
+  destroyed, and its fork goes (`TestADestroyDuringACommitRemovesTheVM`).
+  A publishing fork that yields and can't learn which fork is published is
+  labeled publishing again and kept, so recovery can publish it: a recovery
+  may already have, before the yielded label replaced that one
+  (`TestALateYieldKeepsTheForkARecoveryPublished`). A destroy removes it, as
+  it was listed before it was publishing. A commit that
   can't tell whether the old sandbox is still there keeps its fork, as it
   may be the VM's only disk, but labels it `abandoned`. While the old
   sandbox stands, an abandoned fork never counts, no election picks it and
@@ -105,7 +124,15 @@ driver was rewritten on it, along archil's lines.
   served). It lags: a sandbox made was listed about 4 s later, and one
   deleted listed for about 14 s more. A create, a commit, and a destroy wait
   for it (`waitListed`), and a call given an instance reads its sandbox by
-  ID first, which never lags (`sandboxOf`).
+  ID first, which never lags (`sandboxOf`). A page with nothing on it that
+  names another is followed.
+- **A fork has no labels until they are written**, since Daytona takes none
+  with a fork. One left so (a commit or a create from a VM cut short) is
+  found by `name_prefix`: `PoolResources` lists it under its VM's name and
+  `Destroy` of that name removes it (`TestAnUnlabeledForkIsFound`). It has
+  no region label, so every region of the pool finds it. `Destroy` also
+  looks again for forks of what it deleted, which a commit running beside
+  it may have made.
 
 ## The guest
 
@@ -128,7 +155,11 @@ driver was rewritten on it, along archil's lines.
   is opened again from its last cursor (`Last-Event-ID`), and one silent for
   20 s too, since one was seen to hang (`streamIdle`). Daytona keeps 8 MiB
   of a process's output; a reader that falls further behind fails rather
-  than lose bytes.
+  than lose bytes. A resumed stream is refused then, and a first read that
+  starts past the head lacks the enter marker every guest command writes
+  before its output, so it fails once 1 MiB has come without one
+  (`enterHoldLimit`, `TestEvictedOutputFailsTheProcess`). A write of stdin that fails kills the process before it can
+  read an end of input, and fails it.
 - **Copies** are tar over a process. A copy in is `copyin.Script` reading
   what `copyin.Stream` made of the tar, as boxd's and archil's (ADR
   26-12-03-849): tar is given no directory, so one the guest already had
@@ -140,7 +171,8 @@ driver was rewritten on it, along archil's lines.
   that Daytona might evict.
 - **The toolbox is called with a sandbox access token**, minted for that
   sandbox with the `toolbox` operation alone (`api.accessToken`), never with
-  the key. The toolbox's host is per region (`proxy.ash-1.us-east.daytona.app`
+  the key. It is kept only while the key source answers the key it was
+  minted with; the token a create answers is not used. The toolbox's host is per region (`proxy.ash-1.us-east.daytona.app`
   for us-east), named by the API; only Daytona's API host is sent the key.
 
 ## The edge
@@ -154,7 +186,10 @@ driver was rewritten on it, along archil's lines.
   made read running while its policy was pending with "waiting for running
   state (current status booting)" (Dec 8, 2026), and discobox's creates
   failed on "waiting for a live runner" while the driver took any error as
-  one. Only an `error` status is a policy Daytona failed to apply.
+  one. Only an `error` status is a policy Daytona failed to apply. A
+  stopped sandbox's policy waits for its start, so Start, and a create that
+  boots, wait for it applied once the toolbox answers, and accept nothing
+  else.
 - **Changing the fence** (`SetEgress`) writes a running VM's policy, and
   writes it again if Daytona failed to apply it before. It returns the
   rules once Daytona reports the revision written applied: an applied
@@ -165,7 +200,8 @@ driver was rewritten on it, along archil's lines.
   start, so a read-back then is what was asked for, not what holds. A
   paused VM is `ErrPaused` and a stopped one `ErrNotRunning`, with the
   policy left as it was, and a VM that stops before the revision applies
-  is `ErrNotRunning` too. The VM is resolved as every call resolves it,
+  is `ErrNotRunning` too. One read as starting just after a start is
+  running. The VM is resolved as every call resolves it,
   and its ID must be the one resolved: an ID of a fork that is no longer
   the VM, or none, is `ErrNotFound`, and a VM whose commit was interrupted
   is `ErrCommitInterrupted`. The fence at create and commit also takes an
@@ -188,7 +224,8 @@ driver was rewritten on it, along archil's lines.
 
 `PoolResources` lists the configured pool's sandboxes, every one with the
 pool's label that is not deleted: running, stopped, committed (a committed
-VM is its stopped sandbox), and one still being made, forked, or deleted.
+VM is its stopped sandbox), and one still being made, forked, or deleted,
+with the forks that have no labels.
 The images a base is pulled into belong to the Daytona project and are
 shared by every pool, so they are not listed. Checked on the fake only.
 
@@ -306,5 +343,17 @@ one paused again (`TestARunningOrResumedVMIsNotRestarted`). Not reported to
 Daytona yet.
 
 ## Not checked against Daytona
+
+The last live runs predate the changes of the final review (Dec 8, 2026),
+which the fake API alone has run:
+
+- The region label, and listing by `name_prefix`.
+- A create replayed by its idempotency key.
+- What a first read of evicted output answers: the driver assumes Daytona
+  drops the oldest bytes first, so the enter marker with them.
+- A start's fence waited for after its toolbox answers.
+- The commit window, and the reads before a commit's delete.
+
+And:
 
 - How a commit's fork and its delete fare under load, or with a large disk.

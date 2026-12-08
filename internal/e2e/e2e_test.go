@@ -910,21 +910,6 @@ func TestURL(t *testing.T) {
 			t.Fatalf("%s: exit 0, want refused\n%s", strings.Join(args, " "), out)
 		}
 	}
-	if e.caps.URLs.Ingress == machine.URLNever && e.caps.URLs.Pool == machine.URLNever {
-		// A driver that gives no URL in either scope
-		// refuses url, stopped or running, saying so.
-		for _, running := range []bool{false, true} {
-			if running {
-				e.ok("start", "svc")
-			}
-			for _, scope := range machine.URLScopes {
-				if out, code := e.run("url", "--scope", string(scope), "svc"); code == 0 || !strings.Contains(out, "gives none") {
-					t.Fatalf("url --scope %s svc on %s (running %v): exit %d, want refused\n%s", scope, tg.driver, running, code, out)
-				}
-			}
-		}
-		t.Skip("the driver gives no URL")
-	}
 	// stopped is what url --scope SCOPE answers while svc is stopped, on a
 	// driver whose URL outlives a stop.
 	stopped := map[machine.URLScope]string{}

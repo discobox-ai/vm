@@ -28,10 +28,24 @@ version's.
   on a fake that lags). Calls given an instance read its sandbox by ID
   first, which doesn't lag (`sandboxOf`); `Instance(name)` has only the
   listing.
-- **Names aren't unique.** Two creates of one name both made a sandbox. The
-  oldest live sandbox labeled for a VM is the VM, and a create that finds
-  an older one gives way and removes its own
-  (`TestASecondCreateOfANameGivesWay`).
+- **Names aren't unique.** Two creates of one name both made a sandbox.
+  `resolve` alone says which is the VM, and a create that finds another
+  gives way and removes its own (`TestASecondCreateOfANameGivesWay`).
+- **A commit survives being killed between any two calls.** Process death
+  labels nothing, so a rule that depends on a failing commit's label write
+  does not cover it: a dead commit's fork once won every later election.
+  A fork outlived by `commitWindow` loses, so every call up to the old
+  sandbox's delete runs under the window's context; one on the caller's
+  context breaks that (`TestACommitWhoseProcessDiedDoesNotBlockTheVM`).
+- **Think of Destroy beside Commit.** An old sandbox found gone may be a
+  destroyed VM, not another commit's delete. Keeping the fork then brought
+  a removed VM back, over a new one of its name
+  (`TestADestroyDuringACommitRemovesTheVM`).
+- **Anything that lists a VM's sandboxes to remove or inventory them looks
+  for unlabeled forks too** (`ofVM`, `leftovers`): a label listing alone
+  leaves them billed forever.
+- **One read of a status just after a start may say starting** (`sb.runs`,
+  `settled`). A check for `running` alone skipped a shutdown's flush.
 - **A commit forks, and deletes the original.** Daytona revokes no token it
   signs, so a committed VM kept as its own stopped sandbox would answer its
   old service tokens if it were started. Forking it gives it a sandbox the
@@ -42,7 +56,8 @@ version's.
   committed VM's old sandbox makes it 409, which fails.
 - **The key goes to Daytona's API alone.** The toolbox's host is per region
   and comes from the API, so it is called with a token minted for one
-  sandbox (`api.accessToken`), and the definition declares the key for
+  sandbox (`api.accessToken`), cached only with the key it was minted with,
+  and the definition declares the key for
   `api.daytona.com` alone (`TestTheKeyGoesWhereTheDefinitionSays`, whose
   fake refuses the key on its toolbox).
 - **Output streams resume.** A stream that breaks is opened again from its
@@ -50,6 +65,11 @@ version's.
   retries (`TestOutputStreamResumes`, `TestASilentProcessOutlivesTheIdleCut`).
   Daytona keeps 8 MiB of a process's output; past that a reader fails with
   `CURSOR_EXPIRED` rather than lose bytes.
+- **A fork that has been publishing is never removed because of what other
+  forks' labels do not say.** Any label write can land after a recovery's,
+  so a fork reading yielded, or none reading published, shows nothing about
+  where the disk is. Only a candidate, which no recovery publishes, goes on
+  that inference (`bowOut`, `TestALateYieldKeepsTheForkARecoveryPublished`).
 - **A failed commit never blocks a later one.** A commit that keeps its
   fork, because it couldn't read the old sandbox, or because its delete of
   the old sandbox failed and the old sandbox is gone or can't be read,

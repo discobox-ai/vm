@@ -119,12 +119,13 @@ func (d *Driver) setFence(ctx context.Context, id string, fence *machine.Egress)
 			return nil, err
 		}
 	}
-	return d.waitFence(ctx, id, fence)
+	return d.waitFence(ctx, id, fence, false)
 }
 
 // waitFence waits until the sandbox's policy is applied, and checks it
-// holds fence.
-func (d *Driver) waitFence(ctx context.Context, id string, fence *machine.Egress) (*machine.Egress, error) {
+// holds fence. With booted, the caller has the sandbox running and the
+// fence must be applied to it: no read of it as stopped stands in.
+func (d *Driver) waitFence(ctx context.Context, id string, fence *machine.Egress, booted bool) (*machine.Egress, error) {
 	ctx, cancel := context.WithTimeout(ctx, fenceLimit)
 	defer cancel()
 	for {
@@ -139,13 +140,13 @@ func (d *Driver) waitFence(ctx context.Context, id string, fence *machine.Egress
 		// status is a policy Daytona failed to apply.
 		failed := p.Status == "error"
 		switch {
-		case failed && !stopped(ctx, d.api, id):
+		case failed && (booted || !stopped(ctx, d.api, id)):
 			return nil, fmt.Errorf("daytona: the fence was not applied: %s", p.Error)
-		case failed || p.Status != "applied" && stopped(ctx, d.api, id):
+		case !booted && (failed || p.Status != "applied" && stopped(ctx, d.api, id)):
 			// Daytona applies a policy only to a running sandbox, and to a
 			// stopped one at its next start ("waiting for running state
 			// (current status stopped)", Dec 5, 2026), which Start waits
-			// for. Until then the policy asked for is what it holds.
+			// for (booted). Until then the policy asked for is what it holds.
 			got := fenceOf(p.Desired)
 			if !sameRules(p.Desired, rulesOf(fence)) {
 				return got, fmt.Errorf("daytona: fenced to %v, and Daytona was asked for %v", fence, got)
@@ -286,6 +287,10 @@ func (d *Driver) SetEgress(ctx context.Context, inst machine.Instance, egress ma
 		return machine.Egress{}, fmt.Errorf("daytona: VM %s: %w", inst.Name, machine.ErrNotFound)
 	}
 	sb, err := d.sandboxOf(ctx, inst)
+	if err == nil {
+		// One read as starting just after a start is running.
+		sb, err = d.settled(ctx, sb)
+	}
 	switch {
 	case err != nil:
 		return machine.Egress{}, err
@@ -329,9 +334,9 @@ func (d *Driver) awaitApplied(ctx context.Context, id string, want *networkRules
 		if err != nil {
 			return nil, err
 		}
-		switch sb.Status {
-		case statusRunning:
-		case statusPaused, statusPausing:
+		switch {
+		case sb.runs():
+		case sb.Status == statusPaused || sb.Status == statusPausing:
 			return nil, fmt.Errorf("the sandbox paused before Daytona applied the fence: %w", machine.ErrPaused)
 		default:
 			return nil, fmt.Errorf("the sandbox is %s, and Daytona applied no fence: %w", sb.Status, machine.ErrNotRunning)

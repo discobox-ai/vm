@@ -313,7 +313,7 @@ func (m *guestMachine) Shutdown(ctx context.Context, reboot bool) error {
 	if err != nil && !isNotFound(err) {
 		return fmt.Errorf("daytona: %s: %w", m.name, err)
 	}
-	if err == nil && sb.Status == statusRunning {
+	if err == nil && sb.runs() {
 		if err := m.halt(ctx); err != nil {
 			return err
 		}
@@ -482,7 +482,7 @@ func (m *guestMachine) finish(err error) {
 func (m *guestMachine) Kill(ctx context.Context) error {
 	m.watched()
 	m.killed.Store(true)
-	if sb, err := m.api.sandbox(ctx, m.id); err == nil && sb.Status == statusRunning {
+	if sb, err := m.api.sandbox(ctx, m.id); err == nil && sb.runs() {
 		m.haltQuietly(ctx)
 	}
 	if err := m.stopSandbox(ctx); err != nil {

@@ -225,7 +225,8 @@ containers are `dvm-<pool>--...`, docker's committed images
 a local driver records it in each `instance.json`. `--` cannot occur
 in a pool, so a name belongs to exactly one pool.
 
-A driver whose configuration names a region (boxd's and archil's `region`)
+A driver whose configuration names a region (boxd's, archil's, and daytona's
+`region`)
 is also made for one region, and lists and makes only that region's VMs:
 the same pool in two regions is two sets of VMs that share a name, and
 neither lists the other's. The region a driver lists is the one its

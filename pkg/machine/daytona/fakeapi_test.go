@@ -22,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -93,6 +94,14 @@ type fakeAPI struct {
 	// holdLabels, if set, is called with a sandbox's ID before its labels
 	// are set, f.mu not held: a test holds a label write there.
 	holdLabels func(id string)
+	// evictedHead drops the head of every entered process's output, its
+	// enteredMarker with it, as a first read past Daytona's retention would.
+	evictedHead atomic.Bool
+	// dropCreate makes the next create's sandbox and answers it 503, and
+	// failStdin refuses every write of stdin data after the first.
+	dropCreate, failStdin atomic.Bool
+	// emptyFirstPage answers a search's first page empty, with a cursor.
+	emptyFirstPage atomic.Bool
 	// lastCreated is the newest sandbox's creation time (createdAt).
 	lastCreated time.Time
 	// hideFromSearch, if set, leaves each sandbox it reports out of the
@@ -122,15 +131,17 @@ type fakeAPI struct {
 type fakeRequest struct{ host, path, auth string }
 
 type fakeSandbox struct {
-	id, name   string
-	status     string
-	labels     map[string]string
-	root       string
-	cores      float64
-	memoryMiB  uint64
-	created    time.Time
-	deleted    time.Time
-	listedFrom time.Time
+	// idempotency is the key it was created with.
+	idempotency string
+	id, name    string
+	status      string
+	labels      map[string]string
+	root        string
+	cores       float64
+	memoryMiB   uint64
+	created     time.Time
+	deleted     time.Time
+	listedFrom  time.Time
 	// lastListed is the sandbox as the listing shows it while it lags a
 	// delete.
 	lastListed string
@@ -408,6 +419,13 @@ func (f *fakeAPI) createSandbox(w http.ResponseWriter, r *http.Request) {
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	// A create replayed by its key answers the sandbox it made.
+	for _, s := range f.sandboxes {
+		if s.idempotency == req.IdempotencyKey {
+			reply(w, http.StatusAccepted, map[string]any{"id": s.id, "status": s.status, "toolbox_proxy_url": f.srv.URL + "/toolbox", "access_token": nil})
+			return
+		}
+	}
 	image := fakeDefaultImage
 	if req.Image != "" {
 		i := slices.IndexFunc(f.images, func(img *fakeImage) bool { return img.id == req.Image || img.name == req.Image })
@@ -430,7 +448,7 @@ func (f *fakeAPI) createSandbox(w http.ResponseWriter, r *http.Request) {
 		id: "sbx_" + randomHex(8), name: req.Name, status: statusRunning, labels: req.Labels, root: root,
 		cores: req.CoresMax, memoryMiB: req.MemoryMaxMiB, created: now, listedFrom: now.Add(f.lag),
 		gateways: map[uint32]string{}, lifecycle: req.Lifecycle, deaf: f.takeDeaf(),
-		staleNext: f.staleStarts,
+		staleNext: f.staleStarts, idempotency: req.IdempotencyKey,
 	}
 	if s.cores == 0 {
 		s.cores = 1
@@ -447,6 +465,10 @@ func (f *fakeAPI) createSandbox(w http.ResponseWriter, r *http.Request) {
 		s.labels = map[string]string{}
 	}
 	f.sandboxes = append(f.sandboxes, s)
+	if f.dropCreate.CompareAndSwap(true, false) {
+		fail(w, http.StatusServiceUnavailable, "UNAVAILABLE", "try again later")
+		return
+	}
 	t := &fakeToken{sandbox: s.id, secret: "tbx_" + randomHex(16), toolbox: true, expires: now.Add(time.Hour)}
 	f.tokens = append(f.tokens, t)
 	reply(w, http.StatusAccepted, map[string]any{
@@ -503,13 +525,17 @@ func (f *fakeAPI) searchSandboxes(w http.ResponseWriter, r *http.Request) {
 			}
 			v["status"] = s.lastListed
 		}
-		ok := true
+		ok := strings.HasPrefix(s.name, r.URL.Query().Get("name_prefix"))
 		for k, val := range want {
 			ok = ok && s.labels[k] == val
 		}
 		if ok {
 			match = append(match, v)
 		}
+	}
+	if f.emptyFirstPage.Load() && r.URL.Query().Get("cursor") == "" {
+		reply(w, http.StatusOK, map[string]any{"sandboxes": []any{}, "next_cursor": "0"})
+		return
 	}
 	// A page is the smaller of the request's limit and the fake's page
 	// size. The cursor counts the sandboxes before it, the cautious model of
@@ -1209,7 +1235,12 @@ func (f *fakeAPI) processStdin(w http.ResponseWriter, r *http.Request) {
 	if req.Data != "" {
 		f.mu.Lock()
 		f.stdinCalls++
+		first := f.stdinCalls == 1
 		f.mu.Unlock()
+		if f.failStdin.Load() && !first {
+			fail(w, http.StatusServiceUnavailable, "UNAVAILABLE", "try again later")
+			return
+		}
 		b, err := base64.StdEncoding.DecodeString(req.Data)
 		if err != nil || req.Encoding != "base64" {
 			fail(w, http.StatusBadRequest, "BAD_REQUEST", "the fake takes base64 alone")
@@ -1330,7 +1361,11 @@ func (f *fakeAPI) run(ctx context.Context, s *fakeSandbox, req startRequest, std
 		_, _ = io.WriteString(stderr, "systemd is not running in the guest")
 		return 125, nil
 	}
-	_, _ = io.WriteString(stdout, enteredMarker)
+	if f.evictedHead.Load() {
+		_, _ = stdout.Write(bytes.Repeat([]byte("x"), enterHoldLimit+1))
+	} else {
+		_, _ = io.WriteString(stdout, enteredMarker)
+	}
 	arg := func() string { return guest.Resolve(root, argv[len(argv)-1]) }
 	switch {
 	case isScript(argv, infoScript):

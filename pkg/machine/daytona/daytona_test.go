@@ -165,7 +165,7 @@ func TestASecondCreateOfANameGivesWay(t *testing.T) {
 	// a racing create's would be.
 	f.lag = 200 * time.Millisecond
 	older := &fakeSandbox{id: "sbx_older", name: "dvm-p--a", status: statusStopped, root: t.TempDir(),
-		labels: map[string]string{labelPool: "p", labelInstance: "a"}, cores: 1, memoryMiB: 1024,
+		labels: map[string]string{labelRegion: d.region, labelPool: "p", labelInstance: "a"}, cores: 1, memoryMiB: 1024,
 		created: time.Now().Add(-time.Minute), listedFrom: time.Now().Add(100 * time.Millisecond), gateways: map[uint32]string{}}
 	f.mu.Lock()
 	f.sandboxes = append(f.sandboxes, older)
@@ -639,7 +639,7 @@ func TestADelayedCommitYields(t *testing.T) {
 
 // TestAYieldThatSeesNothingPublishedKeepsItsForkForRecovery: the newer
 // commit deletes the old sandbox and its published write is refused, so it
-// is interrupted; the older, held until then, finds the old sandbox gone,
+// is interrupted; the older, publishing and held until then, finds the old sandbox gone,
 // yields, and times out waiting for a published fork. Its fork, fully
 // prepared, is labeled publishing again, so recovery through the engine
 // publishes it, and it alone is left, with the VM's disk.
@@ -648,9 +648,22 @@ func TestAYieldThatSeesNothingPublishedKeepsItsForkForRecovery(t *testing.T) {
 	settleLimit = 500 * time.Millisecond
 	t.Cleanup(func() { settleLimit = old })
 	c := newCommitRace(t)
-	refused := newGate()
+	// Both are elected, and the older is publishing, before the newer
+	// deletes the old sandbox.
+	newerRead, olderElected, refused := newGate(), newGate(), newGate()
+	var held sync.Once
 	c.f.holdLabels = func(id string) {
 		if id == c.forks(1)[0] {
+			held.Do(newerRead.wait)
+		}
+	}
+	commitStep = func(step, fork string) {
+		switch {
+		case step == "read" && fork != c.forks(1)[0]:
+			newerRead.open()
+			olderElected.wait()
+		case step == "elected" && fork == c.forks(1)[0]:
+			olderElected.open()
 			refused.wait()
 		}
 	}
@@ -670,6 +683,7 @@ func TestAYieldThatSeesNothingPublishedKeepsItsForkForRecovery(t *testing.T) {
 	c.f.mu.Lock()
 	c.f.failLabels, c.f.holdLabels = nil, nil
 	c.f.mu.Unlock()
+	commitStep = func(_, _ string) {}
 	older := c.forks(2)[0]
 	e := &engine.Engine{Driver: c.d, Pool: "p"}
 	inst, err := e.Get(t.Context(), "a")
@@ -723,23 +737,33 @@ func TestACommitThatGivesWayAfterPublishingKeepsItsFork(t *testing.T) {
 func TestThreeCommitsReturnThePublishedFork(t *testing.T) {
 	for range 3 {
 		c := newCommitRace(t)
-		newestPublished, middleElected := newGate(), newGate()
+		// All three are elected, each older one while the newer's labels
+		// are not yet written, and are publishing before the newest deletes
+		// the old sandbox.
+		newestRead, middleElected, olderElected, newestPublished := newGate(), newGate(), newGate(), newGate()
 		bothYielded := meet(2)
 		c.f.holdLabels = func(id string) {
 			switch id {
 			case c.forks(1)[0]:
 				middleElected.wait()
 			case c.forks(2)[1]:
-				newestPublished.wait()
+				newestRead.wait()
 			}
 		}
 		commitStep = func(step, fork string) {
 			forks := c.forks(3)
 			switch {
-			case step == "published" && fork == forks[2]:
-				newestPublished.open()
+			case step == "read" && fork == forks[2]:
+				newestRead.open()
+				olderElected.wait()
 			case step == "elected" && fork == forks[1]:
 				middleElected.open()
+				newestPublished.wait()
+			case step == "elected" && fork == forks[0]:
+				olderElected.open()
+				newestPublished.wait()
+			case step == "published" && fork == forks[2]:
+				newestPublished.open()
 			case step == "yielded":
 				bothYielded()
 			}
