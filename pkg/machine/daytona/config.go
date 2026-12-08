@@ -28,8 +28,9 @@ type Config struct {
 	// Region is the Daytona region a new sandbox is made in (region_id),
 	// such as us-east, or earth for anywhere: GET /regions lists them. It
 	// is required, as archil's and boxd's are, so where a VM is billed is
-	// never a default that changed. It does not scope a pool: a project's
-	// sandboxes are listed in every region.
+	// never a default that changed. It scopes the pool too: a sandbox is
+	// labeled with the region, and a driver sees only its own region's
+	// VMs.
 	Region string `json:"region,omitempty"`
 	// BaseURL is an API in place of Daytona's, for a test. It is sent the
 	// key.
