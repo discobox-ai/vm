@@ -9,8 +9,8 @@
 // do:
 //
 //   - **The driver's scope.** The served driver is made for one pool, and
-//     every name a call carries is resolved in it, by the server: a caller
-//     names VMs, never IDs or paths, so it reaches nothing outside the pool.
+//     every name a call carries is resolved in it by the server. A fence
+//     update also checks an ID against the resolved VM as a precondition.
 //   - **An allow-list** of operations (Op) and of the fields a create may
 //     set (Field). Anything not listed is refused (ErrRefused), and so is a
 //     field the protocol does not know. Capabilities are reported narrowed
@@ -41,6 +41,7 @@
 //	POST   /v1/vms/{name}/pause     Machine.Pause
 //	POST   /v1/vms/{name}/commit    Driver.Commit
 //	POST   /v1/vms/{name}/upgrade   Driver.Upgrade, from a VM named in the body
+//	PUT    /v1/vms/{name}/egress    Driver.SetEgress with an ID precondition
 //	GET    /v1/vms/{name}/service   Driver.Service
 //	GET    /v1/vms/{name}/guest     101 disco-vm-guest, then the agent's protocol (guest.Relay)
 //	GET    /v1/vms/{name}/dial      ?port=N → 101 disco-vm-dial, then the guest port's stream
@@ -115,12 +116,14 @@ const (
 	// host is the serving driver's (machine.Config.Host), which a client
 	// never names.
 	OpReach Op = "reach"
+	// OpSetEgress changes an existing VM's egress fence.
+	OpSetEgress Op = "set-egress"
 )
 
 // Ops is every operation, in the order the protocol lists them.
 var Ops = []Op{
 	OpCapabilities, OpCreate, OpGet, OpList, OpRemove, OpStart, OpState, OpStop,
-	OpPause, OpService, OpExec, OpCopy, OpInfo, OpDial, OpCommit, OpUpgrade, OpReach,
+	OpPause, OpService, OpExec, OpCopy, OpInfo, OpDial, OpCommit, OpUpgrade, OpReach, OpSetEgress,
 }
 
 // Field is a field of machine.InstanceSpec a client may set at create
@@ -308,3 +311,10 @@ const (
 	// dialUpgrade is the Upgrade token of a connection to a guest port.
 	dialUpgrade = "disco-vm-dial"
 )
+
+// setEgressRequest carries an ID precondition. The server finds the VM by
+// its pool-scoped name before checking that ID.
+type setEgressRequest struct {
+	ID     string          `json:"id"`
+	Egress *machine.Egress `json:"egress"`
+}

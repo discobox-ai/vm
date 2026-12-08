@@ -356,7 +356,7 @@ func (d *Driver) Create(ctx context.Context, spec machine.InstanceSpec) (machine
 	if spec.Egress != nil {
 		// Neither create takes an allowlist, and the machine runs until it
 		// is set, so it is set before anything else.
-		err = fresh.step(ctx, func() error { return fence(ctx, api, vm, *spec.Egress) })
+		err = fresh.step(ctx, func() error { _, err := fence(ctx, api, vm, *spec.Egress); return err })
 	}
 	if err == nil && restore && len(spec.Networks) > 0 {
 		// A restore takes no networks of its own. It is isolated, so it has
@@ -460,22 +460,47 @@ func (m *newlyMade) step(ctx context.Context, do func() error) error {
 	}
 }
 
-// fence sets the machine's egress allowlist, and reads it back: a machine
-// boxd does not report fenced as asked is not one to hand out. An empty
-// Allow is boxd's ["none"], since boxd's empty allowlist is none at all.
-func fence(ctx context.Context, api boxdapi.BoxdApiClient, vm string, egress machine.Egress) error {
+// SetEgress replaces a machine's allowlist without changing its state or
+// network membership.
+func (d *Driver) SetEgress(ctx context.Context, inst machine.Instance, egress machine.Egress) (machine.Egress, error) {
+	if !d.Capabilities().Fences(&egress) || (d.host != nil && len(egress.Allow) != 0) || slices.Contains(egress.Allow, "none") {
+		return machine.Egress{}, fmt.Errorf("boxd: fence VM %s: %w", inst.Name, machine.ErrUnsupported)
+	}
+	if inst.Pool != d.pool || machine.ValidateName(inst.Name) != nil {
+		return machine.Egress{}, fmt.Errorf("boxd: VM %s: %w", inst.Name, machine.ErrNotFound)
+	}
+	api, err := d.api.API(ctx)
+	if err != nil {
+		return machine.Egress{}, err
+	}
+	vm, err := machineNamed(ctx, api, d.machineName(inst.Name))
+	if err != nil {
+		return machine.Egress{}, err
+	}
+	if vm == nil || vm.GetVmId() != inst.ID {
+		err := fmt.Errorf("boxd: VM %s: %w", inst.Name, machine.ErrNotFound)
+		return machine.Egress{}, d.refuseCommitted(ctx, api, inst, err)
+	}
+	return fence(ctx, api, vm.GetVmId(), egress)
+}
+
+// fence writes the allowlist and verifies it against the provider's read-back.
+// An empty Allow is boxd's ["none"], since an empty allowlist is unrestricted.
+func fence(ctx context.Context, api boxdapi.BoxdApiClient, vm string, egress machine.Egress) (machine.Egress, error) {
 	want := allowlist(egress)
 	if _, err := api.SetVmEgressAllow(ctx, &boxdapi.SetVmEgressAllowRequest{Vm: vm, Entries: want}); err != nil {
-		return fmt.Errorf("boxd: fence %s's egress to %q: %w", vm, want, err)
+		return machine.Egress{}, fmt.Errorf("boxd: fence %s's egress to %q: %w", vm, want, err)
 	}
 	info, err := api.GetVm(ctx, &boxdapi.GetVmRequest{VmId: vm})
 	if err != nil {
-		return fmt.Errorf("boxd: read back %s's egress: %w", vm, err)
+		return machine.Egress{}, fmt.Errorf("boxd: read back %s's egress: %w", vm, err)
 	}
-	if got := info.GetEgressAllow(); !sameEntries(got, want) {
-		return fmt.Errorf("boxd: %s's egress is %q, not the %q asked for", vm, got, want)
+	got := info.GetEgressAllow()
+	if !sameEntries(got, want) {
+		return machine.Egress{}, fmt.Errorf("boxd: %s's egress is %q, not the %q asked for", vm, got, want)
 	}
-	return nil
+	// A nonempty, matching provider list always decodes to a fence.
+	return *egressOf(got), nil
 }
 
 // allowlist is a fence as boxd's entries.

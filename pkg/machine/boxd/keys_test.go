@@ -12,6 +12,8 @@ import (
 	"github.com/discobox-ai/vm/pkg/engine"
 	"github.com/discobox-ai/vm/pkg/machine"
 	"github.com/discobox-ai/vm/pkg/machine/boxd/internal/boxdapi"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // TestAnAPIKeyCannotIssue: boxd refuses key management to an API key, which
@@ -228,5 +230,53 @@ func TestDebugHidesAKeysSecret(t *testing.T) {
 	}
 	if resp.GetApiKey() != "bxd_very-secret" {
 		t.Fatal("debugText changed the answer")
+	}
+}
+
+func TestSetEgress(t *testing.T) {
+	d, fake := fakeDriver(t, t.TempDir())
+	ctx := t.Context()
+	inst, err := d.Create(ctx, machine.InstanceSpec{
+		Name: "dev", Bare: true, Networks: []string{"pool"},
+		Egress: &machine.Egress{Allow: []string{"old.example.com"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.Destroy(context.Background(), inst) })
+	state, err := d.State(ctx, inst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := machine.Egress{Allow: []string{"new.example.com"}}
+	fake.egressRefused.Store(true)
+	if _, err := d.SetEgress(ctx, inst, want); status.Code(err) != codes.Unavailable {
+		t.Fatalf("provider error was lost: %v", err)
+	}
+	fake.egressRefused.Store(false)
+	fake.egressIgnored.Store(true)
+	if _, err := d.SetEgress(ctx, inst, want); err == nil {
+		t.Fatal("unchanged provider policy was accepted as a successful update")
+	}
+	fake.egressIgnored.Store(false)
+	closed := machine.Egress{Allow: want.Allow, CloseDNS: true}
+	if _, err := d.SetEgress(ctx, inst, closed); !errors.Is(err, machine.ErrUnsupported) {
+		t.Errorf("allowlist with DNS closed: %v", err)
+	}
+	foreign := inst
+	foreign.Pool = "other"
+	if _, err := d.SetEgress(ctx, foreign, want); !errors.Is(err, machine.ErrNotFound) {
+		t.Errorf("changing a foreign VM: %v", err)
+	}
+	got, err := d.SetEgress(ctx, inst, want)
+	if err != nil || !slices.Equal(got.Allow, want.Allow) || got.CloseDNS {
+		t.Fatalf("fence read back: %+v, %v", got, err)
+	}
+	after, err := d.Instance(ctx, inst.Name)
+	if err != nil || after.ID != inst.ID || after.Bare != inst.Bare || !slices.Equal(after.Networks, inst.Networks) {
+		t.Fatalf("changed machine or networks: %+v, %v", after, err)
+	}
+	if after, err := d.State(ctx, inst); err != nil || after != state {
+		t.Fatalf("changed power state from %s to %s: %v", state, after, err)
 	}
 }

@@ -244,4 +244,8 @@ Daytona yet.
 
 ## Not checked against Daytona
 
+- An in-place fence update (`SetEgress`, ADR 26-12-08-374). Daytona replaces
+  a sandbox's network policy, which `setFence` uses at create and commit,
+  but an update of a running sandbox's, read back and verified, is not
+  checked, so `SetEgress` returns `ErrUnsupported` for now.
 - How a commit's fork and its delete fare under load, or with a large disk.

@@ -243,3 +243,11 @@ func (d *Driver) Service(ctx context.Context, inst machine.Instance) (machine.Se
 	}
 	return service, nil
 }
+
+// SetEgress returns ErrUnsupported for now. Daytona replaces a sandbox's
+// network policy (setFence), and applies it to a running sandbox, but an
+// update of a running sandbox's fence in place, read back and verified as
+// ADR 26-12-08-374 asks, has not been checked against Daytona yet.
+func (*Driver) SetEgress(context.Context, machine.Instance, machine.Egress) (machine.Egress, error) {
+	return machine.Egress{}, machine.ErrUnsupported
+}

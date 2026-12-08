@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -701,5 +702,52 @@ func TestReach(t *testing.T) {
 	c = client(t, serve(t, driver, served.Options{Version: "v1", Allow: ops}), "v1")
 	if _, err := c.Reach(ctx, inst); !errors.Is(err, served.ErrRefused) {
 		t.Fatalf("a reach with OpReach unlisted: %v, not ErrRefused", err)
+	}
+}
+
+type egressDriver struct {
+	machine.Driver
+	updated atomic.Pointer[machine.Instance]
+}
+
+func (d *egressDriver) SetEgress(_ context.Context, inst machine.Instance, egress machine.Egress) (machine.Egress, error) {
+	d.updated.Store(&inst)
+	return egress, nil
+}
+
+func TestSetEgressRequiresAnExplicitGrantAndThePoolInstance(t *testing.T) {
+	ctx := t.Context()
+	driver := &egressDriver{Driver: fakeDriver(t, agent(t), t.TempDir(), "p")}
+	inst, err := driver.Create(ctx, machine.InstanceSpec{Name: "m"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = driver.Destroy(context.Background(), inst) })
+	want := machine.Egress{Allow: []string{"new.example.com"}, CloseDNS: true}
+	denied := client(t, serve(t, driver, served.Options{
+		Version: "v1", Allow: []served.Op{served.OpCapabilities, served.OpGet},
+		Fields: []served.Field{served.FieldEgress},
+	}), "v1")
+	if _, err := denied.SetEgress(ctx, inst, want); !errors.Is(err, served.ErrRefused) {
+		t.Fatalf("without OpSetEgress: %v", err)
+	}
+
+	c := client(t, serve(t, driver, served.Options{
+		Version: "v1", Allow: []served.Op{served.OpCapabilities, served.OpSetEgress},
+	}), "v1")
+	stale := inst
+	stale.ID = "replaced"
+	if _, err := c.SetEgress(ctx, stale, want); !errors.Is(err, machine.ErrNotFound) {
+		t.Fatalf("with another instance ID: %v", err)
+	}
+	if driver.updated.Load() != nil {
+		t.Fatal("a refused request reached the driver")
+	}
+	got, err := c.SetEgress(ctx, inst, want)
+	if err != nil || !slices.Equal(got.Allow, want.Allow) || !got.CloseDNS {
+		t.Fatalf("fence read back: %+v, %v", got, err)
+	}
+	if updated := driver.updated.Load(); updated == nil || updated.ID != inst.ID || updated.Pool != inst.Pool {
+		t.Fatalf("changed a different instance: %+v", updated)
 	}
 }

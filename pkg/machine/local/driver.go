@@ -1035,3 +1035,8 @@ func checkForwards(name, pool string, forwards []machine.Forward) error {
 	}
 	return nil
 }
+
+// SetEgress returns ErrUnsupported because a local VM’s network is set at boot.
+func (*Driver) SetEgress(context.Context, machine.Instance, machine.Egress) (machine.Egress, error) {
+	return machine.Egress{}, machine.ErrUnsupported
+}
