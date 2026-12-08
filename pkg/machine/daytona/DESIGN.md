@@ -66,10 +66,14 @@ driver was rewritten on it, along archil's lines.
   A commit that yields and then sees no fork published labels its fork
   publishing again, as it was, so recovery can publish it. A commit that
   can't tell whether the old sandbox is still there keeps its fork, as it
-  may be the VM's only disk, but labels it `abandoned`: an abandoned fork
-  never counts, no election picks it and no commit waits on it, so the VM
-  stays committable, and the next commit to read the old sandbox there
-  removes it (`TestAFailedCommitLeavesTheVMCommittable`).
+  may be the VM's only disk, but labels it `abandoned`. While the old
+  sandbox stands, an abandoned fork never counts, no election picks it and
+  no commit waits on it, so the VM stays committable, and the next commit
+  to read the old sandbox there removes it before deleting that sandbox,
+  or fails if it can't (`TestAFailedCommitLeavesTheVMCommittable`). Once
+  the old sandbox is gone it counts as a publishing fork does: a recovery
+  may have published it before the label replaced that one, so it may be
+  the VM's only disk (`TestAnAbandonedForkARecoveryPublishedIsStillTheVM`).
   A latest generation with only publishing forks is a commit cut short
   after it deleted the old sandbox. Calls that would use it report
   `ErrCommitInterrupted` instead of taking an older generation's sandbox;

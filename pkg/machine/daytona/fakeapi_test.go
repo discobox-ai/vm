@@ -102,6 +102,9 @@ type fakeAPI struct {
 	// it applies the new one (applyNetwork catches up). wrongNetwork takes
 	// one and reports its revision applied with the rules held before.
 	refuseNetwork, staleNetwork, wrongNetwork bool
+	// networkPut, if set, is sent to, without blocking, once a policy
+	// write is taken.
+	networkPut chan struct{}
 	// failLabels, if set, refuses each label write it reports.
 	failLabels func(id string, labels map[string]string) bool
 	// failDelete, if set, refuses the delete of each sandbox it reports.
@@ -187,7 +190,7 @@ var fakeNoSystemd = []string{"alpine"}
 
 func newFakeAPI(t *testing.T, dir string) *fakeAPI {
 	t.Helper()
-	f := &fakeAPI{dir: dir, procs: map[string]*fakeProc{}, pageSize: 2, closing: make(chan struct{})}
+	f := &fakeAPI{dir: dir, procs: map[string]*fakeProc{}, pageSize: 200, closing: make(chan struct{})}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /sandboxes", f.createSandbox)
 	mux.HandleFunc("GET /sandboxes/search", f.searchSandboxes)
@@ -458,8 +461,7 @@ func (f *fakeAPI) searchSandboxes(w http.ResponseWriter, r *http.Request) {
 	defer f.mu.Unlock()
 	now := time.Now()
 	var match []map[string]any
-	var at []int
-	for i, s := range f.sandboxes {
+	for _, s := range f.sandboxes {
 		if f.hideFromSearch != nil && f.hideFromSearch(s.id) {
 			continue
 		}
@@ -479,13 +481,16 @@ func (f *fakeAPI) searchSandboxes(w http.ResponseWriter, r *http.Request) {
 		}
 		if ok {
 			match = append(match, v)
-			at = append(at, i)
 		}
 	}
-	// The cursor is the place of the last sandbox a page held, in the order
-	// made, so a sandbox that leaves the listing between pages does not move
-	// the next page past one still listed. Daytona's cursor is opaque; this
-	// assumes it holds a place, not a count, which is not checked.
+	// A page is the smaller of the request's limit and the fake's page
+	// size. The cursor counts the sandboxes before it, the cautious model of
+	// Daytona's opaque one: a sandbox that leaves the listing between pages
+	// moves the next page past one still listed.
+	size := f.pageSize
+	if l, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && l > 0 {
+		size = min(size, l)
+	}
 	from := 0
 	if c := r.URL.Query().Get("cursor"); c != "" {
 		n, err := strconv.Atoi(c)
@@ -493,18 +498,14 @@ func (f *fakeAPI) searchSandboxes(w http.ResponseWriter, r *http.Request) {
 			fail(w, http.StatusBadRequest, "BAD_REQUEST", "bad cursor")
 			return
 		}
-		from = len(match)
-		for k, i := range at {
-			if i > n {
-				from = k
-				break
-			}
-		}
+		// A sandbox may leave the listing between pages: a cursor past
+		// its end is an empty last page, as Daytona's opaque one would be.
+		from = min(n, len(match))
 	}
-	to := min(from+f.pageSize, len(match))
+	to := min(from+size, len(match))
 	page := map[string]any{"sandboxes": match[from:to], "total": len(match), "total_relation": "eq", "next_cursor": nil}
 	if to < len(match) {
-		page["next_cursor"] = strconv.Itoa(at[to-1])
+		page["next_cursor"] = strconv.Itoa(to)
 	}
 	if page["sandboxes"] == nil {
 		page["sandboxes"] = []any{}
@@ -814,6 +815,12 @@ func (f *fakeAPI) putNetwork(w http.ResponseWriter, r *http.Request) {
 		s.applied, s.lag = s.desired, 0
 	}
 	s.pending = f.pendingFence
+	if f.networkPut != nil {
+		select {
+		case f.networkPut <- struct{}{}:
+		default:
+		}
+	}
 	w.Header().Set("Etag", fmt.Sprintf(`"np-%d"`, s.rev))
 	reply(w, http.StatusOK, s.policy())
 }

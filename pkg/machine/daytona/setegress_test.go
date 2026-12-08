@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/discobox-ai/vm/pkg/machine"
 )
@@ -36,6 +35,16 @@ func TestSetEgress(t *testing.T) {
 		defer f.mu.Unlock()
 		change()
 	}
+	// afterPut runs then once the fake has taken the next policy write.
+	afterPut := func(then func()) {
+		put := make(chan struct{}, 1)
+		set(func() { f.networkPut = put })
+		go func() {
+			<-put
+			set(func() { f.networkPut = nil })
+			then()
+		}()
+	}
 	state := func() (desired, applied *networkRules, rev int64) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
@@ -57,10 +66,7 @@ func TestSetEgress(t *testing.T) {
 	// Daytona reports the previous revision applied for a while after the
 	// write: one call waits it out.
 	set(func() { f.staleNetwork = true })
-	go func() {
-		time.Sleep(200 * time.Millisecond)
-		f.applyNetwork(sb)
-	}()
+	afterPut(func() { f.applyNetwork(sb) })
 	got, err := d.SetEgress(ctx, inst, want)
 	set(func() { f.staleNetwork = false })
 	if err != nil || !slices.Equal(got.Allow, want.Allow) {
@@ -96,10 +102,7 @@ func TestSetEgress(t *testing.T) {
 
 	// The VM stops before Daytona applies the new revision.
 	set(func() { f.staleNetwork = true })
-	go func() {
-		time.Sleep(200 * time.Millisecond)
-		set(func() { sb.status = statusStopped })
-	}()
+	afterPut(func() { set(func() { sb.status = statusStopped }) })
 	if _, err := d.SetEgress(ctx, inst, machine.Egress{Allow: []string{"late.example.com"}}); !errors.Is(err, machine.ErrNotRunning) {
 		t.Fatalf("a VM that stopped before the fence applied: %v, want ErrNotRunning", err)
 	}
