@@ -151,6 +151,11 @@
   copy out's tar is (vm#198). A claim that a killed one leaves nothing
   behind is proved with Archil's own kill, on Archil: the 2026-11-03 run
   claimed it of a trap that kill never ran.
+- **The exec and copy watchdog owns only its process group.** Archil keeps
+  processes after disconnect. Their renewable lease keeps no linked file
+  once the command starts. A renewal checks the token on an open file
+  descriptor before touching it, and requires a response from the command
+  socket when its reader can read a pong. Keep watchdog output and the lease marker out of command streams.
 - **No stop waits on the guest.** Archil's stop gives each service of its
   supervisor a grace of about 30 s after TERM, so a service that ignores
   TERM holds every stop that long (vm#217). The systemd service ends at

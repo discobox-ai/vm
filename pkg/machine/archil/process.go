@@ -3,6 +3,7 @@ package archil
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -71,7 +72,10 @@ type process struct {
 	conn    *websocket.Conn
 	id      string
 
-	writeMu sync.Mutex
+	writeMu    sync.Mutex
+	leaseToken string
+	streamCtx  context.Context
+	stopStream context.CancelFunc
 
 	stdout, stderr *pipeBuffer
 	done           chan struct{}
@@ -148,6 +152,11 @@ func (a *api) startProcess(ctx context.Context, sandbox, command, cwd string, en
 	if env == nil {
 		env = map[string]string{}
 	}
+	var token string
+	if enters {
+		token = rand.Text()
+		command = leaseCommand(command, token)
+	}
 	req, err := json.Marshal(startRequest{Type: "start", Command: command, Cwd: cwd, Env: env})
 	if err != nil {
 		_ = conn.CloseNow()
@@ -174,6 +183,8 @@ func (a *api) startProcess(ctx context.Context, sandbox, command, cwd string, en
 		switch ev.Type {
 		case "started":
 			p := &process{api: a, sandbox: sandbox, conn: conn, id: ev.ProcessID, stdout: newPipeBuffer(), stderr: newPipeBuffer(), done: make(chan struct{}), exact: exact, enters: enters}
+			p.leaseToken = token
+			p.streamCtx, p.stopStream = context.WithCancel(context.Background())
 			go p.read() //nolint:gosec // G118: the process outlives the ctx that started it, by design
 			return p, nil
 		case "error":
@@ -186,6 +197,7 @@ func (a *api) startProcess(ctx context.Context, sandbox, command, cwd string, en
 // read copies output until the process exits or the connection ends.
 func (p *process) read() {
 	defer close(p.done)
+	defer p.stopStream()
 	defer p.stdout.close()
 	defer p.stderr.close()
 	// cursor is the end of the output read so far, both streams together,
@@ -223,6 +235,10 @@ func (p *process) read() {
 			}
 			cursor = end
 			p.output(data[0], payload)
+			if p.err != nil {
+				_ = p.conn.CloseNow()
+				return
+			}
 			continue
 		}
 		var ev event
@@ -268,6 +284,15 @@ func (p *process) output(stream byte, b []byte) {
 	}
 	// The marker's bytes are cut from stdout wherever its frames split it.
 	cut, cutEnd := at, at+len(enteredMarker)
+	if p.leaseToken != "" {
+		pid, ok := processLeasePID(p.heldOut, at)
+		if !ok {
+			p.err = fmt.Errorf("archil: process %s: missing or invalid lease marker", p.id)
+			return
+		}
+		go p.renewLease(p.streamCtx, pid, p.leaseToken)
+		cut = 0
+	}
 	if at < 0 {
 		cut, cutEnd = 0, 0
 	}
@@ -313,6 +338,8 @@ func (p *process) notEntered() error {
 	return fmt.Errorf("archil: process %s: %s: %w", p.id, msg, machine.ErrGuestNotRunning)
 }
 
+const stdinWriteLimit = 30 * time.Second
+
 // Write sends bytes to the process's stdin.
 func (p *process) Write(b []byte) (int, error) {
 	p.writeMu.Lock()
@@ -320,7 +347,10 @@ func (p *process) Write(b []byte) (int, error) {
 	n := 0
 	for len(b) > 0 {
 		chunk := b[:min(len(b), stdinChunk)]
-		if err := p.conn.Write(context.Background(), websocket.MessageBinary, chunk); err != nil {
+		ctx, cancel := context.WithTimeout(p.streamCtx, stdinWriteLimit)
+		err := p.conn.Write(ctx, websocket.MessageBinary, chunk)
+		cancel()
+		if err != nil {
 			return n, err
 		}
 		n += len(chunk)
@@ -333,7 +363,9 @@ func (p *process) Write(b []byte) (int, error) {
 func (p *process) CloseStdin() error {
 	p.writeMu.Lock()
 	defer p.writeMu.Unlock()
-	return p.conn.Write(context.Background(), websocket.MessageText, []byte(`{"type":"close_stdin"}`))
+	ctx, cancel := context.WithTimeout(p.streamCtx, stdinWriteLimit)
+	defer cancel()
+	return p.conn.Write(ctx, websocket.MessageText, []byte(`{"type":"close_stdin"}`))
 }
 
 // control sends a kill on a connection of its own and waits for the
@@ -376,6 +408,7 @@ func (p *process) Kill() error {
 		return nil
 	}
 	p.killed.Store(true)
+	p.stopStream()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	err := p.control(ctx, map[string]any{"type": "kill", "process_id": p.id}, "killed")
@@ -452,11 +485,12 @@ func (a *api) run(ctx context.Context, sandbox, command, cwd string, stdin io.Re
 // Read makes room, so a slow reader slows the process's output rather than
 // filling the host's memory, and abort ends that wait.
 type pipeBuffer struct {
-	mu      sync.Mutex
-	cond    *sync.Cond
-	buf     bytes.Buffer
-	closed  bool
-	aborted bool
+	mu            sync.Mutex
+	cond          *sync.Cond
+	buf           bytes.Buffer
+	closed        bool
+	aborted       bool
+	backpressured atomic.Bool
 }
 
 // pipeLimit is the most output a pipeBuffer holds unread.
@@ -472,8 +506,10 @@ func (b *pipeBuffer) write(p []byte) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for b.buf.Len() > 0 && b.buf.Len()+len(p) > pipeLimit && !b.aborted {
+		b.backpressured.Store(true)
 		b.cond.Wait()
 	}
+	b.backpressured.Store(false)
 	if !b.aborted {
 		b.buf.Write(p)
 	}
