@@ -141,6 +141,16 @@ nothing on the host, and the guest runs systemd (ADR 26-11-20-447):
   (ADR 26-12-03-849): the host spools it whole first, and tar is given no
   directory entry, so a copy killed midway changes no directory the guest
   had. A reboot is refused.
+- **Exec and both copies have a guest-side lease** (ADR 26-12-08-279).
+  Archil leaves stdin open and keeps the process after disconnect. A shell
+  wrapping the command holds an unlinked lease file and watches it in
+  Archil's process group. The client confirms the command socket responds
+  when its reader can read a pong and renews through a separate process
+  API connection every 15 seconds. Renewal needs an available attached
+  exec slot during the lease window.
+  Six consecutive checks with no change kill the group. The lease and its
+  startup marker are separate from command data and stdin EOF. An explicit
+  close still asks Archil to kill the group immediately.
 - **A stop is a kill, a flush, and Archil's stop, and no shutdown**
   (vm#217): a discobox has no shutdown to run. Archil's stop sends each
   service of its supervisor TERM and kills it only after a grace (about
