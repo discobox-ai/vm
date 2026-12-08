@@ -50,6 +50,15 @@ version's.
   retries (`TestOutputStreamResumes`, `TestASilentProcessOutlivesTheIdleCut`).
   Daytona keeps 8 MiB of a process's output; past that a reader fails with
   `CURSOR_EXPIRED` rather than lose bytes.
+- **A failed commit never blocks a later one.** A commit that keeps its
+  fork, because it couldn't read the old sandbox, labels it `abandoned`.
+  An abandoned fork never counts as the VM or for recovery, no election
+  (`commitWinner`) picks it, and no commit waits on it (`awaitPublished`);
+  the next commit that reads the old sandbox there removes it
+  (`clearAbandoned`) before it deletes that sandbox
+  (`TestAFailedCommitLeavesTheVMCommittable`). A new way for a commit to
+  fail and keep its fork must label it the same way, or every later
+  commit of the VM gives way to it and fails.
 - **The fake plays the driver's scripts, not sh.** Like archil's, it runs a
   request's argv on the host and acts out `ensureScript`, `haltScript`, the
   copies, and Info in Go, so the scripts themselves run only against

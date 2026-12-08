@@ -170,7 +170,9 @@ func stopped(ctx context.Context, a *api, id string) bool {
 // its status says so, or it asks for no rules and holds none.
 func (p networkPolicy) applied() bool {
 	if p.Status == "applied" {
-		return true
+		// An applied revision before the desired one is the policy the
+		// sandbox held, not the one asked for.
+		return p.AppliedRevision == nil || *p.AppliedRevision >= p.DesiredRevision
 	}
 	return p.Desired == nil && p.Applied == nil && p.DesiredRevision == 0
 }
@@ -267,19 +269,73 @@ func (d *Driver) SetEgress(ctx context.Context, inst machine.Instance, egress ma
 	switch {
 	case err != nil:
 		return machine.Egress{}, err
-	case inst.ID != "" && sb.ID != inst.ID:
+	case sb.ID != inst.ID:
 		return machine.Egress{}, fmt.Errorf("daytona: VM %s is no longer sandbox %s: %w", inst.Name, inst.ID, machine.ErrNotFound)
 	case sb.Status == statusPaused || sb.Status == statusPausing:
 		return machine.Egress{}, fmt.Errorf("daytona: VM %s: %w", inst.Name, machine.ErrPaused)
 	case sb.Status != statusRunning:
 		return machine.Egress{}, fmt.Errorf("daytona: VM %s: %w", inst.Name, machine.ErrNotRunning)
 	}
-	got, err := d.setFence(ctx, sb.ID, &egress)
+	want := rulesOf(&egress)
+	p, err := d.api.network(ctx, sb.ID)
 	if err != nil {
 		return machine.Egress{}, fmt.Errorf("daytona: fence VM %s: %w", inst.Name, err)
 	}
-	if got == nil {
-		return machine.Egress{}, fmt.Errorf("daytona: fence VM %s: Daytona holds no fence, and was asked for %v", inst.Name, egress)
+	// The policy is written unless Daytona already holds it: asked for and
+	// not failed, as a policy an earlier write failed to apply is written
+	// again.
+	if !sameRules(p.Desired, want) || p.Status == "error" {
+		if err := d.api.setNetwork(ctx, sb.ID, p.etag, *want); err != nil {
+			return machine.Egress{}, fmt.Errorf("daytona: fence VM %s: %w", inst.Name, err)
+		}
+	}
+	got, err := d.awaitApplied(ctx, sb.ID, want)
+	if err != nil {
+		return machine.Egress{}, fmt.Errorf("daytona: fence VM %s: %w", inst.Name, err)
 	}
 	return *got, nil
+}
+
+// awaitApplied waits until Daytona reports the sandbox's desired revision
+// applied, and returns the applied rules once they are the ones asked for.
+// An applied status for an earlier revision, or with none, is still
+// pending. Unlike waitFence it never takes the policy asked for as what
+// holds: a sandbox that stops first is ErrNotRunning, and paused ErrPaused.
+func (d *Driver) awaitApplied(ctx context.Context, id string, want *networkRules) (*machine.Egress, error) {
+	ctx, cancel := context.WithTimeout(ctx, fenceLimit)
+	defer cancel()
+	for {
+		sb, err := d.api.sandbox(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		switch sb.Status {
+		case statusRunning:
+		case statusPaused, statusPausing:
+			return nil, fmt.Errorf("the sandbox paused before Daytona applied the fence: %w", machine.ErrPaused)
+		default:
+			return nil, fmt.Errorf("the sandbox is %s, and Daytona applied no fence: %w", sb.Status, machine.ErrNotRunning)
+		}
+		p, err := d.api.network(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		switch {
+		case !sameRules(p.Desired, want):
+			return nil, fmt.Errorf("another write asked Daytona for %v", fenceOf(p.Desired))
+		case p.Status == "error":
+			return nil, fmt.Errorf("the fence was not applied: %s", p.Error)
+		case p.Status == "applied" && p.AppliedRevision != nil && *p.AppliedRevision >= p.DesiredRevision:
+			got := fenceOf(p.Applied)
+			if got == nil || !sameRules(p.Applied, want) {
+				return nil, fmt.Errorf("the fence applied at revision %d is %v, and Daytona was asked for %v", *p.AppliedRevision, got, fenceOf(want))
+			}
+			return got, nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil, fmt.Errorf("the fence is still %q at revision %d, not applied: %w", p.Status, p.DesiredRevision, ctx.Err())
+		case <-time.After(d.poll):
+		}
+	}
 }
