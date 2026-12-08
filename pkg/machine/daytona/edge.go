@@ -207,6 +207,12 @@ const tokenHeader = "X-Daytona-Preview-Token" //nolint:gosec // G101: a header's
 // it ends, by asking Service again.
 const tokenLife = 24 * time.Hour
 
+// Reach is ErrUnsupported: the driver holds no pool's boundary
+// (Capabilities.Members), so no pool of it has a host (ADR 26-12-01-532 §4).
+func (*Driver) Reach(context.Context, machine.Instance) (machine.Reach, error) {
+	return machine.Reach{}, fmt.Errorf("daytona: a pool with a host: %w", machine.ErrUnsupported)
+}
+
 // Service exposes guest.ServicePort privately, where it is not exposed
 // yet, and gives its preview URL, which answers only a token: the ingress
 // URL, unless asked off, and the pool URL either way, since Daytona gives
@@ -244,6 +250,14 @@ func (d *Driver) Service(ctx context.Context, inst machine.Instance) (machine.Se
 		service.IngressURL = service.PoolURL
 	}
 	return service, nil
+}
+
+// RevokeCredential is ErrUnsupported: Daytona's access tokens are JWTs it
+// signs, and nothing revokes one alone, so Service's credentials carry no
+// ID and only expire (ADR 26-12-08-286, Deferred). A commit and a destroy
+// still leave none honored: they are tied to the sandbox, which goes.
+func (d *Driver) RevokeCredential(context.Context, string) error {
+	return fmt.Errorf("daytona: Daytona revokes no single token, so a credential only expires: %w", machine.ErrUnsupported)
 }
 
 // SetEgress replaces a running VM's fence in place (ADR 26-12-08-374): its

@@ -798,22 +798,30 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 			t.Fatalf("a second Service gave no credential of its own (one given: %v; error: %v)", again.Credential != nil, err)
 		}
 		// The credential carries a handle that revokes it alone, and
-		// revoking it twice is not an error (ADR 26-12-08-286).
-		if cred.ID == "" {
-			t.Fatal("a credential with no ID: it cannot be revoked alone")
-		}
-		if again.Credential.ID == cred.ID {
-			t.Fatalf("two credentials share the ID %q", cred.ID)
-		}
+		// revoking it twice is not an error (ADR 26-12-08-286). A provider
+		// that revokes no single credential (Daytona) gives none an ID, and
+		// its RevokeCredential is ErrUnsupported: the credential only
+		// expires. Credentials either all carry an ID or none do.
 		reach := !cfg.UnreachedIngress
-		for i := range 2 {
-			if err := driver.RevokeCredential(ctx, again.Credential.ID); err != nil {
-				t.Fatalf("revoke a credential by its ID (call %d of 2, which must agree): %v", i+1, err)
+		switch {
+		case (cred.ID == "") != (again.Credential.ID == ""):
+			t.Fatalf("one credential has an ID and one has none (%q, %q)", cred.ID, again.Credential.ID)
+		case cred.ID == "":
+			if err := driver.RevokeCredential(ctx, "none"); !errors.Is(err, machine.ErrUnsupported) {
+				t.Fatalf("revoke on a driver whose credentials carry no ID: %v, want ErrUnsupported", err)
 			}
-		}
-		if reach {
-			for _, u := range urls {
-				refused(ctx, t, cfg.URLClient, again.Credential.InURL(), "with a credential revoked by its ID", u, again.Credential)
+		case again.Credential.ID == cred.ID:
+			t.Fatalf("two credentials share the ID %q", cred.ID)
+		default:
+			for i := range 2 {
+				if err := driver.RevokeCredential(ctx, again.Credential.ID); err != nil {
+					t.Fatalf("revoke a credential by its ID (call %d of 2, which must agree): %v", i+1, err)
+				}
+			}
+			if reach {
+				for _, u := range urls {
+					refused(ctx, t, cfg.URLClient, again.Credential.InURL(), "with a credential revoked by its ID", u, again.Credential)
+				}
 			}
 		}
 		if reach {
