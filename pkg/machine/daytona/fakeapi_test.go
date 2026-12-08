@@ -144,6 +144,9 @@ type fakeSandbox struct {
 	// booting is how many more reads answer the policy pending while the
 	// sandbox boots (bootingFence).
 	booting int
+	// stale is how many more reads by ID answer a running sandbox
+	// assigned, as Daytona's did right after a start.
+	stale int
 	// systemd is set while the sandbox's systemdProcess runs.
 	systemd bool
 	// deaf is set while the sandbox's toolbox hangs every call.
@@ -452,7 +455,12 @@ func (f *fakeAPI) getSandbox(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s := f.sandbox(w, r); s != nil {
-		reply(w, http.StatusOK, f.withToolbox(s))
+		v := f.withToolbox(s)
+		if s.stale > 0 && s.status == statusRunning {
+			s.stale--
+			v["status"] = "assigned"
+		}
+		reply(w, http.StatusOK, v)
 	}
 }
 
