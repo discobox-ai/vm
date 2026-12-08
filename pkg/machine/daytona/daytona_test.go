@@ -1026,6 +1026,46 @@ func TestAFailedCommitLeavesTheVMCommittable(t *testing.T) {
 	c.want(t, []machine.Instance{inst}, []error{nil}, inst.ID)
 }
 
+// TestAnUndoThatCantRemoveItsForkLeavesTheVMCommittable: a commit whose
+// fork's lifecycle renewal is refused fails and undoes; with the fork's
+// delete refused too, the fork is left labeled yielded. The VM is still
+// the old sandbox, and the next commit is not held up by the left fork: it
+// removes it and returns its own fork as the VM.
+func TestAnUndoThatCantRemoveItsForkLeavesTheVMCommittable(t *testing.T) {
+	c := newCommitRace(t)
+	ctx := t.Context()
+	c.f.mu.Lock()
+	c.f.renewStep = func(id string) bool { return id != c.inst.ID }
+	c.f.failDelete = func(id string) bool { return id != c.inst.ID }
+	c.f.mu.Unlock()
+	if _, err := c.d.Commit(ctx, c.inst); err == nil || !strings.Contains(err.Error(), "labeled yielded") {
+		t.Fatalf("a commit whose undo can't remove its fork: %v, want it failed with the fork labeled yielded", err)
+	}
+	c.f.mu.Lock()
+	c.f.renewStep, c.f.failDelete = nil, nil
+	var left, phase string
+	for _, s := range c.f.sandboxes {
+		if s.forkedFrom == c.inst.ID && s.status != statusDeleted {
+			left, phase = s.id, s.labels[labelCommit]
+		}
+	}
+	c.f.mu.Unlock()
+	if phase != phaseYielded {
+		t.Fatalf("the left fork %s is %q, want %q", left, phase, phaseYielded)
+	}
+	if found, err := c.d.Instance(ctx, "a"); err != nil || found.ID != c.inst.ID {
+		t.Fatalf("the VM after the failed commit: %+v, %v, want the old sandbox %s", found, err, c.inst.ID)
+	}
+	inst, err := c.d.Commit(ctx, c.inst)
+	if err != nil {
+		t.Fatalf("the next commit: %v", err)
+	}
+	if inst.ID == left {
+		t.Fatal("the next commit returned the left fork")
+	}
+	c.want(t, []machine.Instance{inst}, []error{nil}, inst.ID)
+}
+
 // TestAnAbandonedForkARecoveryPublishedIsStillTheVM is the schedule the
 // review of 619d001 found to lose the VM. The older commit labels its fork
 // publishing; the newer, elected while the listing lagged, deletes the old

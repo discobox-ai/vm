@@ -822,12 +822,18 @@ func (d *Driver) Commit(ctx context.Context, inst machine.Instance) (machine.Ins
 		return machine.Instance{}, fmt.Errorf("daytona: commit %s: fork it: %w", inst.Name, err)
 	}
 	// Until the old sandbox goes it is the older, so the VM; a commit that
-	// fails leaves it so, and the fork is removed.
+	// fails leaves it so, and the fork is removed. A fork whose removal
+	// fails is labeled yielded, as it may not be fully prepared: it never
+	// counts, no election picks it, and the next commit removes it
+	// (clearLeftovers), so it never blocks a later commit.
 	undo := func(cause error) (machine.Instance, error) {
 		undoCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
 		defer cancel()
 		if err := d.removeSandbox(undoCtx, id); err != nil {
-			return machine.Instance{}, fmt.Errorf("%w (and its fork %s may be left: %w)", cause, id, err)
+			if lerr := d.api.setLabels(undoCtx, id, withPhase(sb.Labels, phaseYielded)); lerr != nil {
+				return machine.Instance{}, fmt.Errorf("%w (and its fork %s is left: %w; labeling it yielded failed too: %w)", cause, id, err, lerr)
+			}
+			return machine.Instance{}, fmt.Errorf("%w (and its fork %s is left, labeled yielded: %w)", cause, id, err)
 		}
 		return machine.Instance{}, cause
 	}
@@ -886,12 +892,12 @@ func (d *Driver) Commit(ctx context.Context, inst machine.Instance) (machine.Ins
 		return d.yield(ctx, inst.Name, sb.ID, id, candidate, fence)
 	}
 	commitStep("read", id)
-	// The old sandbox is there, so a fork an earlier commit abandoned is
-	// not the VM's disk: it goes before the old sandbox does, since once
-	// that is gone an abandoned fork counts, and a recovery could take its
-	// older disk over this commit's fork. One that can't be removed fails
-	// the commit, the old sandbox still the VM.
-	if err := d.clearAbandoned(ctx, inst.Name, sb.ID); err != nil {
+	// The old sandbox is there, so a fork an earlier commit abandoned or
+	// left yielded is not the VM's disk: it goes before the old sandbox
+	// does, since once that is gone an abandoned fork counts, and a
+	// recovery could take its older disk over this commit's fork. One that
+	// can't be removed fails the commit, the old sandbox still the VM.
+	if err := d.clearLeftovers(ctx, inst.Name, sb.ID); err != nil {
 		return undo(fmt.Errorf("daytona: commit %s: %w", inst.Name, err))
 	}
 	// The fork is the VM's disk now. A delete that fails leaves the old
@@ -964,7 +970,7 @@ func (d *Driver) publish(ctx context.Context, id string, candidate map[string]st
 // abandoned fork never counts, no election picks it (commitWinner), and no
 // commit waits on it (awaitPublished), so a failed commit never blocks a
 // later one; the next commit that reads the old sandbox there removes it
-// (clearAbandoned), and Destroy does too. Once the old sandbox is gone it
+// (clearLeftovers), and Destroy does too. Once the old sandbox is gone it
 // counts as a publishing fork does (resolve): it was fully prepared, and a
 // recovery may have published it before this label replaced that one, so
 // it may be the VM's only disk, and recovery publishes it again. If the
@@ -982,18 +988,19 @@ func (d *Driver) abandon(ctx context.Context, id string, candidate map[string]st
 	return fmt.Errorf("%w; its fork %s is kept, and labeling it abandoned failed too: %w", cause, id, err)
 }
 
-// clearAbandoned removes the forks of the old sandbox src that earlier
-// commits abandoned. The caller has read src there, so none is the VM's
-// disk.
-func (d *Driver) clearAbandoned(ctx context.Context, name, src string) error {
+// clearLeftovers removes the forks of the old sandbox src that earlier
+// commits abandoned or left yielded. The caller has read src there, so
+// none is the VM's disk: while src stands, a fork is yielded only by an
+// undo that could not remove it.
+func (d *Driver) clearLeftovers(ctx context.Context, name, src string) error {
 	all, err := d.listed(ctx, d.poolLabels(name))
 	if err != nil {
 		return err
 	}
 	for _, sb := range all {
-		if sb.ForkedFrom == src && sb.Labels[labelCommit] == phaseAbandoned {
+		if phase := sb.Labels[labelCommit]; sb.ForkedFrom == src && (phase == phaseAbandoned || phase == phaseYielded) {
 			if err := d.removeSandbox(ctx, sb.ID); err != nil {
-				return fmt.Errorf("remove the fork %s an earlier commit abandoned: %w", sb.ID, err)
+				return fmt.Errorf("remove the fork %s an earlier commit left %s: %w", sb.ID, phase, err)
 			}
 		}
 	}
@@ -1123,7 +1130,8 @@ func (d *Driver) leaveFor(ctx context.Context, name, own string, ownLabels map[s
 
 // commitWinner is the ID of the oldest live fork of the sandbox src labeled
 // as the VM: the committed VM, whichever commit made it. A fork an earlier
-// commit abandoned is not in the running: its commit is over.
+// commit abandoned or left yielded is not in the running: its commit is
+// over.
 func (d *Driver) commitWinner(ctx context.Context, name, src string) (string, error) {
 	all, err := d.listed(ctx, d.poolLabels(name))
 	if err != nil {
@@ -1131,7 +1139,7 @@ func (d *Driver) commitWinner(ctx context.Context, name, src string) (string, er
 	}
 	var winner *sandbox
 	for i, sb := range all {
-		if sb.ForkedFrom == src && sb.Labels[labelCommit] != phaseAbandoned && (winner == nil || older(sb, *winner)) {
+		if phase := sb.Labels[labelCommit]; sb.ForkedFrom == src && phase != phaseAbandoned && phase != phaseYielded && (winner == nil || older(sb, *winner)) {
 			winner = &all[i]
 		}
 	}
