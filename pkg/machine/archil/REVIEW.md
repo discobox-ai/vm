@@ -100,15 +100,12 @@
   line agrees with the driver's mistakes, as boxd's fake did (the root
   `REVIEW.md`); `TestCommandLinesAreWhatShRuns` round-trips words that need
   quoting.
-- **Nothing opens 7302 but a token.** No call exposes a port, a sandbox is
-  made with `enable_service_ingress: false`, and a request without a token
-  must neither reach the guest nor wake it. A change that exposes a port, or
-  mints a token anywhere but `Service`, opens the machine to the internet.
-  The one exception is a pool member's create (`hostHostname`, ADR
-  26-12-01-532), which mints for a minute only to learn its host's
-  hostname, revokes it before it returns, and fails if the revoke does; it
-  runs after every refusal of the create, so a refused create mints
-  nothing. `Reach` is `Service`'s, for a member.
+- **Keep port 7302 token-only.** Create sets `enable_service_ingress: false`
+  and exposes no port. A request without a token must neither reach the
+  guest nor wake it. `Service` mints credentials, including for `Reach`.
+  A member's create and fence update use `hostHostname` to learn its host's
+  hostname. Validate the request shape before the lookup. The lookup mints
+  a one-minute token, revokes it before returning, and fails if revoke fails.
 - **The driver keeps no token.** A token's secret is returned once; a
   driver that cached one would keep state (ADR 26-10-23-417), and one that
   minted at a start would mint for no holder (a member's create mints and

@@ -213,8 +213,10 @@ nothing on the host, and the guest runs systemd (ADR 26-11-20-447):
   nothing), and `TLSTerminated`, since Archil's front and its egress by
   name both terminate TLS; a failure after the mint revokes the token. A
   host upgraded or made again is at a new hostname its members' fences do
-  not name: `Reach` refuses them, `ErrUnsupported`, and they are made
-  again; it refuses a VM with its ingress URL on or a data volume too. The host is found by its labels in its own pool, read-only.
+  not name. `Reach` refuses them until `SetEgress` changes the fence to
+  the current hostname alone with DNS closed. Both require a member with
+  ingress off and no data volume. The host is found by its labels in its
+  own pool, read-only.
 - **The machine is fenced at Archil's edge** (ADR 26-11-17-311), where the
   guest's root reaches nothing (`edge.go`):
   - **No port is exposed**, and every sandbox is made with
@@ -254,6 +256,10 @@ nothing on the host, and the guest runs systemd (ADR 26-11-20-447):
     allow-list by name keeps resolving; `none` always closes it. A list
     reads back closed only where it denies both, and one that allows either
     is refused.
+  - **SetEgress** replaces the running sandbox's fence through the network
+    API and verifies the read-back. It keeps ingress, mount rules, and
+    unrelated deny rules. Paused and stopped sandboxes return state errors
+    without a power transition.
   - **Every machine is bare** (`BareAlways`): nothing of the account is in
     the guest. Nor is a data disk's mount token, as far as the guest's
     processes can see: Archil's client mounts the disk from outside the

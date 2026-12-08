@@ -253,6 +253,13 @@ func (d *Driver) Service(ctx context.Context, inst machine.Instance) (machine.Se
 	return service, d.call(ctx, http.MethodGet, vmPath(inst.Name, "/service"), nil, &service)
 }
 
+// SetEgress changes a VM's fence where the server grants OpSetEgress.
+func (d *Driver) SetEgress(ctx context.Context, inst machine.Instance, egress machine.Egress) (machine.Egress, error) {
+	var got machine.Egress
+	err := d.call(ctx, http.MethodPut, vmPath(inst.Name, "/egress"), setEgressRequest{ID: inst.ID, Egress: &egress}, &got)
+	return got, err
+}
+
 // Reach is the served driver's (OpReach): how a member reaches its host,
 // which the server's driver knows and the client never names.
 func (d *Driver) Reach(ctx context.Context, inst machine.Instance) (machine.Reach, error) {

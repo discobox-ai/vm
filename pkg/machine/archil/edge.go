@@ -3,6 +3,7 @@ package archil
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"slices"
 	"time"
 
@@ -178,7 +179,68 @@ func samePolicy(a, b egressPolicy) bool {
 		return a.Egress == nil && b.Egress == nil
 	}
 	return a.Egress.Default == b.Egress.Default && slices.Equal(a.Egress.Deny, b.Egress.Deny) &&
-		slices.EqualFunc(a.Egress.Allow, b.Egress.Allow, func(x, y any) bool { return fmt.Sprint(x) == fmt.Sprint(y) })
+		slices.EqualFunc(a.Egress.Allow, b.Egress.Allow, reflect.DeepEqual)
+}
+
+// SetEgress replaces a running sandbox's fence while keeping its ingress
+// setting, provider mount rules, and deny rules unrelated to DNS.
+func (d *Driver) SetEgress(ctx context.Context, inst machine.Instance, egress machine.Egress) (machine.Egress, error) {
+	if !d.Capabilities().Fences(&egress) {
+		return machine.Egress{}, fmt.Errorf("archil: fence VM %s: %w", inst.Name, machine.ErrUnsupported)
+	}
+	if err := checkAllow(&egress); err != nil {
+		return machine.Egress{}, err
+	}
+	if inst.Pool != d.pool || machine.ValidateName(inst.Name) != nil {
+		return machine.Egress{}, fmt.Errorf("archil: VM %s: %w", inst.Name, machine.ErrNotFound)
+	}
+	sb, err := d.sandboxOf(ctx, inst)
+	switch {
+	case isNotFound(err) || (err == nil && sb.ID != inst.ID):
+		return machine.Egress{}, fmt.Errorf("archil: VM %s: %w", inst.Name, machine.ErrNotFound)
+	case err != nil:
+		return machine.Egress{}, err
+	case sb.Status == "paused" || sb.Status == "pausing":
+		return machine.Egress{}, fmt.Errorf("archil: VM %s: %w", inst.Name, machine.ErrPaused)
+	case sb.Status != "running":
+		return machine.Egress{}, fmt.Errorf("archil: VM %s: %w", inst.Name, machine.ErrNotRunning)
+	}
+	had, err := d.api.network(ctx, sb.ID)
+	if err != nil {
+		return machine.Egress{}, err
+	}
+	if d.host != nil {
+		if err := d.checkMemberEgress(ctx, inst, sb, had, &egress); err != nil {
+			return machine.Egress{}, err
+		}
+	}
+	off := !ingressOf(had)
+	want := wantPolicy(had, &egress, off)
+	if had.Egress != nil {
+		for _, rule := range had.Egress.Deny {
+			if rule != ingressOff && !slices.Contains(resolvers, rule) {
+				want.Egress.Deny = append(want.Egress.Deny, rule)
+			}
+		}
+	}
+	got, err := d.applyNetwork(ctx, sb.ID, had, want, &egress, off)
+	if err != nil {
+		return machine.Egress{}, fmt.Errorf("archil: fence VM %s: %w", inst.Name, err)
+	}
+	// Switching a mounted sandbox to deny-by-default may add provider
+	// mount rules. Every other rule must match what was sent.
+	check := *got.Egress
+	if len(sb.Mounts) > 0 {
+		check.Allow = slices.DeleteFunc(slices.Clone(check.Allow), func(rule any) bool {
+			return isMountHost(rule) && !slices.ContainsFunc(want.Egress.Allow, func(expected any) bool {
+				return reflect.DeepEqual(rule, expected)
+			})
+		})
+	}
+	if !samePolicy(egressPolicy{Egress: &check}, want) {
+		return machine.Egress{}, fmt.Errorf("archil: VM %s: network rules differ from the requested update", inst.Name)
+	}
+	return *fenceOf(got), nil
 }
 
 // setNetwork gives a sandbox the policy of a fence and ingress, where it
@@ -190,7 +252,11 @@ func (d *Driver) setNetwork(ctx context.Context, id string, fence *machine.Egres
 	if err != nil {
 		return had, err
 	}
-	if want := wantPolicy(had, fence, off); !samePolicy(had, want) {
+	return d.applyNetwork(ctx, id, had, wantPolicy(had, fence, off), fence, off)
+}
+
+func (d *Driver) applyNetwork(ctx context.Context, id string, had, want egressPolicy, fence *machine.Egress, off bool) (egressPolicy, error) {
+	if !samePolicy(had, want) {
 		if err := d.api.setNetwork(ctx, id, want); err != nil {
 			return had, err
 		}

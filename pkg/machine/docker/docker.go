@@ -1009,3 +1009,8 @@ func containerName(pool, name string) string {
 // for a VM of a name: `<pool>--<name>--`, which a random end completes.
 // No name has "--" in it, so no other name's tags start the same way.
 func baseTag(pool, name string) string { return machine.ResourcePrefix("", pool) + name + "--" }
+
+// SetEgress returns ErrUnsupported because this driver holds no egress fence.
+func (*Driver) SetEgress(context.Context, machine.Instance, machine.Egress) (machine.Egress, error) {
+	return machine.Egress{}, machine.ErrUnsupported
+}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"slices"
 	"time"
 
 	"github.com/discobox-ai/vm/pkg/guest"
@@ -69,8 +70,8 @@ func (d *Driver) memberSpec(spec machine.InstanceSpec) (machine.InstanceSpec, er
 
 // hostHostname is the hostname of the host's service port. Archil gives an
 // unexposed port's hostname only with a minted token, so one is minted for
-// peekLife, its hostname read, and the token revoked at once: the one
-// token minted outside Service, and held by no one.
+// peekLife, its hostname read, and the token revoked at once: a short-lived lookup token that
+// is never handed out.
 func (d *Driver) hostHostname(ctx context.Context) (string, error) {
 	hd, host, err := d.hostOf(ctx)
 	if err != nil {
@@ -98,13 +99,39 @@ func memberFence(hostname string) *machine.Egress {
 	return &machine.Egress{Allow: []string{hostname}, CloseDNS: true}
 }
 
+// checkMemberEgress allows only a rotation to the member's current host
+// while the rest of the pool boundary already holds.
+func (d *Driver) checkMemberEgress(ctx context.Context, inst machine.Instance, sb sandbox, p egressPolicy, want *machine.Egress) error {
+	had := fenceOf(p)
+	refused := fmt.Errorf("archil: VM %s: changing a pool fence requires a single host, DNS closed, ingress off, and no data volume: %w", inst.Name, machine.ErrUnsupported)
+	if len(want.Allow) != 1 || !want.CloseDNS ||
+		had == nil || len(had.Allow) != 1 || !had.CloseDNS || ingressOf(p) || len(sb.Mounts) > 0 || slices.ContainsFunc(p.Egress.Allow, isMountHost) {
+		return refused
+	}
+	disk, err := d.dataDisk(ctx, inst.Name)
+	if err != nil {
+		return err
+	}
+	if disk != "" {
+		return refused
+	}
+	hostname, err := d.hostHostname(ctx)
+	if err != nil {
+		return err
+	}
+	if !sameFence(want, memberFence(hostname)) {
+		return fmt.Errorf("archil: VM %s: a member may only be fenced to its pool host: %w", inst.Name, machine.ErrUnsupported)
+	}
+	return nil
+}
+
 // Reach is the host's service, as Service gives it, for a member: its port
 // hostname, with a port token minted for the member, the address the member
 // dials for it, since it resolves no name, and Archil's front terminating
 // TLS. It reads and changes nothing but the token it mints, which it revokes
 // where it fails after the mint. A member whose fence names another
 // hostname than its host's now (a host upgraded or made again is a new
-// sandbox) is refused: it reaches its host no more, and is made again. So
+// sandbox) is refused until its fence is updated. So
 // is a VM whose ingress URL is on, or that has a data volume (one made
 // before the pool had its host): the boundary does not hold it.
 func (d *Driver) Reach(ctx context.Context, member machine.Instance) (machine.Reach, error) {
@@ -156,7 +183,7 @@ func (d *Driver) reach(ctx context.Context, member machine.Instance, p egressPol
 	// The fence names the hostname as Archil gave it, which is the URL's
 	// host.
 	if !sameFence(fenceOf(p), memberFence(u.Host)) {
-		return machine.Reach{}, fmt.Errorf("archil: %s is fenced to %v, not to its host %s's hostname %s: its host was made again; make %s again: %w", member.Name, fenceOf(p), d.host, u.Host, member.Name, machine.ErrUnsupported)
+		return machine.Reach{}, fmt.Errorf("archil: %s is fenced to %v, not to its host %s's hostname %s: update its fence to reach its host: %w", member.Name, fenceOf(p), d.host, u.Host, machine.ErrUnsupported)
 	}
 	address, err := d.address(ctx, u.Hostname())
 	if err != nil {
