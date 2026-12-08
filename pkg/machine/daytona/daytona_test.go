@@ -716,25 +716,28 @@ func TestACommitThatGivesWayAfterPublishingKeepsItsFork(t *testing.T) {
 // 0ee2568 found to return deleted forks: the newest fork deletes the old
 // sandbox, and the two older ones both find it gone, each seeing the
 // other, before either removes its fork. A yielded fork is never returned:
-// all three return the newest, the one published.
+// all three return the newest, the one published. The middle commit is let
+// on once the newest has deleted the old sandbox: let on once it had only
+// read it, the middle one could read it too, and two commits that both
+// read it settle on the older (TestTwoCommitsThatBothPublishSettleOnOne).
 func TestThreeCommitsReturnThePublishedFork(t *testing.T) {
 	for range 3 {
 		c := newCommitRace(t)
-		newestRead, middleElected := newGate(), newGate()
+		newestPublished, middleElected := newGate(), newGate()
 		bothYielded := meet(2)
 		c.f.holdLabels = func(id string) {
 			switch id {
 			case c.forks(1)[0]:
 				middleElected.wait()
 			case c.forks(2)[1]:
-				newestRead.wait()
+				newestPublished.wait()
 			}
 		}
 		commitStep = func(step, fork string) {
 			forks := c.forks(3)
 			switch {
-			case step == "read" && fork == forks[2]:
-				newestRead.open()
+			case step == "published" && fork == forks[2]:
+				newestPublished.open()
 			case step == "elected" && fork == forks[1]:
 				middleElected.open()
 			case step == "yielded":
