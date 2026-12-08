@@ -30,6 +30,9 @@ const (
 	labelInstance = "ai.discobox.vm.instance"
 	labelFrom     = "ai.discobox.vm.from"
 	labelIngress  = "ai.discobox.vm.ingress"
+	// labelCommit is where a commit's fork is in its publication (Commit):
+	// absent while a candidate, then publishing, and published or yielded.
+	labelCommit = "ai.discobox.vm.commit"
 )
 
 // prefix starts the name of each of the pool's sandboxes.
@@ -70,12 +73,13 @@ func (d *Driver) poolLabels(name string) map[string]string {
 
 // vms picks the sandbox that is each VM of the pool from sandboxes Daytona
 // listed: of the live ones labeled for it, the oldest, by creation, then
-// ID.
+// ID. A commit's fork that yielded is never the VM: it is about to be
+// removed.
 func (d *Driver) vms(all []sandbox) map[string]sandbox {
 	vms := map[string]sandbox{}
 	for _, sb := range all {
 		name := sb.Labels[labelInstance]
-		if !live(sb) || sb.Labels[labelPool] != d.pool || machine.ValidateName(name) != nil {
+		if !live(sb) || sb.Labels[labelPool] != d.pool || machine.ValidateName(name) != nil || sb.Labels[labelCommit] == phaseYielded {
 			continue
 		}
 		if cur, ok := vms[name]; !ok || older(sb, cur) {
