@@ -816,19 +816,18 @@ func (d *Driver) Commit(ctx context.Context, inst machine.Instance) (machine.Ins
 	if winner != id {
 		return d.giveWay(ctx, inst.Name, sb.ID, id, winner, fence)
 	}
+	commitStep("elected", id)
 	// A commit whose labels were held up until another had published finds
 	// itself the oldest fork only once the old sandbox is gone: the other's
-	// fork is already the VM, returned to its caller, and this one yields
-	// to it. The old sandbox is read by ID, which does not lag as the
-	// listing does. Two commits that both pass this delete it both, and the
-	// recheck after the delete settles them, as the listing shows writes in
-	// order: this fork was labeled before the other's delete.
+	// fork is already the VM, and this one yields to it. The old sandbox is
+	// read by ID, which does not lag as the listing does.
 	switch src, err := d.api.sandbox(ctx, sb.ID); {
 	case isNotFound(err) || err == nil && !live(src):
 		return d.yield(ctx, inst.Name, sb.ID, id, fence)
 	case err != nil:
 		return undo(fmt.Errorf("daytona: commit %s: %w", inst.Name, err))
 	}
+	commitStep("read", id)
 	// The fork is the VM's disk now. A delete that fails leaves the old
 	// sandbox the VM, as it was; Destroy removes both. One another commit
 	// deleted first is gone all the same.
@@ -838,16 +837,50 @@ func (d *Driver) Commit(ctx context.Context, inst machine.Instance) (machine.Ins
 	if err := d.waitListed(ctx, inst.Name, sb.ID, false); err != nil {
 		return machine.Instance{}, fmt.Errorf("daytona: commit %s: %w", inst.Name, err)
 	}
-	// The listing lags a fork: an older one another commit made may show
-	// only now, and it wins all the same.
-	if winner, err = d.commitWinner(ctx, inst.Name, sb.ID); err != nil {
-		return machine.Instance{}, fmt.Errorf("daytona: commit %s: %w", inst.Name, err)
-	}
-	if winner != id {
-		return d.giveWay(ctx, inst.Name, sb.ID, id, winner, fence)
-	}
-	return d.read(ctx, id, inst.Name, fence)
+	commitStep("published", id)
+	return d.settle(ctx, inst.Name, sb.ID, id, fence)
 }
+
+// commitStep, in a test, is called as a commit passes a step of its
+// publication, with its fork's ID: a test holds a commit there to order it
+// against another.
+var commitStep = func(_, _ string) {}
+
+// settleLimit bounds a published commit's wait for an older fork to yield.
+var settleLimit = 2 * time.Minute
+
+// settle ends a commit that deleted the old sandbox src: from here on its
+// own fork is never removed, as it may be the only disk the VM has left.
+// An older fork listed is a commit that will find src gone and yield to
+// this one (yield), which removes itself; settle waits for that. One that
+// stays is a commit that deleted src too: both forks are kept, the VM is
+// the older (sandboxOf), and this commit fails with a conflict.
+func (d *Driver) settle(ctx context.Context, name, src, own string, fence *machine.Egress) (machine.Instance, error) {
+	waitCtx, cancel := context.WithTimeout(ctx, settleLimit)
+	defer cancel()
+	for {
+		winner, err := d.commitWinner(waitCtx, name, src)
+		switch {
+		case err == nil && winner == own:
+			return d.read(ctx, own, name, fence)
+		case err != nil && ctx.Err() != nil:
+			return machine.Instance{}, fmt.Errorf("daytona: commit %s: %w", name, err)
+		}
+		select {
+		case <-waitCtx.Done():
+			if err != nil {
+				return machine.Instance{}, fmt.Errorf("daytona: commit %s: %w", name, err)
+			}
+			return machine.Instance{}, fmt.Errorf("daytona: commit %s: another commit published fork %s too, older than its %s: both are kept, and the VM is %s: %w", name, winner, own, winner, errCommitConflict)
+		case <-time.After(d.poll):
+		}
+	}
+}
+
+// errCommitConflict is a commit that ran alongside another of the same VM
+// and could not settle on one fork: the VM is the older, and nothing is
+// lost.
+var errCommitConflict = errors.New("two commits of the VM both published")
 
 // commitWinner is the ID of the oldest live fork of the sandbox src labeled
 // as the VM: the committed VM, whichever commit made it.
@@ -895,34 +928,39 @@ func (d *Driver) giveWay(ctx context.Context, name, src, own, winner string, fen
 }
 
 // yield ends a commit that found the old sandbox src already deleted by
-// another commit, whose fork is the VM: its own fork is removed, and it
-// returns the other's once the listing shows it.
+// another commit, whose fork is the VM. Its own fork is removed only once
+// another live fork of src is listed (read by ID, as listed does), so the
+// VM's disk is never left with no fork; it returns that one. A commit that
+// deleted src never removes its own fork (settle), so the fork it yields to
+// stays. None listed within settleLimit fails the commit, its fork kept.
 func (d *Driver) yield(ctx context.Context, name, src, own string, fence *machine.Egress) (machine.Instance, error) {
-	if err := d.removeSandbox(ctx, own); err != nil {
-		return machine.Instance{}, fmt.Errorf("daytona: commit %s: remove its fork %s, as another commit published first: %w", name, own, err)
-	}
-	if err := d.waitListed(ctx, name, own, false); err != nil {
-		return machine.Instance{}, fmt.Errorf("daytona: commit %s: %w", name, err)
-	}
-	waitCtx, cancel := context.WithTimeout(ctx, waitLimit)
+	waitCtx, cancel := context.WithTimeout(ctx, settleLimit)
 	defer cancel()
 	for {
-		winner, err := d.commitWinner(waitCtx, name, src)
-		if err == nil {
-			sb, err := d.api.sandbox(ctx, winner)
-			switch {
-			case isNotFound(err) || err == nil && !live(sb):
-				return machine.Instance{}, fmt.Errorf("daytona: commit %s: another commit's fork %s published, and is gone", name, winner)
-			case err != nil:
+		all, err := d.listed(waitCtx, d.poolLabels(name))
+		var other *sandbox
+		for i, sb := range all {
+			if sb.ForkedFrom == src && sb.ID != own && (other == nil || older(sb, *other)) {
+				other = &all[i]
+			}
+		}
+		if err == nil && other != nil {
+			if err := d.removeSandbox(ctx, own); err != nil {
+				return machine.Instance{}, fmt.Errorf("daytona: commit %s: remove its fork %s, as another commit published %s first: %w", name, own, other.ID, err)
+			}
+			if err := d.waitListed(ctx, name, own, false); err != nil {
 				return machine.Instance{}, fmt.Errorf("daytona: commit %s: %w", name, err)
 			}
-			inst := d.instance(name, sb)
+			inst := d.instance(name, *other)
 			inst.Egress = fence
 			return inst, nil
 		}
 		select {
 		case <-waitCtx.Done():
-			return machine.Instance{}, fmt.Errorf("daytona: commit %s: another commit published first, and its fork is not listed: %w", name, err)
+			if err == nil {
+				err = waitCtx.Err()
+			}
+			return machine.Instance{}, fmt.Errorf("daytona: commit %s: its old sandbox was deleted and no other fork is listed, so its fork %s is kept: %w", name, own, err)
 		case <-time.After(d.poll):
 		}
 	}

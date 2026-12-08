@@ -45,13 +45,17 @@ driver was rewritten on it, along archil's lines.
   service token from before reaches a sandbox gone (see URLs). A VM created
   from it is a fork of its disk too, which stands on its own: the committed
   VM was deleted with its fork booting as before. Two commits of one VM
-  return one fork: the oldest, by the listing, before and after the delete;
-  and a commit that finds the old sandbox already deleted, read by ID just
-  before its own delete, yields to the commit that deleted it
-  (`TestADelayedCommitYields`, its fork's labels held until the other
-  returned). Daytona has no compare-and-set, so two commits that both pass
-  that read rely on the listing showing writes in order; discobox commits
-  one VM once.
+  each fork it, and the oldest fork by the listing is elected. A commit
+  reads the old sandbox by ID just before deleting it; one that finds it
+  gone yields, and removes its fork only once another live fork is listed
+  (`TestADelayedCommitYields`). A commit that deleted the old sandbox never
+  removes its own fork, so the VM's disk always keeps one: it waits for an
+  older fork to yield, and if that one deleted the old sandbox too, both
+  forks stay, the VM is the older, and the newer commit fails with a
+  conflict (`TestACommitThatGivesWayAfterPublishingKeepsItsFork`,
+  `TestTwoCommitsThatBothPublishKeepBothForks`, each checking the disk
+  left). Daytona has no compare-and-set, so a conflict is how two commits
+  that both publish end. discobox commits one VM once.
 - **Listing** is `GET /sandboxes/search` by labels (`GET /sandboxes` is not
   served). It lags: a sandbox made was listed about 4 s later, and one
   deleted listed for about 14 s more. A create, a commit, and a destroy wait
