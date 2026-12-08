@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -647,43 +648,119 @@ func TestThreeCommitsReturnThePublishedFork(t *testing.T) {
 // TestTwoCommitsThatBothPublishSettleOnOne: two commits that both read the
 // old sandbox before either deletes it both delete it. The newer removes
 // its fork for the older, both return the older, and a commit of the VM
-// after returns the fork the VM is by name.
+// after returns the fork the VM is by name. With the newer fork's delete
+// refused, it is left, yielded, and the VM is still the older, then the
+// later commit's fork.
 func TestTwoCommitsThatBothPublishSettleOnOne(t *testing.T) {
-	c := newCommitRace(t)
-	// The older fork's labels are held until the newer has read the old
-	// sandbox, so the newer elects itself; then the older elects itself as
-	// the older, and reads the old sandbox too. Both wait at the read until
-	// both have made it, then both delete it.
-	newerRead := newGate()
-	bothRead := meet(2)
-	c.f.holdLabels = func(id string) {
-		if id == c.forks(1)[0] {
-			newerRead.wait()
+	for _, failCleanup := range []bool{false, true} {
+		t.Run(fmt.Sprintf("cleanup fails %v", failCleanup), func(t *testing.T) {
+			c := newCommitRace(t)
+			// The older fork's labels are held until the newer has read the
+			// old sandbox, so the newer elects itself; then the older elects
+			// itself as the older, and reads the old sandbox too. Both wait
+			// at the read until both have made it, then both delete it.
+			newerRead := newGate()
+			bothRead := meet(2)
+			c.f.holdLabels = func(id string) {
+				if id == c.forks(1)[0] {
+					newerRead.wait()
+				}
+			}
+			commitStep = func(step, fork string) {
+				if step != "read" {
+					return
+				}
+				if fork == c.forks(2)[1] {
+					newerRead.open()
+				}
+				bothRead()
+			}
+			if failCleanup {
+				c.f.failDelete = func(id string) bool { return id == c.forks(2)[1] }
+			}
+			got, errs := c.run(t, 2)
+			older, newer := c.forks(2)[0], c.forks(2)[1]
+			if failCleanup {
+				for i, err := range errs {
+					if err != nil || got[i].ID != older {
+						t.Fatalf("commit %d: %s, %v, want %s", i, got[i].ID, err, older)
+					}
+				}
+				c.f.mu.Lock()
+				phase := ""
+				for _, s := range c.f.sandboxes {
+					if s.id == newer {
+						phase = s.labels[labelCommit]
+					}
+				}
+				c.f.mu.Unlock()
+				if phase != phaseYielded {
+					t.Fatalf("the newer fork, its delete refused, is %q, want %q", phase, phaseYielded)
+				}
+				if found, err := c.d.Instance(t.Context(), "a"); err != nil || found.ID != older {
+					t.Fatalf("the VM is %+v, %v, want %s", found, err, older)
+				}
+			} else {
+				c.want(t, got, errs, older)
+			}
+			commitStep = func(_, _ string) {}
+			c.f.holdLabels = nil
+			vm, err := c.d.Instance(t.Context(), "a")
+			if err != nil {
+				t.Fatal(err)
+			}
+			next, err := c.d.Commit(t.Context(), vm)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if found, err := c.d.Instance(t.Context(), "a"); err != nil || found.ID != next.ID {
+				t.Fatalf("the VM after a second commit is %+v, %v, want %s, the commit's", found, err, next.ID)
+			}
+			if all, err := c.d.Instances(t.Context()); err != nil || len(all) != 1 || all[0].ID != next.ID {
+				t.Fatalf("instances after a second commit: %+v, %v, want %s alone", all, err, next.ID)
+			}
+		})
+	}
+}
+
+// TestTheVMIsTheLatestSettledSandbox: of a VM's sandboxes, the one picked
+// by name is a settled one before one a commit has yet to settle, then the
+// latest generation, then the oldest; a yielded fork never is.
+func TestTheVMIsTheLatestSettledSandbox(t *testing.T) {
+	d := &Driver{pool: "p"}
+	at := time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC)
+	sb := func(id string, age int, gen, phase string) sandbox {
+		labels := map[string]string{labelPool: "p", labelInstance: "a"}
+		if gen != "" {
+			labels[labelGeneration] = gen
 		}
-	}
-	commitStep = func(step, fork string) {
-		if step != "read" {
-			return
+		if phase != "" {
+			labels[labelCommit] = phase
 		}
-		if fork == c.forks(2)[1] {
-			newerRead.open()
-		}
-		bothRead()
+		return sandbox{ID: id, Status: statusStopped, Labels: labels, Created: at.Add(time.Duration(age) * time.Second)}
 	}
-	got, errs := c.run(t, 2)
-	c.want(t, got, errs, c.forks(2)[0])
-	commitStep = func(_, _ string) {}
-	c.f.holdLabels = nil
-	vm, err := c.d.Instance(t.Context(), "a")
-	if err != nil {
-		t.Fatal(err)
+	for _, tc := range []struct {
+		name string
+		all  []sandbox
+		want string
+	}{
+		{"a candidate while its source stands", []sandbox{sb("src", 0, "", ""), sb("fork", 1, "1", phaseCandidate)}, "src"},
+		{"a publishing fork while its source stands", []sandbox{sb("src", 0, "", ""), sb("fork", 1, "1", phasePublishing)}, "src"},
+		{"a published fork", []sandbox{sb("fork", 1, "1", phasePublished)}, "fork"},
+		{"the older of two published forks", []sandbox{sb("newer", 2, "1", phasePublished), sb("older", 1, "1", phasePublished)}, "older"},
+		{"a later generation over a left published fork", []sandbox{sb("left", 1, "1", phasePublished), sb("next", 3, "2", phasePublished)}, "next"},
+		{"never a yielded fork", []sandbox{sb("yielded", 1, "1", phaseYielded), sb("vm", 2, "1", phasePublished)}, "vm"},
+		{"a candidate yield restored, over no published fork", []sandbox{sb("restored", 1, "1", phaseCandidate)}, "restored"},
+		{"a published fork over a candidate yield restored", []sandbox{sb("restored", 1, "1", phaseCandidate), sb("vm", 2, "1", phasePublished)}, "vm"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := d.vms(tc.all)["a"].ID; got != tc.want {
+				t.Fatalf("the VM is %q, want %q", got, tc.want)
+			}
+		})
 	}
-	next, err := c.d.Commit(t.Context(), vm)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if found, err := c.d.Instance(t.Context(), "a"); err != nil || found.ID != next.ID {
-		t.Fatalf("the VM after a second commit is %+v, %v, want %s, the commit's", found, err, next.ID)
+	if _, ok := d.vms([]sandbox{sb("yielded", 1, "1", phaseYielded)})["a"]; ok {
+		t.Fatal("a VM of yielded forks alone, want none")
 	}
 }
 
