@@ -100,6 +100,11 @@ func (d *Driver) joinHost(ctx context.Context, api boxdapi.BoxdApiClient) error 
 	return nil
 }
 
+// RevokeCredential is ErrUnsupported: the driver mints no credential.
+func (*Driver) RevokeCredential(context.Context, string) error {
+	return fmt.Errorf("boxd: no credential to revoke: %w", machine.ErrUnsupported)
+}
+
 // Reach is the host's pool URL, its name on boxd's internal DNS on the
 // pool's network, which the member resolves: no address, no credential,
 // and nothing on the path but boxd's network. A VM the boundary does not

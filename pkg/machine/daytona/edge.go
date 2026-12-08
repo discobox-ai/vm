@@ -252,6 +252,14 @@ func (d *Driver) Service(ctx context.Context, inst machine.Instance) (machine.Se
 	return service, nil
 }
 
+// RevokeCredential is ErrUnsupported: Daytona's access tokens are JWTs it
+// signs, and nothing revokes one alone, so Service's credentials carry no
+// ID and only expire (ADR 26-12-08-286, Deferred). A commit and a destroy
+// still leave none honored: they are tied to the sandbox, which goes.
+func (d *Driver) RevokeCredential(context.Context, string) error {
+	return fmt.Errorf("daytona: Daytona revokes no single token, so a credential only expires: %w", machine.ErrUnsupported)
+}
+
 // SetEgress replaces a running VM's fence in place (ADR 26-12-08-374): its
 // network policy is written (PUT .../network-policy, by its revision), and
 // the fence Daytona reports applied is returned once it is the one asked

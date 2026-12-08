@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/discobox-ai/vm/pkg/guest"
@@ -292,6 +293,46 @@ func (d *Driver) revokeTokens(ctx context.Context, id string) error {
 	return nil
 }
 
+// credentialID is the handle of a port token: its sandbox, which a token is
+// revoked through, and its own ID. Neither is secret.
+func credentialID(sandbox, token string) string { return sandbox + ":" + token }
+
+// RevokeCredential revokes one port token by its handle, wherever it was
+// minted: on the VM's own sandbox (Service), or on the pool's host's, for a
+// member (Reach). It needs no instance, so it works after the VM is
+// committed or destroyed. A token or sandbox already gone is not an error; a
+// handle that names a sandbox of neither this pool nor its host is refused.
+func (d *Driver) RevokeCredential(ctx context.Context, id string) error {
+	sbID, token, ok := strings.Cut(id, ":")
+	if !ok || sbID == "" || token == "" {
+		return fmt.Errorf("archil: %q is not a credential's ID", id)
+	}
+	sb, err := d.api.sandbox(ctx, sbID)
+	if isNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("archil: revoke credential %s: %w", id, err)
+	}
+	if !d.holds(sb) {
+		return fmt.Errorf("archil: credential %s is not one of pool %s's or its host's", id, d.pool)
+	}
+	if err := d.api.revokeToken(ctx, sbID, token); err != nil {
+		return fmt.Errorf("archil: revoke credential %s: %w", id, err)
+	}
+	return nil
+}
+
+// holds reports that a sandbox is one a credential of this pool is on: a
+// VM's of the pool, or the pool's host, whose front a member's Reach
+// credential opens.
+func (d *Driver) holds(sb sandbox) bool {
+	if sb.Labels[labelPool] == d.pool {
+		return true
+	}
+	return d.host != nil && sb.Labels[labelPool] == d.host.Pool && sb.Labels[labelInstance] == d.host.Name
+}
+
 // Listen is guest.ServicePort on every address of the guest's.
 func (*Driver) Listen(context.Context, machine.Instance) (string, error) {
 	return fmt.Sprintf("tcp:0.0.0.0:%d", guest.ServicePort), nil
@@ -343,7 +384,7 @@ func (d *Driver) mintService(ctx context.Context, inst machine.Instance) (machin
 	}
 	service := machine.Service{
 		PoolURL:    "https://" + t.Hostname,
-		Credential: &machine.Credential{Header: tokenHeader, Token: t.Token, Expires: expires},
+		Credential: &machine.Credential{ID: credentialID(sb.ID, t.ID), Header: tokenHeader, Token: t.Token, Expires: expires},
 	}
 	if ingressOf(p) {
 		service.IngressURL = service.PoolURL

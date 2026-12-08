@@ -202,7 +202,9 @@ Each is refused or left off in `Capabilities` rather than faked:
   old token reaches a sandbox gone, which Daytona answers 404; a stopped
   VM's answers 409. The conformance suite wants 401 of a revoked
   credential; its `GoneStatus`, which the daytona runs set to 404, takes a
-  machine gone instead.
+  machine gone instead. So `Service`'s credentials carry no `ID`, and `RevokeCredential` is
+  `ErrUnsupported`: a credential only expires (ADR 26-12-08-286,
+  Deferred).
 - **Close-dns** (above).
 - **Issued keys.** v2 makes a project key only for a signed-in person's
   session, and refuses an API key that asks (its API keys page). `IssueKey`

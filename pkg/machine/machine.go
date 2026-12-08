@@ -960,6 +960,12 @@ func (s Service) URL(scope URLScope) string {
 // holder keeps it until Expires, and asks Service for a new one before
 // then, rather than one per request.
 type Credential struct {
+	// ID is the credential's handle: what RevokeCredential takes to revoke
+	// this credential alone, where the driver can. It is no secret, so a
+	// caller may log it and keep it past a restart, and it means nothing
+	// but to the driver that minted it. Empty where the driver cannot
+	// revoke a credential on its own.
+	ID string `json:"id,omitempty"`
 	// Header is the HTTP header that carries Token (X-Archil-Token on
 	// archil). A caller sends it under this name and hard-codes none.
 	// Empty, Token is part of every URL it came with: the caller sends no
@@ -1271,6 +1277,20 @@ type Driver interface {
 	// member (Capabilities.Members), are ErrUnsupported; a host the
 	// provider no longer has is ErrNotFound.
 	Reach(ctx context.Context, member Instance) (Reach, error)
+
+	// RevokeCredential revokes the credential whose Credential.ID is id, one
+	// this pool's Service or Reach minted (ADR 26-12-08-286), so it opens no
+	// more connections; one already open is not cut. It takes the handle
+	// alone, so it works after the instance the credential was minted for is
+	// committed or gone, and for a member's credential, which the host's
+	// front checks. One already revoked, expired, or whose machine is gone is
+	// not an error; an id of another pool's machine (or of one that is not a
+	// credential's) is refused. Within the pool and its host the handle is
+	// the authority: who may call it is the embedder's, as the served
+	// allow-list's.
+	// A driver that mints no credential (Capabilities.URLs.Credential unset)
+	// returns ErrUnsupported.
+	RevokeCredential(ctx context.Context, id string) error
 }
 
 // HostListener is a running machine whose guest processes can connect out to

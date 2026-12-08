@@ -341,7 +341,13 @@ one at each call and the driver keeps none, so only a caller that means to
 reach the service calls it, and keeps the credential until it expires; where
 the guest listens is `Listen`, which mints nothing, so a start never does.
 A driver revokes a machine's credentials when it destroys, upgrades, or
-commits it, and when it forks one, so none outlives its machine.
+commits it, and when it forks one, so none outlives its machine. Each
+credential also carries `Credential.ID`, a non-secret handle, and
+`RevokeCredential(id)` revokes that one alone (ADR 26-12-08-286): it needs no
+instance, so it works for a member's credential, which is minted on the host,
+and after the VM is committed or gone; a repeat is not an error, an ID of
+neither the pool nor its host is refused, and a driver that mints none is
+`ErrUnsupported`. Token life stays fixed.
 
 ## Two volumes, at fixed paths, and a cache is saved only on request
 
