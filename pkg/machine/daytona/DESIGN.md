@@ -249,6 +249,12 @@ project, by hand:
   run with no `DISCO_VM_BASE`, so Daytona's default image, failed only
   `a-fenced-instance`: that image has no systemd, and a VM fenced to
   nothing can't install it.
+- An in-place fence update (`SetEgress`, Dec 8, 2026, us,
+  `TestSetEgressOnDaytona`): an unfenced running VM was fenced to
+  example.com, then changed to example.org in about 2 s, the same sandbox
+  running. The guest reached example.org (200) and not example.com, and
+  Daytona reported `applied_revision` equal to `desired_revision`. An empty
+  fence reached nothing, and a stopped VM was refused with its policy kept.
 
 ## Started forks with a toolbox that never answers
 
@@ -266,8 +272,4 @@ Daytona yet.
 
 ## Not checked against Daytona
 
-- An in-place fence update (`SetEgress`, ADR 26-12-08-374) on a running
-  sandbox. It writes the policy and returns the rules Daytona reports
-  applied, as `setFence` does at create and commit, but it is tested
-  against the fake API alone.
 - How a commit's fork and its delete fare under load, or with a large disk.
