@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -419,7 +420,7 @@ func (d *Driver) sandboxOf(ctx context.Context, inst machine.Instance) (sandbox,
 	if inst.ID != "" {
 		sb, err := d.api.sandbox(ctx, inst.ID)
 		switch {
-		case err == nil && live(sb) && sb.Labels[labelPool] == d.pool && sb.Labels[labelInstance] == inst.Name:
+		case err == nil && live(sb) && sb.Labels[labelPool] == d.pool && sb.Labels[labelInstance] == inst.Name && settled(sb):
 			return sb, nil
 		case err != nil && !isNotFound(err):
 			return sb, err
@@ -791,9 +792,10 @@ func (d *Driver) Commit(ctx context.Context, inst machine.Instance) (machine.Ins
 		}
 		return machine.Instance{}, cause
 	}
-	// A candidate carries no phase, whatever the VM's last commit left on
-	// the sandbox it forked.
-	candidate := withPhase(sb.Labels, "")
+	// A candidate, whatever phase the VM's last commit left on the sandbox
+	// it forked, one generation past it.
+	candidate := withPhase(sb.Labels, phaseCandidate)
+	candidate[labelGeneration] = strconv.Itoa(generation(sb) + 1)
 	if err := d.api.setLabels(ctx, id, candidate); err != nil {
 		return undo(fmt.Errorf("daytona: commit %s: label its fork: %w", inst.Name, err))
 	}
@@ -857,17 +859,18 @@ func (d *Driver) Commit(ctx context.Context, inst machine.Instance) (machine.Ins
 		return d.read(ctx, id, inst.Name, fence)
 	}
 	// Another commit deleted the old sandbox too, and its fork is older.
-	return d.leaveFor(ctx, inst.Name, id, vm, fence)
+	return d.leaveFor(ctx, inst.Name, id, candidate, vm, fence)
 }
 
 // The phases of a commit's fork (labelCommit).
 const (
+	phaseCandidate  = "candidate"
 	phasePublishing = "publishing"
 	phasePublished  = "published"
 	phaseYielded    = "yielded"
 )
 
-// withPhase is labels with labelCommit set to phase, or without it for "".
+// withPhase is labels with labelCommit set to phase.
 func withPhase(labels map[string]string, phase string) map[string]string {
 	out := make(map[string]string, len(labels)+1)
 	for k, v := range labels {
@@ -875,9 +878,7 @@ func withPhase(labels map[string]string, phase string) map[string]string {
 			out[k] = v
 		}
 	}
-	if phase != "" {
-		out[labelCommit] = phase
-	}
+	out[labelCommit] = phase
 	return out
 }
 
@@ -934,13 +935,13 @@ func (d *Driver) awaitPublished(ctx context.Context, name, src, own string) (san
 	}
 }
 
-// leaveFor removes the commit's own fork, as vm is the VM, and returns vm.
-func (d *Driver) leaveFor(ctx context.Context, name, own string, vm sandbox, fence *machine.Egress) (machine.Instance, error) {
-	if err := d.removeSandbox(ctx, own); err != nil {
-		return machine.Instance{}, fmt.Errorf("daytona: commit %s: remove its fork %s, as %s is the VM: %w", name, own, vm.ID, err)
-	}
-	if err := d.waitListed(ctx, name, own, false); err != nil {
-		return machine.Instance{}, fmt.Errorf("daytona: commit %s: %w", name, err)
+// leaveFor returns vm, the VM, and removes the commit's own fork, marked
+// yielded first so it is never the VM. A fork whose removal fails is left
+// for Destroy: the VM is vm all the same, by name too, as a yielded fork,
+// or a published one of an earlier generation, is never picked (vms).
+func (d *Driver) leaveFor(ctx context.Context, name, own string, ownLabels map[string]string, vm sandbox, fence *machine.Egress) (machine.Instance, error) {
+	if err := d.api.setLabels(ctx, own, withPhase(ownLabels, phaseYielded)); err == nil {
+		_ = d.removeSandbox(ctx, own)
 	}
 	inst := d.instance(name, vm)
 	inst.Egress = fence
@@ -993,8 +994,10 @@ func (d *Driver) giveWay(ctx context.Context, name, src, own, winner string, fen
 // yield ends a commit that found the old sandbox src already deleted, so
 // another commit is publishing or published: its fork is marked yielded,
 // so it is never taken for the VM, and removed once the VM, the oldest
-// published fork, is known. If none is, src went some other way, and the
-// fork is kept as a candidate again, so the VM still has a disk.
+// published fork, is known. If none is, the fork is kept as a candidate
+// again, so the VM still has a disk if src went some other way: one never
+// picked as the VM over a settled one (vms), so not over a published fork
+// the wait did not see.
 func (d *Driver) yield(ctx context.Context, name, src, own string, candidate map[string]string, fence *machine.Egress) (machine.Instance, error) {
 	if err := d.api.setLabels(ctx, own, withPhase(candidate, phaseYielded)); err != nil {
 		return machine.Instance{}, fmt.Errorf("daytona: commit %s: label its fork yielded: %w", name, err)
@@ -1007,7 +1010,7 @@ func (d *Driver) yield(ctx context.Context, name, src, own string, candidate map
 		}
 		return machine.Instance{}, fmt.Errorf("daytona: commit %s: %w; its fork %s is kept", name, err, own)
 	}
-	return d.leaveFor(ctx, name, own, vm, fence)
+	return d.leaveFor(ctx, name, own, candidate, vm, fence)
 }
 
 // Upgrade is refused: the driver lists no data volume to keep across one.
