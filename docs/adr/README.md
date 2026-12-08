@@ -66,5 +66,5 @@ Follow `template.md` and the `repostd` skill.
 | [26-12-08-279](26-12-08-279-archil-process-leases.md) | Lease Archil guest processes to their clients | Accepted |
 | [26-12-08-286](26-12-08-286-revoke-listener-credentials-by-handle.md) | Revoke one listener credential by its handle | Accepted |
 | [26-12-08-374](26-12-08-374-update-egress-on-the-existing-machine.md) | Update egress on the existing machine | Accepted |
-| [26-12-08-540](26-12-08-540-providers-own-disk-configuration-and-archil-repairs-with-verified-disks.md) | Providers own disk configuration and Archil repairs with verified disks | Proposed |
+| [26-12-08-540](26-12-08-540-providers-own-disk-configuration-and-archil-repairs-with-verified-disks.md) | Providers own disk configuration and Archil repairs with verified disks | Proposed (would supersede in part ADR 26-11-02-180 §§1–2 and §4's common volume and cache contract, ADR 26-11-03-782 §§2 and 4's common upgrade gate, ADR 26-11-24-905 §5's replacement of leftover disks, ADR 26-11-28-860 §§1–3's common volume fields and upgrade gate, and ADR 26-12-07-520 §§1–2's cache methods and volume capability) |
 <!-- /repostd:adr-index -->
