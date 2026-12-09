@@ -162,8 +162,7 @@ const (
 	FieldURLs Field = "urls"
 )
 
-// Fields is every field a create can carry. A cache volume is not one:
-// caches are not served.
+// Fields is every field a served create can carry.
 var Fields = []Field{
 	FieldFrom, FieldCPUs, FieldMemory, FieldForwards, FieldBare, FieldNetworks, FieldEgress, FieldURLs,
 }

@@ -95,9 +95,7 @@ func (d *Driver) Install(context.Context, machine.InstallSpec, string) (machine.
 }
 
 // Create makes a VM on the server, which finds its From by name in its
-// pool, and starts it there where spec.Start asks, as Start does. A cache
-// volume is refused: caches are not served; and a window, as Start refuses
-// one.
+// pool, and starts it there if requested. Start with a window is refused.
 func (d *Driver) Create(ctx context.Context, spec machine.InstanceSpec) (machine.Instance, error) {
 	if spec.Start != nil && spec.Start.GUI {
 		return machine.Instance{}, fmt.Errorf("served: a window is never served: %w", machine.ErrUnsupported)

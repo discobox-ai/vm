@@ -120,8 +120,7 @@ type Driver struct {
 	pool string
 	// base is the image a fresh VM is readied from; empty is none.
 	base string
-	// Agent is the disco-vm binary Create puts in a base's image, and the
-	// helper image (helperRepo) runs.
+	// Agent is the disco-vm binary Create puts in a base's image.
 	Agent string
 	// remote is a daemon on another host (Daemon.Remote), whose published
 	// port is no ingress URL of this process's.
@@ -146,9 +145,8 @@ func New(cfg machine.Config) (*Driver, error) {
 
 // NewWithDaemon returns a driver for the daemon d, for cfg's pool
 // (machine.DefaultPool when empty), whose fresh VMs are readied from
-// cfg.Base, whose agent is the configured one, with no fallback,
-// A configuration that names a host is refused: the daemon is d. It
-// dials nothing until it is used.
+// cfg.Base. The agent comes from the driver configuration. Refuse a
+// configured host because the caller already supplied the daemon.
 func NewWithDaemon(cfg machine.Config, d Daemon) (*Driver, error) {
 	// Normalized first, as machine.New does, so a stored configuration
 	// with a retired key is taken here too (ADR 26-11-11-215 §3).
