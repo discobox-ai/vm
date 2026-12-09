@@ -23,14 +23,14 @@ It is used two ways:
                  \                         /
                   pkg/engine  ── VMs, lifecycle, install, commit; no state
   ─────────── machine.Driver seam: the provider's VMs, committed or not; Machine is machine.Guest ───────────
-           machine/local (store + shim on this host's disk)              machine/docker (any)   machine/boxd (any)   machine/archil (any)
-   machine/hcs (windows)  machine/vz (darwin)  machine/libkrun (linux)  machine/fake    │                     │                      │
-          │                     │                     │                    │           │                     │                      │
- HCS VM (vmcompute)    VZ VM (its shim's)    krun-launch (its shim's)  host process  container + userns    boxd microVM       Firecracker sandbox
-          │                     │                     │                    │         (Engine API)         (gRPC API)           (REST API)
-      hvsocket                vsock                 vsock                 tcp        exec + `pipe`        Exec: sudo, tar,    process API: tar,
-          └──────── port 7300 ──┴─────────────────────┴────────────────────┴──────────────┘              systemctl; no       runuser; no
-            disco-vm guest (the agent), reached with pkg/guest's client                                   agent at all        agent at all
+           machine/local (store + shim on this host's disk)              machine/docker (any)   machine/boxd (any)   machine/archil (any)           machine/boat (any)
+   machine/hcs (windows)  machine/vz (darwin)  machine/libkrun (linux)  machine/fake    │                     │                      │                      │
+          │                     │                     │                    │           │                     │                      │                       │
+ HCS VM (vmcompute)    VZ VM (its shim's)    krun-launch (its shim's)  host process  container + userns    boxd microVM       Firecracker sandbox   Boat sandbox
+          │                     │                     │                    │         (Engine API)         (gRPC API)           (REST API)           (REST API)
+      hvsocket                vsock                 vsock                 tcp        exec + `pipe`        Exec: sudo, tar,    process API: tar,     SSH: sudo, setsid,
+          └──────── port 7300 ──┴─────────────────────┴────────────────────┴──────────────┘              systemctl; no       runuser; no            tar; no agent at
+            disco-vm guest (the agent), reached with pkg/guest's client                                   agent at all        agent at all          all
 ```
 
 Everything above the seam is OS-neutral and is tested on every OS through the
@@ -51,7 +51,7 @@ Each package's `DESIGN.md` holds the decisions it owns:
 
 - [pkg/machine](pkg/machine/DESIGN.md): the driver contract and capabilities,
   ports, windows, and cold clones. Its drivers:
-  [archil](pkg/machine/archil/DESIGN.md), [boxd](pkg/machine/boxd/DESIGN.md) and [docker](pkg/machine/docker/DESIGN.md),
+  [archil](pkg/machine/archil/DESIGN.md), [boat](pkg/machine/boat/DESIGN.md), [boxd](pkg/machine/boxd/DESIGN.md) and [docker](pkg/machine/docker/DESIGN.md),
   and [local](pkg/machine/local/DESIGN.md), the store and shim of hcs, vz,
   and fake; and [served](pkg/machine/served/DESIGN.md), a driver an
   embedder serves over a stream under its allow-list and version, and the
@@ -209,6 +209,13 @@ own resources, in the provider's way:
   sandbox is a VM an upgrade stopped between deleting its sandbox and making
   it again, listed with no size and the fence `none`. Nothing is kept on the
   host.
+- **boat:** labels, which Boat sets when it makes or forks a sandbox
+  (`ai.discobox.vm.*`: pool, name, the VM it was created from), so a
+  pool's sandboxes are found by label and the oldest labeled for a name is
+  its VM; a fresh VM's sandbox is also named `dvm-<pool>--<name>`, for a
+  reader of Boat's dashboard, but a fork takes no name; and what the API
+  reports: a sandbox's size, state and creation. Nothing is kept on the
+  host, and the driver's SSH key is only in memory.
 - **hcs, vz, libkrun, fake:** this host's disk is the provider, kept by
   [pkg/machine/local](pkg/machine/local/DESIGN.md) in a directory of its own.
 

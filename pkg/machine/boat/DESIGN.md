@@ -108,10 +108,11 @@ copy-of-a-copy ones included, and nothing left behind.
   (`user`) is not root: `execScript` runs the argv in its directory, as
   root or as `ExecRequest.User` (`sudo -u`), with its variables set by
   `env`, in a session of its own (`setsid`) whose ID it keeps in a pidfile
-  under `/run/disco-vm`, kept after it ends (a child left holding its
-  output is killed by its session too) and removed by a later run once
-  its session is gone. The argv is exec'd, never a shell builtin. Copies are `copyin.Script` and a
-  `tar -c` in a session.
+  under `/run/disco-vm`, kept after it ends, so a child it left running
+  (holding its output) is killed with its session even with its leader
+  gone, and removed by a later run once no process is left in its
+  session. The argv is exec'd, never a shell builtin. Copies are
+  `copyin.Script` and a `tar -c` in a session.
 - **Closing a process kills it as root.** A signal over SSH reaches only
   `sudo`, which forwards no `SIGKILL` (Ubuntu 24.04), so `Close` runs
   `killScript` in a session of its own, which kills every process in the

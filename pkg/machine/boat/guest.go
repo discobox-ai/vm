@@ -35,10 +35,11 @@ const (
 	// execScript runs its argv after $1 (the directory), $2 (the account,
 	// empty for root) and $3 (the process's pidfile), in that directory,
 	// as that account with its HOME, in a session of its own whose ID it
-	// writes to the pidfile, for killScript. The argv is exec'd, never
-	// read as a shell builtin (echo, printf). The pidfile outlives the
-	// command, so a child it left holding its output is killed too; each
-	// run removes the pidfiles of sessions that have ended. A directory
+	// writes to the pidfile, with its start time, for killScript. The argv
+	// is exec'd, never read as a shell builtin (echo, printf). The pidfile
+	// outlives the command, so a child it left running (holding its
+	// output) is killed too; each run removes the pidfiles of sessions
+	// with no process left. A directory
 	// that is not there, or a pidfile's that can't be made, exits 125.
 	execScript = `dir=$1 user=$2 pid=$3
 shift 3
@@ -48,18 +49,21 @@ mkdir -p -- "${pid%/*}" || exit 125
 for f in "${pid%/*}"/*; do
 	[ -f "$f" ] || continue
 	read -r sid started <"$f" || continue
-	[ "$(cut -d" " -f22 "/proc/$sid/stat" 2>/dev/null)" = "$started" ] || rm -f -- "$f"
+	pgrep -s "$sid" >/dev/null || rm -f -- "$f"
 done
 exec setsid -w sh -c 'echo "$$ $(cut -d" " -f22 /proc/$$/stat)" >"$0"; (exec "$@")' "$pid" "$@"`
 	// killScript kills, as root, every process in the session whose ID the
-	// pidfile $1 holds (execScript), with the leader's start time, so a
-	// pidfile left by a session that ended kills no session that took its
-	// ID since. It waits a moment for a process just started to write it.
+	// pidfile $1 holds (execScript), its leader gone or still the one of
+	// the recorded start time: a session's ID is not reused while it has a
+	// process, so only a process of another start time at that ID means
+	// the session ended and its ID was taken since. It waits a moment for
+	// a process just started to write the pidfile.
 	killScript = `f=$1 i=0
 while [ ! -s "$f" ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i+1)); done
 [ -s "$f" ] || exit 0
 read -r sid started <"$f"
-if [ "$(cut -d" " -f22 "/proc/$sid/stat" 2>/dev/null)" = "$started" ]; then pkill -KILL -s "$sid"; fi
+now=$(cut -d" " -f22 "/proc/$sid/stat" 2>/dev/null)
+if [ -z "$now" ] || [ "$now" = "$started" ]; then pkill -KILL -s "$sid"; fi
 rm -f -- "$f"`
 	// copyOutScript writes copyOutReady once the path is there, then tars
 	// it to stdout, so a missing path is an error before any stream.

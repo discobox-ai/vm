@@ -283,8 +283,11 @@ func TestACommitKeepsItsForkOnceTheOldSandboxsDeleteMayHaveBeenTaken(t *testing.
 	if _, err := d.Commit(ctx, inst); err == nil || !strings.Contains(err.Error(), "is kept") {
 		t.Fatalf("a commit whose delete wait failed: %v, want an error that keeps the fork", err)
 	}
+	// The 503s left over are cleared too: the fake may list the deleted
+	// sandbox a moment longer (a coarse clock), and Instance reads it.
 	f.mu.Lock()
 	f.readsFailAfterDelete = 0
+	delete(f.failReads, old)
 	f.mu.Unlock()
 	vm, err := d.Instance(ctx, "vm")
 	if err != nil || vm.ID == old {

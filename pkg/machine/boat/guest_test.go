@@ -3,6 +3,7 @@ package boat
 import (
 	"bytes"
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -225,6 +226,46 @@ func TestTheGuestScriptsRunInAShell(t *testing.T) {
 	}
 	if _, err := os.Stat(pid); !os.IsNotExist(err) {
 		t.Fatalf("the pidfile is left after the kill: %v", err)
+	}
+
+	// A command that ends and leaves a child holding its output: the
+	// leader is gone (reaped by a parent, as sudo does in the guest), and
+	// killScript still kills the child.
+	pid = filepath.Join(dir, "run", "p3")
+	cmd = exec.CommandContext(t.Context(), "sh", "-c", `sh "$@"; exit $?`, "sh", //nolint:gosec // G204: the test's own command
+		"-c", execScript, "sh", dir, "", pid, "sh", "-c", "sleep 300 & echo started")
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	line := make([]byte, 8)
+	if _, err := stdout.Read(line); err != nil {
+		t.Fatal(err)
+	}
+	ended = make(chan error, 1)
+	go func() { _, _ = io.Copy(io.Discard, stdout); ended <- cmd.Wait() }()
+	select {
+	case <-ended:
+		t.Fatal("the output closed with the background child still running")
+	case <-time.After(300 * time.Millisecond):
+	}
+	if code := run(filepath.Join(dir, "run", "p4"), "true").Run(); code != nil {
+		t.Fatalf("true: %v", code)
+	}
+	if _, err := os.Stat(pid); err != nil {
+		t.Fatalf("a later run removed the pidfile of a session still running: %v", err)
+	}
+	kill = exec.CommandContext(t.Context(), "sh", "-c", killScript, "sh", pid) //nolint:gosec // G204: the test's own command
+	if out, err := kill.CombinedOutput(); err != nil {
+		t.Fatalf("killScript: %v: %s", err, out)
+	}
+	select {
+	case <-ended:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the background child still holds the output after killScript")
 	}
 }
 
