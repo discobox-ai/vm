@@ -417,13 +417,14 @@ func urlCommand(g *globals) *cobra.Command {
 		Long: "Print the URL of the instance's one service: what a program in the guest\n" +
 			"serves on the address in its service file (/var/lib/disco-vm/service, or\n" +
 			"C:\\ProgramData\\disco-vm\\service), which the driver picks and every start\n" +
-			"writes. On archil each URL answers only a request that carries a\n" +
+			"writes. On archil and daytona each URL answers only a request that carries a\n" +
 			"credential the driver mints when asked, which --credential prints on a\n" +
 			"second line as HEADER: TOKEN, and its expiry on a third; each run mints a\n" +
 			"new one. Elsewhere neither scope's URL needs a credential, so the service\n" +
 			"must authenticate its callers.\n\n" +
 			"--scope ingress (the default) prints where you, the instance's caller,\n" +
 			"reach it: on boxd and archil an HTTPS URL, the same across stop and start;\n" +
+			"on daytona the sandbox's private HTTPS preview URL;\n" +
 			"on docker and fake http://127.0.0.1:PORT while it runs, a new port at each\n" +
 			"start; on vz, libkrun, and hcs a socket only you can open, unix:///PATH (or\n" +
 			"npipe:////./pipe/NAME on Windows), while it runs, e.g.\n" +

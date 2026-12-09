@@ -105,6 +105,13 @@ type Config struct {
 	// after a commit, of a machine still there, is the one that tells; a
 	// stand-in that keeps a deleted machine's credentials tells both.
 	Credentials func(ctx context.Context, inst machine.Instance) ([]string, error)
+	// GoneStatus is what a committed VM's URL answers a credential from
+	// before the commit, on a driver whose commit leaves that credential's
+	// machine gone, since its provider revokes no credential it signed
+	// (daytona: the commit forks the stopped machine and deletes it, and
+	// its provider answers 404 for a machine gone). Zero is 401, refused.
+	// Either way the request never reaches the guest.
+	GoneStatus int
 	// HostGuest, when set, says why the guest is no machine of its own: a
 	// stand-in whose guest is this host's process, on its network and its
 	// mounts. The suite then looks from inside it for nothing only a machine
@@ -290,6 +297,23 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 		})
 		if err != nil {
 			t.Fatalf("the guest of a machine just started: %v", err)
+		}
+	}
+	// staysRunning reads an instance a create or a start has just returned
+	// running, a few times over a second: each read is running and
+	// attaches. A provider still settling may answer a start running and
+	// then starting again (Daytona, Dec 8, 2026), and the driver waits
+	// that out, so a caller acting on the return is never refused.
+	staysRunning := func(t *testing.T, inst machine.Instance, when string) {
+		t.Helper()
+		for i := range 5 {
+			if i > 0 {
+				time.Sleep(200 * time.Millisecond)
+			}
+			wantState(t, driver, inst, machine.StateRunning, when)
+			if _, err := driver.Attach(ctx, inst); err != nil {
+				t.Fatalf("attach to an instance %s, read %d: %v", when, i+1, err)
+			}
 		}
 	}
 	boot := func(t *testing.T, inst machine.Instance) machine.Machine {
@@ -774,22 +798,30 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 			t.Fatalf("a second Service gave no credential of its own (one given: %v; error: %v)", again.Credential != nil, err)
 		}
 		// The credential carries a handle that revokes it alone, and
-		// revoking it twice is not an error (ADR 26-12-08-286).
-		if cred.ID == "" {
-			t.Fatal("a credential with no ID: it cannot be revoked alone")
-		}
-		if again.Credential.ID == cred.ID {
-			t.Fatalf("two credentials share the ID %q", cred.ID)
-		}
+		// revoking it twice is not an error (ADR 26-12-08-286). A provider
+		// that revokes no single credential (Daytona) gives none an ID, and
+		// its RevokeCredential is ErrUnsupported: the credential only
+		// expires. Credentials either all carry an ID or none do.
 		reach := !cfg.UnreachedIngress
-		for i := range 2 {
-			if err := driver.RevokeCredential(ctx, again.Credential.ID); err != nil {
-				t.Fatalf("revoke a credential by its ID (call %d of 2, which must agree): %v", i+1, err)
+		switch {
+		case (cred.ID == "") != (again.Credential.ID == ""):
+			t.Fatalf("one credential has an ID and one has none (%q, %q)", cred.ID, again.Credential.ID)
+		case cred.ID == "":
+			if err := driver.RevokeCredential(ctx, "none"); !errors.Is(err, machine.ErrUnsupported) {
+				t.Fatalf("revoke on a driver whose credentials carry no ID: %v, want ErrUnsupported", err)
 			}
-		}
-		if reach {
-			for _, u := range urls {
-				refused(ctx, t, cfg.URLClient, again.Credential.InURL(), "with a credential revoked by its ID", u, again.Credential)
+		case again.Credential.ID == cred.ID:
+			t.Fatalf("two credentials share the ID %q", cred.ID)
+		default:
+			for i := range 2 {
+				if err := driver.RevokeCredential(ctx, again.Credential.ID); err != nil {
+					t.Fatalf("revoke a credential by its ID (call %d of 2, which must agree): %v", i+1, err)
+				}
+			}
+			if reach {
+				for _, u := range urls {
+					refused(ctx, t, cfg.URLClient, again.Credential.InURL(), "with a credential revoked by its ID", u, again.Credential)
+				}
 			}
 		}
 		if reach {
@@ -848,6 +880,15 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 			none("once it is committed")
 			if reach {
 				for _, u := range urls {
+					// A header credential's provider may answer its gone
+					// VM otherwise than 401 (GoneStatus); a URL that holds
+					// the token is refused as any other.
+					if cfg.GoneStatus != 0 && !cred.InURL() {
+						if code, err := urlStatus(ctx, cfg.URLClient, u, cred); err != nil || code != cfg.GoneStatus {
+							t.Fatalf("GET %s of a committed VM with a credential from before: %d (failed to connect: %v), want %d", u, code, err != nil, cfg.GoneStatus)
+						}
+						continue
+					}
 					refused(ctx, t, cfg.URLClient, cred.InURL(), "of a committed VM with a credential from before", u, cred)
 				}
 				time.Sleep(5 * time.Second)
@@ -1364,8 +1405,8 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 			t.Fatalf("start: %v", err)
 		}
 		t.Cleanup(func() { _ = started.Kill(context.Background()) })
+		staysRunning(t, inst, "started")
 		reachable(t, started)
-		wantState(t, driver, inst, machine.StateRunning, "started")
 		m, err := driver.Attach(ctx, inst)
 		if err != nil {
 			t.Fatalf("attach to a running instance: %v", err)
@@ -1427,7 +1468,7 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 					}
 					remove(t, driver, inst)
 				})
-				wantState(t, driver, inst, machine.StateRunning, "created started")
+				staysRunning(t, inst, "created started")
 				m, err := driver.Attach(ctx, inst)
 				if err != nil {
 					t.Fatalf("attach to a VM created started: %v", err)
@@ -1576,7 +1617,7 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 		if err != nil {
 			t.Fatalf("start a paused instance: %v", err)
 		}
-		wantState(t, driver, inst, machine.StateRunning, "resumed")
+		staysRunning(t, inst, "resumed")
 		reachable(t, resumed)
 		if info, err := resumed.Info(ctx); err != nil || info.OS != string(guestOS) {
 			t.Fatalf("info of a resumed instance: %+v, %v", info, err)
@@ -1639,7 +1680,7 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 		if err != nil {
 			t.Fatalf("start a paused instance: %v", err)
 		}
-		wantState(t, driver, inst, machine.StateRunning, "resumed")
+		staysRunning(t, inst, "resumed")
 		reachable(t, resumed)
 		if !sleeperRuns(t, resumed, guestOS, pid) {
 			t.Fatalf("process %s did not survive a pause and a resume", pid)

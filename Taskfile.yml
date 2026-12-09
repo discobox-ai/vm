@@ -436,6 +436,27 @@ tasks:
       - go test -count=1 -timeout 60m -v -run '^TestConformance$' ./pkg/machine/archil
       - DISCO_VM_DRIVER=archil go test -count=1 -timeout 90m -v ./internal/e2e
 
+  # Daytona itself, from any host: machinetest (TestConformance, in pool
+  # conformance) and internal/e2e (in pool e2e, or DISCO_VM_E2E_POOL's), from
+  # fresh VMs of DISCO_VM_BASE, an OCI image (e2e: DISCO_VM_E2E_IMAGE, or
+  # debian:sid). It makes billable sandboxes, and removes them, and pulls the
+  # base into the project as an image, which it keeps. A fresh VM fenced to
+  # nothing can't install systemd, so DISCO_VM_BASE names a base with
+  # systemd, such as discobox's sandbox base: Daytona's default image has
+  # none, and fails the conformance suite's fenced VM.
+  test:daytona:
+    desc: Run the daytona conformance suite and internal/e2e against Daytona itself (needs DAYTONA_API_KEY, DAYTONA_REGION, and DISCO_VM_BASE, a base with systemd)
+    preconditions:
+      - sh: '[ -n "${DAYTONA_API_KEY}" ]'
+        msg: set DAYTONA_API_KEY to a key of the Daytona account to run VMs in
+      - sh: '[ -n "${DAYTONA_REGION}" ]'
+        msg: set DAYTONA_REGION to the Daytona region to run VMs in, such as us-east
+      - sh: '[ -n "${DISCO_VM_BASE}" ]'
+        msg: set DISCO_VM_BASE to a base with systemd, which the conformance suite's VM fenced to nothing can't install
+    cmds:
+      - go test -count=1 -timeout 60m -v -run '^TestConformance$' ./pkg/machine/daytona
+      - DISCO_VM_DRIVER=daytona go test -count=1 -timeout 90m -v ./internal/e2e
+
   # Boat itself, from any host: machinetest (TestConformance, in pool
   # conformance), from fresh VMs of Boat's Ubuntu. It makes billable
   # sandboxes and removes them. A free trial runs two sandboxes at once and
