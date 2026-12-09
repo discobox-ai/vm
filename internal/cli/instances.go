@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"text/tabwriter"
 	"time"
 
@@ -584,6 +586,7 @@ func execIn(ctx context.Context, e *engine.Engine, inst engine.Instance, opts ex
 	if opts.stdin {
 		stdin = os.Stdin
 	}
+	defer context.AfterFunc(ctx, exitOnSecondSignal)()
 	code, err := machine.Run(ctx, g, req, stdin, os.Stdout, os.Stderr)
 	if err != nil {
 		return err
@@ -592,6 +595,22 @@ func execIn(ctx context.Context, e *engine.Engine, inst engine.Instance, opts ex
 		return exitError{code}
 	}
 	return nil
+}
+
+// exitOnSecondSignal waits for another interrupt once exec's first has
+// canceled it, and ends disco-vm at once on it. The first leaves exec
+// waiting for the guest to confirm its process killed (machine.Process.Close,
+// up to a guest's 45 s), which a second cuts short, saying so. Only exec
+// does this: the engine's own cleanup after a cancel is never cut short.
+func exitOnSecondSignal() {
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
+	sig := <-signals
+	fmt.Fprintln(os.Stderr, "disco-vm: not waiting for the guest to confirm the process killed; it may still be running")
+	if sig == syscall.SIGTERM {
+		os.Exit(143)
+	}
+	os.Exit(130)
 }
 
 func infoCommand(g *globals) *cobra.Command {
