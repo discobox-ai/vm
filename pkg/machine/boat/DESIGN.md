@@ -29,7 +29,15 @@ copy-of-a-copy ones included, and nothing left behind.
   listing for that token for up to two minutes and removes what it finds,
   as it removes what any failed create or commit made (`Driver.made`). A
   4xx made nothing and is not looked for. One not listed by then is named
-  in the error by its label.
+  in the error by its label. So such a failure usually takes the full two
+  minutes to report, even when Boat never took the call (a gateway's
+  502): how soon Boat lists a sandbox it took isn't known (a fork was
+  listed 3 s after its call, Dec 9, 2026), and a wait cut short after a
+  few clean listings would leave a late-listed sandbox behind, which is
+  what the wait is for. Seen on Boat (Dec 9, 2026): a listing's labels are
+  ANDed (one label that differs lists nothing), and a fork takes the
+  labels it is given and none of its source's, so a commit's fork carries
+  its own token and the labels the driver copies from the old sandbox.
 - **`ttlSeconds` is null**, so Boat never stops a VM on its own. A free
   trial refuses that (400 `trial_auto_stop_required`, seen on Boat), so
   the driver asks again with two hours, the most a trial takes, and sends
