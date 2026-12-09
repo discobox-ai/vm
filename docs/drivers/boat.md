@@ -11,7 +11,7 @@ makes and installs at every start.
    everywhere.
 2. `internal/e2e` passes with `DISCO_VM_DRIVER=boat` (`go tool task
    test:boat` runs it after the conformance suite). Not yet run: it needs a
-   key with the `ssh` action.
+   key with the `ssh` and `host` actions.
 3. A fresh VM is shaped through `exec`, stopped, and committed, and a VM
    created from it runs.
 
@@ -42,8 +42,12 @@ There is no base and no region: a fresh VM is Boat's Ubuntu, and Boat
 places it (in Germany, Finland or France, by Boat's own account).
 
 A scoped key needs these actions on sandboxes: create, read, update, stop,
-resume, fork, delete, and `ssh`, which installs the driver's SSH key. A
-key without `ssh` fails the first start at once, naming the refusal.
+resume, fork, delete, `ssh`, which installs the driver's SSH key, and
+`host`, which hosts the service's port at its URL. A key without `ssh`
+fails the first start at once, naming the refusal; one without `host`
+fails every `url` (and `Service`) with Boat's 403
+`api_key_action_forbidden`, "This API key cannot perform host" (seen on
+Boat by #289's author, Dec 9, 2026).
 `account.read` is optional: with it, `Check` also asks Boat whether the
 account may start a sandbox now; without it, a plan that refuses starts
 fails at the first create. Checked on Boat on Dec 9, 2026.
