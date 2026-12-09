@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -278,18 +279,28 @@ func TestStdinThatDoesNotArriveFailsTheProcess(t *testing.T) {
 	}
 }
 
-// TestEvictedOutputFailsTheProcess: output Daytona dropped before the first
-// read is an error, not a stream that starts in its middle.
+// TestEvictedOutputFailsTheProcess: a stream Daytona says it skipped output
+// of, at its start or in its middle, is an error, not a short output with
+// the process's exit code. It fails at once, though the process runs on, and
+// nothing after the gap is passed on.
 func TestEvictedOutputFailsTheProcess(t *testing.T) {
 	f, d, inst := startedVM(t)
 	m, err := d.Attach(t.Context(), inst)
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.evictedHead.Store(true)
-	code, err := machine.Run(t.Context(), m, machine.ExecRequest{Argv: []string{"echo", "hi"}}, nil, io.Discard, io.Discard)
-	if err == nil || !strings.Contains(err.Error(), "evicted") {
-		t.Fatalf("exit %d, %v, want evicted output reported", code, err)
+	for name, knob := range map[string]*atomic.Bool{"head": &f.evictedHead, "middle": &f.evictedMiddle} {
+		knob.Store(true)
+		var out bytes.Buffer
+		started := time.Now()
+		code, err := machine.Run(t.Context(), m, machine.ExecRequest{Argv: []string{"sh", "-c", "echo hi; exec sleep 30"}}, nil, &out, io.Discard)
+		knob.Store(false)
+		if err == nil || !strings.Contains(err.Error(), "evicted") || out.Len() != 0 {
+			t.Fatalf("%s: exit %d, %q, %v, want evicted output reported", name, code, out.String(), err)
+		}
+		if took := time.Since(started); took > 20*time.Second {
+			t.Fatalf("%s: reported after %s, want at once", name, took)
+		}
 	}
 }
 

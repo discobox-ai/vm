@@ -63,8 +63,9 @@ version's.
 - **Output streams resume.** A stream that breaks is opened again from its
   last cursor, and one silent for 20 s too, without counting against the
   retries (`TestOutputStreamResumes`, `TestASilentProcessOutlivesTheIdleCut`).
-  Daytona keeps 8 MiB of a process's output; past that a reader fails with
-  `CURSOR_EXPIRED` rather than lose bytes.
+  Daytona keeps 8 MiB of a process's output; past that it skips ahead and
+  says so only in a `warning` event, which fails the process. Ignoring that
+  event is a short output reported as success.
 - **A fork that has been publishing is never removed because of what other
   forks' labels do not say.** Any label write can land after a recovery's,
   so a fork reading yielded, or none reading published, shows nothing about
