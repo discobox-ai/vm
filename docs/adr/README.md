@@ -69,4 +69,5 @@ Follow `template.md` and the `repostd` skill.
 | [26-12-08-374](26-12-08-374-update-egress-on-the-existing-machine.md) | Update egress on the existing machine | Accepted |
 | [26-12-08-540](26-12-08-540-providers-own-disk-configuration-and-archil-repairs-with-verified-disks.md) | Providers own disk configuration and Archil repairs with verified disks | Superseded by 26-12-09-169 |
 | [26-12-09-169](26-12-09-169-disco-vm-creates-vms-without-data-or-cache-disks.md) | disco-vm creates VMs without data or cache disks | Accepted (supersedes in part ADR 26-11-02-180's volume and cache contract, ADR 26-11-03-782's separate volume and cache lifecycle, ADR 26-11-28-860's Archil data disk option and retention rules, and ADR 26-11-11-215 §3's retained-key rule for the removed storage keys) |
+| [26-12-09-731](26-12-09-731-a-process-close-says-whether-the-guest-process-is-gone.md) | A process's Close says whether the guest process is gone, and every driver confirms its kill | Accepted |
 <!-- /repostd:adr-index -->
