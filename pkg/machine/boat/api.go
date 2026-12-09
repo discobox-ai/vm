@@ -610,3 +610,24 @@ func (a *api) limits(ctx context.Context) (limits, error) {
 	err := a.call(ctx, http.MethodGet, "/limits", nil, nil, nil, &l)
 	return l, err
 }
+
+// hosted is a sandbox port Boat serves at a public HTTPS URL
+// (HostPortResponse). The URL is a secret: it holds the port's token in its
+// _token query parameter.
+type hosted struct {
+	URL       string `json:"url"`
+	Protected bool   `json:"isProtected"`
+	Access    string `json:"access"`
+	Localhost bool   `json:"localhost"`
+}
+
+// host routes a sandbox's port to a public HTTPS URL, gated by the port's
+// token, and relayed to a service that listens on the guest's loopback
+// alone (POST .../host, localhost: true). Boat answers the same URL and
+// token at every call for a sandbox and port, and mints no other.
+func (a *api) host(ctx context.Context, id string, port uint32) (hosted, error) {
+	var answer hosted
+	body := map[string]any{"port": port, "localhost": true}
+	err := a.call(ctx, http.MethodPost, "/sandboxes/"+url.PathEscape(id)+"/host", nil, nil, body, &answer)
+	return answer, err
+}

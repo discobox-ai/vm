@@ -49,6 +49,13 @@ type fakeAPI struct {
 	t   *testing.T
 	dir string
 	srv *httptest.Server
+	// edge serves hosted ports, at https://<edge>/<id>-<port>?_token=..., as
+	// Boat's on.boat.dev does at a host of its own: a request with the
+	// port's token is answered for the guest's service; any other is
+	// refused 401, a stopped sandbox's is refused 502 and stays stopped,
+	// and a deleted sandbox's, or a port never hosted, is refused 401, as no
+	// token opens it.
+	edge *httptest.Server
 
 	mu        sync.Mutex
 	sandboxes []*fakeSandbox
@@ -90,6 +97,9 @@ type fakeAPI struct {
 	// that stops after more than two hours, 400 trial_auto_stop_required,
 	// as a free trial does.
 	trial bool
+	// hosts are the ports asked hosted, in order, and whether each was to
+	// be relayed to the guest's loopback.
+	hosts []fakeHost
 	// requests are every request's method, path and headers.
 	requests []*http.Request
 	// lastCreated is the newest sandbox's creation time.
@@ -113,6 +123,8 @@ type fakeSandbox struct {
 	stale, staleNext int
 	// ssh is the SSH server while the sandbox runs.
 	ssh *fakeSSH
+	// hosted is each hosted port's token, made at its first host call.
+	hosted map[uint32]string
 }
 
 func newFakeAPI(t *testing.T, dir string) *fakeAPI {
@@ -127,6 +139,7 @@ func newFakeAPI(t *testing.T, dir string) *fakeAPI {
 	mux.HandleFunc("POST /api/v1/sandboxes/{id}/resume", f.resumeSandbox)
 	mux.HandleFunc("POST /api/v1/sandboxes/{id}/fork", f.forkSandbox)
 	mux.HandleFunc("POST /api/v1/sandboxes/{id}/sshkey", f.sshKey)
+	mux.HandleFunc("POST /api/v1/sandboxes/{id}/host", f.hostPort)
 	mux.HandleFunc("GET /api/v1/deletion-operations/{id}", f.getDeletion)
 	mux.HandleFunc("GET /api/v1/limits", f.getLimits)
 	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -146,8 +159,10 @@ func newFakeAPI(t *testing.T, dir string) *fakeAPI {
 		}
 		mux.ServeHTTP(w, r)
 	}))
+	f.edge = httptest.NewTLSServer(http.HandlerFunc(f.serveHosted))
 	t.Cleanup(func() {
 		f.srv.Close()
+		f.edge.Close()
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		for _, s := range f.sandboxes {
@@ -964,4 +979,73 @@ func (f *fakeAPI) requestsTo(method, suffix string) []*http.Request {
 		}
 	}
 	return out
+}
+
+type fakeHost struct {
+	port      uint32
+	localhost bool
+}
+
+// hostPort hosts a port of a sandbox at the edge (POST .../host), with the
+// token made at its first call and given at every one after.
+func (f *fakeAPI) hostPort(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Port      uint32 `json:"port"`
+		Public    bool   `json:"public"`
+		Localhost bool   `json:"localhost"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Port == 0 {
+		fail(w, http.StatusBadRequest, "invalid_request", fmt.Sprintf("a port to host: %v", err))
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.hosts = append(f.hosts, fakeHost{req.Port, req.Localhost})
+	s := f.sandbox(w, r)
+	if s == nil {
+		return
+	}
+	if s.hosted == nil {
+		s.hosted = map[uint32]string{}
+	}
+	token, ok := s.hosted[req.Port]
+	if !ok {
+		token = randomID("", 32)
+		s.hosted[req.Port] = token
+	}
+	u := fmt.Sprintf("%s/%s-%d", f.edge.URL, s.id, req.Port)
+	access := "public"
+	if !req.Public {
+		u += "?_token=" + token
+		access = "private"
+	}
+	reply(w, http.StatusOK, map[string]any{
+		"ok": true, "type": "port.hosted", "success": true, "port": req.Port, "url": u,
+		"isProtected": !req.Public, "access": access, "localhost": req.Localhost,
+	})
+}
+
+// serveHosted is the edge: a hosted port's URL, answered with its token and
+// refused otherwise.
+func (f *fakeAPI) serveHosted(w http.ResponseWriter, r *http.Request) {
+	id, rawPort, _ := strings.Cut(strings.Trim(r.URL.Path, "/"), "-")
+	port, _ := strconv.ParseUint(rawPort, 10, 32)
+	f.mu.Lock()
+	var token, state string
+	for _, s := range f.sandboxes {
+		if s.id == id && s.deleted.IsZero() {
+			token, state = s.hosted[uint32(port)], s.state
+		}
+	}
+	f.mu.Unlock()
+	switch {
+	case token == "" || r.URL.Query().Get("_token") != token:
+		http.Error(w, "a hosted port's token is needed", http.StatusUnauthorized)
+	case !up(state):
+		http.Error(w, "the sandbox is not running", http.StatusBadGateway)
+	default:
+		// A fake guest's loopback is this host's, which other programs
+		// share, so the edge answers for the guest's service itself.
+		fmt.Fprintf(w, "the service of sandbox %s\n", id)
+	}
 }
