@@ -1,10 +1,10 @@
 # 26-12-08-540 — Providers own disk configuration and Archil repairs with verified disks
 
 - **Status**: Proposed (would supersede in part ADR 26-11-02-180 §§1–2
-  and §4's common volume and cache contract, ADR 26-11-03-782 §§2 and 4's
-  common upgrade gate, ADR 26-11-24-905 §5's replacement of leftover disks,
-  ADR 26-11-28-860 §§1–3's common volume fields and upgrade gate, and
-  ADR 26-12-07-520 §§1–2's cache methods and volume capability)
+  and §4's common volume and cache contract, ADR 26-11-03-782 §§1 and 3's
+  rules tying every data disk to a listed VM and §§2 and 4's common upgrade
+  gate, ADR 26-11-24-905 §5's replacement of leftover disks, and ADR
+  26-11-28-860 §§1–3's common volume fields and upgrade gate)
 - **Date**: 2026-12-08
 
 ## Context
@@ -86,7 +86,9 @@ by the server. The served driver remains the host's normal lifecycle
 channel, with no repair or disk-attachment request in its protocol.
 
 Enabling this requires ADR 26-12-07-520 §5's served access for Archil.
-The server retires the pool agents' swapped-key access and upgrades or
+Coordinate an amendment to Proposed ADR 26-12-07-520 §§1–2 to remove
+its common cache methods and volume capability before implementing both
+decisions. The server retires the pool agents' swapped-key access and upgrades or
 fences off older writers before enabling repair. All lifecycle paths
 that can affect the target disk must obey the same exclusion. External
 account-key users must be removed from automated writes or coordinated
@@ -103,25 +105,32 @@ Persist the attachment ID with provider account, region, pool, logical
 VM name and box incarnation. Missing mount evidence is unknown unless
 the authority has affirmative evidence of root-only placement.
 
-For an already missing sandbox, an account administrator may import
-the binding through an audited server-side repair administration
-operation. Require a historical provider sandbox response or
-provider audit record that ties the original sandbox ID to the disk ID
-at the workspace mount, plus the durable box record tying that sandbox
-to the current incarnation. Check the surviving disk's ID and scope
-against Archil before storing the binding. Disk name, timestamps, and a
-record of the old config alone are insufficient. For the already-missing
-box in discobox#1953, recovery is conditional on obtaining this
-evidence. With no evidence, repair is blocked and preserves the disk.
+For an already missing sandbox, only a discobox platform administrator
+authorized to manage the affected provider account may request an audited
+binding import. The server accepts evidence it previously recorded or
+retrieves directly from the provider using its account credential. The
+record must tie the original sandbox ID to the workspace mount and disk
+ID. Match it against the durable box incarnation and verify the current
+disk ID and provider scope before storing the binding. An uploaded record
+or a name match cannot authorize adoption. If the provider has no such
+history and the server recorded none, keep the disk and block repair.
 
 An Archil member of a pool with a host cannot be repaired by attaching
 a disk. Archil permits mounted sandboxes to reach its storage hosts,
 which breaks ADR 26-12-01-532 §4's host-only boundary. Refuse before
-provider mutation, leave the disk intact, and report that the
-administrator must arrange separate data recovery. Discobox must
-suppress any automatic remake, destroy or cleanup in response. This
-proposal leaves workspace transfer to a member root outside the repair
-operation.
+provider mutation and suppress automatic remake, destroy and cleanup.
+Apply the same protection when Reach refuses a disk-bearing member
+whose sandbox still exists. Report that separate data recovery is
+required. Workspace transfer to a member root is outside this decision.
+
+The incident record in discobox#1953 establishes a surviving disk but
+does not establish the pool's current host configuration or a historical
+attachment ID. Delivery must check both against the affected placement.
+This ADR provides reattachment for an eligible hostless placement with
+verified ownership. A hosted placement or missing evidence leaves the
+incident blocked for separate data recovery. Acceptance of the ADR
+settles the repair design for vm#283. It does not establish that the
+original box was recovered or close discobox#1953.
 
 The pool agent selects this operation before archive, removal or fresh
 create, under the box lifecycle lock. The provider must confirm that the
@@ -150,38 +159,70 @@ ordinary VM listings.
 
 ### Failure and retry
 
-Persist repair intent before provider mutation and give the replacement a
-provider-visible repair identity tied to that intent. Hold lifecycle
-exclusion for the same provider scope, pool and VM across repair, create,
-destroy and cleanup. The owning authority must enforce that exclusion
-across requests and restarts. A process-local lock alone is insufficient
-when more than one writer holds credentials. A provider-side name claim
-also excludes a competing create that passed its initial lookup. Verify
-the claim and the disk again before mounting. An administrative writer
-outside this authority must coordinate with it, since Archil can delete
-a disk even while it is mounted.
+Persist repair intent before provider mutation and label the replacement
+with that intent and a unique attempt identity. The account-side
+authority gates all external calls naming the VM while the intent is
+open, including Create, Destroy, Start, Commit, Upgrade, SetEgress,
+Reach, token issuance, Attach and guest operations. Filter the pending
+replacement from ordinary lookup and listing. Drain in-flight operations
+and revoke outstanding guest access before mutation. Only the repair
+executor can act on the pending replacement.
 
-Cleanup may stop and delete only the replacement belonging to that
-attempt, with its tokens. The retained disk is never in its rollback
-set. After a timeout or lost response, reconcile the provider state
-against the durable intent before making or deleting anything. Resume
-or accept the same replacement only after verifying identity, disk
-and fence. If ownership or outcome is uncertain, keep the resources
-and report a retryable error. Commit the replacement placement after
-successful checks, retaining the workspace identity and path for
-bootstrap. A failed or blocked repair never falls back to destroy or
-ordinary create. Automatic cleanup of a disk-only remnant is disallowed
-while the box is retained or its ownership is unresolved. Disk removal
-requires an explicit operator decommission action that verifies the
-disk ID under the same exclusion.
+Serialize provider writes through one account-side executor for the
+VM. Transfer ownership of the durable intent by compare-and-set with
+a new attempt identity only after the previous executor is stopped
+and its provider requests have drained or been reconciled. Lease
+expiry alone cannot authorize takeover. If the server cannot establish
+quiescence, leave the intent blocked. Archil has no conditional delete,
+so checking a lease immediately before a provider call is insufficient.
+Check intent ownership before each mutation and again before atomically
+publishing replacement placement and closing the intent. Cleanup is
+synchronous under this authority, with no deferred undo surviving its
+release. It removes only the verified replacement and its tokens.
+The retained disk never enters the rollback set.
 
-Ordinary create refuses any pre-existing disk of the target name,
-including root-only create and a disk allocation that returns an
-existing ID. Check before provisioning and while holding the lifecycle
-claim. Roll back only resources known to have been allocated by the
-attempt. This applies between attempts and when no repair intent
-exists. It replaces the current rule that lets create delete a
-same-name disk after it claims the sandbox name.
+After a lost response reconcile the exact replacement and disk IDs
+against the intent before repeating any mutation. If a later executor
+takes over a pending replacement, record that transfer before it can
+act. Verify the mount and fence before committing placement. A failed
+or blocked repair keeps the disk and never falls back to destroy or
+fresh create.
+
+Ordinary create refuses a pre-existing disk of the target name, even
+when disk provisioning is disabled. Claim the sandbox before allocating
+its disk so an interrupted disk-first create cannot leave a new orphan.
+Record the create and its allocated disk ID in provider-owned lifecycle
+state before making the VM available. Retry resumes the same create or
+cleans up resources it can prove the attempt allocated. An ambiguous
+allocation is held for reconciliation. A create never adopts a disk
+by name or removes one whose ownership is unknown.
+
+Before normal Destroy removes a sandbox, record its authorized disk
+deletion by exact ID. Retry can finish that already-authorized deletion
+if the sandbox is gone. Without a matching destruction intent, Destroy
+of a disk-only name returns an actionable error and leaves the disk.
+Neither automatic cleanup nor pool inventory is authorization to delete
+such a disk.
+
+Provide an explicit Archil disk decommission operation on the
+account-side server for provider administrators and on the standalone
+Archil CLI for operators with the account credential. Require the pool,
+VM name, and expected disk ID, and check the ID and disk name in the
+configured account and region under the lifecycle gate. Refuse if a
+sandbox still uses the disk, or if a retained box or open repair still
+claims it. The administrator must explicitly decommission that box
+before deleting its disk. A disk left by an older interrupted create or
+destroy can be removed by this operation when the administrator has
+verified it is unclaimed. Audit the actor and exact ID and reconcile
+interrupted deletion by that ID. A successful decommission frees the
+name for fresh create.
+
+Ship refusal and exact-ID deletion protection before enabling repair.
+While retained disks or outstanding lifecycle intents exist, permit
+rollback only to a version with those protections that understands the
+persisted intents. Block older binaries from account writes until the
+authority verifies that no retained disks or outstanding intents remain.
+Rollback must never clear the records as a way to bypass this check.
 
 ## Alternatives rejected
 
@@ -203,22 +244,21 @@ same-name disk after it claims the sandbox name.
 
 ## Consequences
 
-This replaces the common volume contract in ADRs 26-11-02-180 and
-26-11-03-782 and the common capability and instance fields in ADR
-26-11-28-860. The existing Archil mount layout and fresh-create ownership
-check against adopting a disk by name still apply. The pool agent needs provider repair
-support and durable placement migration before it can preserve the
-workspace in discobox#1953.
+The existing Archil mount layout and the protection against adopting a
+disk by name still apply. Discobox needs provider repair support and
+durable placement migration before enabling workspace preservation.
 
-Implementation must test legacy settings and attachments, protocol skew,
-fresh-create exclusion, wrong and missing identities, concurrent lifecycle
-calls, and faults during replacement, fencing, mounting and placement
-commit. Cover a hosted pool member with a leftover disk and verify
-repair refuses, preserves the disk, and leaves the host-only boundary
-intact. Cover ordinary create both during and between repairs, even
-with disk provisioning disabled. On real Archil, verify that a deleted sandbox can be repaired with
-the same disk ID and readable workspace contents under the current pool
-fence, including a failed attempt followed by a retry.
+Implementation must test legacy settings and attachments, authenticated
+evidence import, protocol skew, and a hosted member with a leftover disk.
+Cover Start, Commit, Upgrade, Reach, policy changes and guest access
+while repair is open. Inject lost responses and a stale executor during
+handoff, cleanup and placement commit. Interrupt create at disk
+allocation and destroy after sandbox deletion, then exercise retry and
+explicit decommission. Test that rollback cannot admit a writer that
+deletes retained disks. On real Archil verify the same disk ID and
+workspace contents under the current fence after a failed repair and
+retry, and verify that a hosted member retains its disk without
+reattachment.
 
 ## Deferred
 
