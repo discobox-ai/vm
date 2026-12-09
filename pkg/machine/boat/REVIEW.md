@@ -1,0 +1,40 @@
+# pkg/machine/boat review notes
+
+- **Once the old sandbox's delete is sent, a commit never removes its
+  fork.** Boat can't take a delete back, and one whose answer was lost may
+  still be taken, so the fork may be the VM's only disk. Before that, a
+  commit that fails removes its fork only while a read shows the old
+  sandbox still there, since another commit of the VM may have deleted it.
+  (PR #289 review: a 503 after the delete, and two commits at once, each
+  lost the VM.)
+- **A create or fork whose outcome is unknown is looked for by its
+  token.** Every one labels its sandbox `ai.discobox.vm.made-by` with a
+  token of its own, and a failure that isn't a 4xx goes through
+  `Driver.made`, which finds it in the listing so the caller removes it
+  (`TestACallWhoseAnswerIsLostLeavesNothing`: a lost answer to a create,
+  a commit's fork and a copy's fork each leave nothing).
+- **Only a resume whose outcome is unknown is taken back.** A resume Boat
+  refused (a 4xx, such as the 409 `sandbox_not_stopped` Boat's OpenAPI
+  documents, or 429 at the cap) did nothing, and a stop then could stop
+  another caller's VM. No answer, a canceled call or a 5xx may have
+  resumed it, and is undone.
+  (`TestARefusedResumeIsNotTakenBack`.) Boat answers a resume of a
+  running sandbox 202, so two starts at once still can't tell whose resume
+  it was; that race is in `DESIGN.md`.
+- **The guest's argv is exec'd, never run as a shell builtin.**
+  `execScript` keeps a shell alive for the pidfile, and a bare `"$@"` there
+  ran `echo` and `printf` as dash's builtins (`echo 'a\nb'` printed a
+  newline). It runs `(exec "$@")`. `TestACommandLineRunsInARealShell`
+  passes the quoted line to this host's `sh`, as root and through a
+  stand-in `sudo -u`, with a backslash argument.
+- **A process is killed as root, not by an SSH signal.** The signal reaches
+  only `sudo`, which forwards no `SIGKILL`; the fake ignores signals for
+  that reason, so a Close that only signals fails `TestClosingAProcessKillsIt`.
+- **Close answers once, and says whether the process is gone.** Nil
+  means the kill worked or the process had exited; the kill's error means
+  it may still run. A session's close error is not the answer. A second
+  Close returns the first's, waiting for it if it still runs, since a
+  caller may close a process again while the first Close runs
+  (`TestACloseWhoseKillFailsSaysSoEveryTime`).
+- **A handed-out machine holds no connection between calls** (root
+  `REVIEW.md`): every operation dials, and `Attach` reads Boat alone.

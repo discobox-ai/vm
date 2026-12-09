@@ -89,6 +89,7 @@ func TestEveryDriverDecodesItsDefinition(t *testing.T) {
 func TestPrivileged(t *testing.T) {
 	want := map[string][]string{
 		"archil":  {"baseUrl"},
+		"boat":    {"baseUrl"},
 		"boxd":    {"addr", "inMachine", "tokenUrl"},
 		"daytona": {"baseUrl"},
 		"docker":  {"agent", "host"},

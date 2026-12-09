@@ -13,7 +13,7 @@ import (
 // (machinetest.Config.Size); one that stops applying a size is taken out
 // of this list, and an embedder then refuses a size for it.
 func TestSizes(t *testing.T) {
-	sizes := map[string]bool{"archil": true, "boxd": true, "daytona": true, "docker": true, "fake": true, "hcs": true, "libkrun": true, "vz": true}
+	sizes := map[string]bool{"archil": true, "boat": true, "boxd": true, "daytona": true, "docker": true, "fake": true, "hcs": true, "libkrun": true, "vz": true}
 	for _, name := range machine.Names() {
 		if name == testDriver {
 			continue
