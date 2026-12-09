@@ -81,6 +81,13 @@ type fakeAPI struct {
 	// noSSH refuses installing an SSH key as Boat does a key without the
 	// ssh action.
 	noSSH bool
+	// noNetworkPlan refuses every policy as Boat does below its $500 plan.
+	noNetworkPlan bool
+	// goneOnNetworkRead is a VM whose sandbox is deleted as its policy is
+	// read, as one removed between a listing and that read.
+	goneOnNetworkRead string
+	// netPuts counts policy changes (PUT .../network).
+	netPuts int
 	// readsFailAfterDelete is how many reads of a sandbox just deleted
 	// answer 503 before they answer 404: a delete Boat took whose wait
 	// failed.
@@ -132,6 +139,123 @@ type fakeSandbox struct {
 	// hosted is each hosted port's token and cookie, made at its first
 	// host call.
 	hosted map[uint32]fakeHosted
+	// net is the sandbox's outbound policy, open by default.
+	net fakeNet
+}
+
+// fakeNet is a sandbox's policy as the fake keeps it. A change reads
+// pending for one read while the sandbox runs, as Boat's host applies it
+// after saving it, and until the next start while it is stopped.
+type fakeNet struct {
+	mode  string
+	allow []string
+	// stale is a change the sandbox's host has not applied; pendingReads
+	// is how many more reads of a running sandbox answer it pending.
+	stale        bool
+	pendingReads int
+}
+
+func (n *fakeNet) set(p *networkPolicy, running bool) {
+	if p.Mode == netEnvironment || p.Mode == netOpen {
+		n.mode, n.allow = netOpen, nil
+	} else {
+		n.mode, n.allow = p.Mode, slices.Clone(p.Allow)
+	}
+	n.stale = true
+	if running {
+		n.pendingReads = 1
+	}
+}
+
+func (n *fakeNet) status(running bool) string {
+	switch {
+	case n.mode == netOpen || n.mode == "":
+		return "none"
+	case n.stale && !running:
+		return netPending
+	case n.stale && n.pendingReads > 0:
+		n.pendingReads--
+		return netPending
+	}
+	n.stale = false
+	return "enforced"
+}
+
+func (n *fakeNet) view(running bool) map[string]any {
+	mode := n.mode
+	if mode == "" {
+		mode = netOpen
+	}
+	allow := n.allow
+	if allow == nil {
+		allow = []string{}
+	}
+	return map[string]any{"mode": mode, "allow": allow, "inbound": "open", "status": n.status(running), "updatedAt": time.Now().UTC().Format(time.RFC3339)}
+}
+
+// checkPolicy answers a policy Boat would refuse and is whether it took it.
+func (f *fakeAPI) checkPolicy(w http.ResponseWriter, p *networkPolicy) bool {
+	if f.noNetworkPlan {
+		fail(w, http.StatusForbidden, "plan_required", "Your plan does not include network controls. It comes with the $500/month plan and higher.")
+		return false
+	}
+	switch p.Mode {
+	case netDeny, netOpen, netEnvironment:
+		if len(p.Allow) > 0 {
+			fail(w, http.StatusBadRequest, "invalid_network_policy", "allow is for mode allow alone")
+			return false
+		}
+	case netAllow:
+		if len(p.Allow) < 1 || len(p.Allow) > maxAllow {
+			fail(w, http.StatusBadRequest, "invalid_network_policy", "mode allow takes 1 to 100 entries")
+			return false
+		}
+		for _, e := range p.Allow {
+			if strings.HasPrefix(e, "10.") || strings.HasPrefix(e, "192.168.") || strings.HasPrefix(e, "127.") {
+				fail(w, http.StatusBadRequest, "invalid_network_policy", fmt.Sprintf("%q covers private or reserved addresses. network.allow takes public addresses only.", e))
+				return false
+			}
+		}
+	default:
+		fail(w, http.StatusBadRequest, "invalid_network_policy", "unknown mode "+p.Mode)
+		return false
+	}
+	return true
+}
+
+func (f *fakeAPI) getNetwork(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	s := f.sandbox(w, r)
+	if s == nil {
+		return
+	}
+	if f.goneOnNetworkRead != "" && s.labels[labelInstance] == f.goneOnNetworkRead {
+		s.deleted = time.Now()
+		fail(w, http.StatusNotFound, "not_found", "Sandbox not found.")
+		return
+	}
+	reply(w, http.StatusOK, map[string]any{"ok": true, "type": "network.info", "network": s.net.view(up(s.state))})
+}
+
+func (f *fakeAPI) putNetwork(w http.ResponseWriter, r *http.Request) {
+	var p networkPolicy
+	if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
+		fail(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.checkPolicy(w, &p) {
+		return
+	}
+	s := f.sandbox(w, r)
+	if s == nil {
+		return
+	}
+	f.netPuts++
+	s.net.set(&p, up(s.state))
+	reply(w, http.StatusOK, map[string]any{"ok": true, "type": "network.updated", "network": s.net.view(up(s.state))})
 }
 
 // fakeHosted is a hosted port's token, in its URL, and the cookie the edge
@@ -151,6 +275,8 @@ func newFakeAPI(t *testing.T, dir string) *fakeAPI {
 	mux.HandleFunc("POST /api/v1/sandboxes/{id}/fork", f.forkSandbox)
 	mux.HandleFunc("POST /api/v1/sandboxes/{id}/sshkey", f.sshKey)
 	mux.HandleFunc("POST /api/v1/sandboxes/{id}/host", f.hostPort)
+	mux.HandleFunc("GET /api/v1/sandboxes/{id}/network", f.getNetwork)
+	mux.HandleFunc("PUT /api/v1/sandboxes/{id}/network", f.putNetwork)
 	mux.HandleFunc("GET /api/v1/deletion-operations/{id}", f.getDeletion)
 	mux.HandleFunc("GET /api/v1/limits", f.getLimits)
 	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -284,15 +410,20 @@ func (f *fakeAPI) atCap(w http.ResponseWriter) bool {
 	return true
 }
 
-func (f *fakeAPI) getLimits(w http.ResponseWriter, _ *http.Request) {
+func (f *fakeAPI) getLimits(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.noAccountRead {
 		fail(w, http.StatusForbidden, "api_key_action_forbidden", "This API key cannot perform account.read.")
 		return
 	}
-	reply(w, http.StatusOK, map[string]any{"ok": true, "type": "limits", "canStart": true, "billingStatus": "trial",
-		"activeSandboxes": f.active(), "maxActiveSandboxes": f.maxActive})
+	l := map[string]any{"ok": true, "type": "limits", "canStart": true, "billingStatus": "trial",
+		"activeSandboxes": f.active(), "maxActiveSandboxes": f.maxActive}
+	if r.URL.Query().Get("include") == "features" {
+		l["features"] = []map[string]any{{"key": featureNetworkControls, "label": "network controls", "minPlanDollars": 500,
+			"newAccountMinPlanDollars": 500, "available": !f.noNetworkPlan, "kept": false}}
+	}
+	reply(w, http.StatusOK, l)
 }
 
 func (f *fakeAPI) createSandbox(w http.ResponseWriter, r *http.Request) {
@@ -302,10 +433,19 @@ func (f *fakeAPI) createSandbox(w http.ResponseWriter, r *http.Request) {
 		Labels     map[string]string `json:"labels"`
 		NoEnv      bool              `json:"noEnv"`
 		TTLSeconds json.RawMessage   `json:"ttlSeconds"`
+		Network    *networkPolicy    `json:"network"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		fail(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
+	}
+	if req.Network != nil {
+		f.mu.Lock()
+		ok := f.checkPolicy(w, req.Network)
+		f.mu.Unlock()
+		if !ok {
+			return
+		}
 	}
 	f.mu.Lock()
 	code := f.limitCode
@@ -350,6 +490,9 @@ func (f *fakeAPI) createSandbox(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.labels == nil {
 		s.labels = map[string]string{}
+	}
+	if req.Network != nil {
+		s.net.set(req.Network, true)
 	}
 	f.sandboxes = append(f.sandboxes, s)
 	if f.loseAnswer {
@@ -551,6 +694,9 @@ func (f *fakeAPI) resumeSandbox(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.state, s.next, s.staleNext = "provisioning", stateReady, f.staleStarts
+	if s.net.stale {
+		s.net.pendingReads = 1
+	}
 	reply(w, http.StatusAccepted, map[string]any{"ok": true, "type": "sandbox.resuming", "id": s.id, "status": s.state, "sandbox": s.view()})
 }
 
@@ -586,6 +732,7 @@ func (f *fakeAPI) forkSandbox(w http.ResponseWriter, r *http.Request) {
 		NoEnv      bool              `json:"noEnv"`
 		KeepFiles  bool              `json:"keepFiles"`
 		TTLSeconds json.RawMessage   `json:"ttlSeconds"`
+		Network    *networkPolicy    `json:"network"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		fail(w, http.StatusBadRequest, "invalid_request", err.Error())
@@ -600,6 +747,9 @@ func (f *fakeAPI) forkSandbox(w http.ResponseWriter, r *http.Request) {
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if req.Network != nil && !f.checkPolicy(w, req.Network) {
+		return
+	}
 	src := f.sandbox(w, r)
 	if src == nil {
 		return
@@ -631,6 +781,12 @@ func (f *fakeAPI) forkSandbox(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.labels == nil {
 		s.labels = map[string]string{}
+	}
+	// A fork sent no policy keeps its source's, as on Boat.
+	if req.Network != nil {
+		s.net.set(req.Network, true)
+	} else if src.net.mode != "" && src.net.mode != netOpen {
+		s.net.set(&networkPolicy{Mode: src.net.mode, Allow: src.net.allow}, true)
 	}
 	f.sandboxes = append(f.sandboxes, s)
 	if f.loseAnswer {

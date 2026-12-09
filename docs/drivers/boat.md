@@ -18,12 +18,14 @@ makes and installs at every start.
 Status: started on Dec 8, 2026. Create, start, stop, exec, copies, and
 commit as a fork are done. The conformance suite passes against Boat itself
 (Dec 8, 2026, a free trial: every subtest it runs, nothing left behind;
-again on Dec 9, 2026 at `9389a9f`, after the review of PR #289, 846 s)
-and against a fake of Boat's API. A VM's service is at its port's hosted
-URL, which answers only the port's token, in the URL; this is built and
-passes against the fake, and was checked by hand on Boat itself (Dec 10,
-2026); its conformance case and `internal/e2e` are not yet run there. Egress
-fences are not done (below). See
+again on Dec 9, 2026 at `9389a9f`, after the review of PR #289, 846 s;
+and on Dec 9, 2026 with network controls on the $500 plan, 1230 s, 20
+passed, 14 skipped, its fences included) and against a fake of Boat's
+API. A VM's service is at its port's hosted URL, which answers only the
+port's token, in the URL; this is built and passes against the fake, and
+was checked by hand on Boat itself (Dec 10, 2026); its conformance case
+and `internal/e2e` are not yet run there. Egress fences are on by default
+(below). See
 [pkg/machine/boat/DESIGN.md](../../pkg/machine/boat/DESIGN.md) for what it
 does, what was seen on Boat, and what is not done, and ADR
 [26-12-08-916](../adr/26-12-08-916-a-boat-vm-is-a-sandbox-its-labels-name-and-its-guest-is-reached-over-ssh.md).
@@ -90,16 +92,56 @@ running sandbox alone, so `url` of a stopped VM is refused as not running.
 The URL is a link: Boat's edge answers it with a redirect that drops the
 token and sets a cookie, so a client keeps cookies, as a browser does.
 
+## Egress fences
+
+Egress fences are Boat's network policy, and are on by default (config
+`networkControls`, `BOAT_NETWORK_CONTROLS`): turning them off is a choice
+a pool makes, not the default. An empty fence is `deny`, and a list is
+`allow` with up to 100 domains, wildcards (`*.example.com` also covers
+`example.com`), or public addresses and ranges. Boat refuses a private
+address. The key needs `network.write`, and the account Boat's $500/month
+plan or higher: below it every policy is refused with 403
+`plan_required`, and `Check` fails, saying so. On such a plan set
+`networkControls` to `false`; the driver then holds no fence and sends no
+policy.
+
+What the policy does, as seen on Boat on Dec 9, 2026:
+
+- A change is enforced in about a second, and holds across a stop and a
+  start. A create, a start and `SetEgress` on a running VM return once it
+  is enforced.
+- Under `deny` nothing resolves and nothing connects, raw TCP included.
+  Plain HTTP gets Boat's own empty 403.
+- Under `allow`, a domain entry is matched by TLS SNI (port 443) or HTTP
+  `Host` (port 80), and Boat connects to that name itself, whatever
+  address the guest dialed. An allowed name pointed at another address
+  over plain HTTP reached the real host. Over TLS, a connection to 8.8.8.8
+  with SNI `example.com` got `example.com`'s own certificate and page, the
+  same bytes as a direct request, and asking it for `Host: dns.google` got
+  `example.com`'s server's 403; the same request unfenced got Google's
+  `dns.google` certificate. So naming an allowed host doesn't reach
+  another address. (The unverified certificate seen earlier is the guest's
+  CA store: it shows the same unfenced.)
+- An allow list of addresses alone leaves DNS open, so the driver doesn't
+  hold `close-dns`.
+- To fence a VM to another VM (a pool's host), allow the other sandbox's
+  `ip`, which is IPv6. Its IPv4 takes no connection in. Boat's guest runs
+  `ufw`, which drops connections in until a port is allowed.
+- The driver's policy never names the inbound side, which stays open:
+  Boat's `inbound: boat-only` stops SSH, which is how the driver reaches
+  the guest. The service needs no inbound rule of its own: it listens on
+  the guest's loopback and is reached through Boat's hosted port.
+- A fork keeps its source's policy unless it is sent one, so Commit drops
+  the fence of the stopped fork, and a VM made from a committed VM gets
+  its own.
+- Listing VMs reads each one's policy (`GET .../network`); a VM deleted
+  between the listing and that read is left out.
+
 These facts are from Boat's documents and from Boat itself, read and seen on
 2026-12-08.
 
 ## Not done
 
-- **Egress fences.** Boat's network policy (`PUT .../network`) needs a key
-  with `network.write` and Boat's $500/month plan or higher: below it, a
-  policy is refused with 403 `plan_required` (perk `networkControls`, seen
-  on the $20 plan on Dec 9, 2026). Waiting on the owner's decision on the
-  plan.
 - **An ingress URL asked off.** A VM's one URL is both its ingress and its
   pool URL, since sandboxes have no path to each other, so both are given
   always.

@@ -101,7 +101,32 @@ the URL, with no `Cookie` header in its place.
    it, or Boat's default where none is asked. Any other size
    is refused, not rounded up, since the driver declares that it holds a VM
    to its size (`Definition.Sizes`). `Install` is not offered at first.
-7. **No egress fence at first** (Deferred).
+7. **Egress fences are Boat's network policy, on by default.** An empty
+   fence is `mode: deny` and any other `mode: allow` with its entries
+   (`PUT .../network`, and `network` on a create or fork). It needs a key
+   with `network.write` and Boat's $500/month plan or higher: below it,
+   every policy is refused with 403 `plan_required` (Dec 9, 2026). The
+   config option `networkControls` turns it off, for such a plan, and is
+   on when absent: the owner asked that a pool opt out of the control
+   rather than opt in to it (Slack, Dec 9, 2026). With it on, `Check`
+   fails on a plan Boat reports without network controls, naming the
+   option. A create waits until Boat's host enforces the policy, and so
+   does a start, since a stopped sandbox's change is applied as it
+   starts. A fork without a policy keeps its source's, so a commit's fork
+   runs with the VM's fence and is set to its environment's (open) once
+   stopped, and a VM made from a committed VM is sent its own spec's
+   policy, or its environment's. The driver holds `none` and `allow`, not
+   `close-dns`: under an allow list of addresses alone, the guest resolves
+   any name. It never names the inbound side, since `inbound: boat-only`
+   stops the SSH the driver reaches the guest over. Checked on Boat on Dec
+   9, 2026: deny reached nothing, raw TCP included; allow reached its
+   entries alone; a domain entry is matched by SNI or `Host` and Boat
+   connects to that name, so a guest that names an allowed host while
+   dialing another address reaches the allowed host (its certificate and
+   page), not the address; a change was enforced in about a second and
+   held across a stop and a start; and a sandbox fenced to another's
+   address (Boat's `ip`, IPv6, as its IPv4 takes no connection in)
+   reached it and nothing else.
 8. **A VM's service is at its port's hosted URL, and the credential is
    Boat's port token, shared.** `Service` hosts port 7302 with `localhost:
    true` and gives its URL as the ingress URL and the pool URL both, since
@@ -204,11 +229,6 @@ the URL, with no `Cookie` header in its place.
 
 ## Deferred
 
-- **Egress fences**, as Boat's network policy (`PUT .../network`, modes
-  `deny` and `allow` with up to 100 domains, wildcards, IPs or CIDRs): the
-  key the driver was given is refused `network.write` (403
-  `api_key_action_forbidden`, Dec 8, 2026). Revisit with a key that has
-  it.
 - **A credential per caller**, revocable alone: revisit if Boat mints
   port tokens per caller, or lets one be rotated or revoked, and then
   drop `Shared` for Boat.
