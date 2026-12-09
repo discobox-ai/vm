@@ -1,10 +1,12 @@
 # 26-12-09-169 — disco-vm creates VMs without data or cache disks
 
-- **Status**: Proposed (would supersede in part ADR 26-11-02-180's volume
+- **Status**: Accepted (supersedes in part ADR 26-11-02-180's volume
   and cache contract, ADR 26-11-03-782's separate volume and cache lifecycle,
   and ADR 26-11-28-860's Archil data disk option and retention rules)
 - **Date**: 2026-12-09
 - **Supersedes**: 26-12-08-540
+
+Accepted by the owner by merging #291, 2026-12-09.
 
 ## Context
 
