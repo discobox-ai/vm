@@ -107,8 +107,10 @@ reports a command stopped on Ctrl-C from its error.
 - `Close` blocks until the guest answers: milliseconds for an agent (at
   once for one from before this change), a second Exec's round trip for
   boxd, and up to 45 seconds for a guest that stops answering.
-  `machine.Run`'s deferred `Close` after a cancel waits with it, so
-  `disco-vm exec`'s first Ctrl-C waits too; a second ends it at once,
+  `machine.Run`'s `Close` after a cancel waits with it, and `Run` then
+  fails with the cancel's error joined with `Close`'s, so `disco-vm
+  exec`'s first Ctrl-C waits too, and says when the process may still be
+  running; a second ends it at once,
   saying the process may still be running. Only exec: the engine's own
   cleanup after a cancel is never cut short by a second signal.
 - A process that does not read its stdin while the caller still writes it

@@ -83,7 +83,9 @@ type GuestInfo struct {
 }
 
 // Run executes a process to completion: stdin is copied in and closed, output
-// copied out, and the exit code returned. Canceling ctx kills the process.
+// copied out, and the exit code returned. Canceling ctx kills the process,
+// and Run's error is then ctx's, joined with Close's when the guest did not
+// confirm the kill, so the caller learns the process may still be running.
 func Run(ctx context.Context, g Guest, req ExecRequest, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
 	p, err := g.Exec(ctx, req)
 	if err != nil {
@@ -101,7 +103,13 @@ func Run(ctx context.Context, g Guest, req ExecRequest, stdin io.Reader, stdout,
 		_ = p.CloseStdin()
 	}
 	code, err := p.Wait(stdout, stderr)
-	if err != nil && ctx.Err() != nil {
+	if ctx.Err() != nil {
+		// Canceled, the process's end is the kill's, whether Wait saw an
+		// exit or the session's end. Close answers once: this is the kill
+		// ctx's cancel asked for.
+		if cerr := p.Close(); cerr != nil {
+			return -1, fmt.Errorf("%w: %w", ctx.Err(), cerr)
+		}
 		return -1, ctx.Err()
 	}
 	return code, err
