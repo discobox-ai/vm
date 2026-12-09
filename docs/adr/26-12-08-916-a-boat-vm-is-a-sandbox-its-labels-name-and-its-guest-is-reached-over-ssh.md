@@ -1,9 +1,11 @@
 # 26-12-08-916 — A Boat VM is a sandbox its labels name, and its guest is reached over SSH
 
-- **Status**: Proposed
+- **Status**: Accepted
 - **Date**: 2026-12-08
-- **Would supersede in part**, for Boat alone (each shipped, so superseded,
-  not amended):
+- Accepted by the owner on #290, 2026-12-09, with Boat's shared,
+  unrevocable port token for URLs (§8)
+- **Supersedes in part**, for Boat alone (each shipped, so superseded, not
+  amended):
   - [26-11-17-311](26-11-17-311-a-driver-can-fence-a-machine-at-its-providers-edge-and-its-urls-answer-only-a-credential-it-mints-for-its-caller.md)
     §4's new credential per `Service` call, its finite life, and its
     revocation by a destroy, upgrade or commit beyond the sandbox's own
