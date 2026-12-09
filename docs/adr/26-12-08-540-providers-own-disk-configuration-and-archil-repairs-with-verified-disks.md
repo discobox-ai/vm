@@ -1,10 +1,6 @@
 # 26-12-08-540 — Providers own disk configuration and Archil repairs with verified disks
 
-- **Status**: Proposed (would supersede in part ADR 26-11-02-180 §§1–2
-  and §4's common volume and cache contract, ADR 26-11-03-782 §§1 and 3's
-  rules tying every data disk to a listed VM and §§2 and 4's common upgrade
-  gate, ADR 26-11-24-905 §5's replacement of leftover disks, and ADR
-  26-11-28-860 §§1–3's common volume fields and upgrade gate)
+- **Status**: Superseded by 26-12-09-169
 - **Date**: 2026-12-08
 
 ## Context
