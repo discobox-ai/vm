@@ -9,8 +9,9 @@ makes and installs at every start.
 1. `machinetest.Run` passes against Boat itself: `TestConformance` with
    `BOAT_API_KEY` set (`go tool task test:boat`), and against a fake API
    everywhere.
-2. `internal/e2e` passes with `DISCO_VM_DRIVER=boat`. Not yet: it reaches
-   a VM's service at its URL, and the driver gives no URL yet.
+2. `internal/e2e` passes with `DISCO_VM_DRIVER=boat` (`go tool task
+   test:boat` runs it after the conformance suite). Not yet run: it needs a
+   key with the `ssh` action.
 3. A fresh VM is shaped through `exec`, stopped, and committed, and a VM
    created from it runs.
 
@@ -18,8 +19,10 @@ Status: started on Dec 8, 2026. Create, start, stop, exec, copies, and
 commit as a fork are done. The conformance suite passes against Boat itself
 (Dec 8, 2026, a free trial: every subtest it runs, nothing left behind;
 again on Dec 9, 2026 at `9389a9f`, after the review of PR #289, 846 s)
-and against a fake of Boat's API. Egress fences and URLs are not done
-(below). See
+and against a fake of Boat's API. A VM's service is at its port's hosted
+URL, which answers only the port's token, in the URL; this is built and
+passes against the fake, and is not yet run against Boat itself. Egress
+fences are not done (below). See
 [pkg/machine/boat/DESIGN.md](../../pkg/machine/boat/DESIGN.md) for what it
 does, what was seen on Boat, and what is not done, and ADR
 [26-12-08-916](../adr/26-12-08-916-a-boat-vm-is-a-sandbox-its-labels-name-and-its-guest-is-reached-over-ssh.md).
@@ -70,6 +73,15 @@ sandboxes at once and makes 25 an hour; a create past the running cap is
 Every VM is made with `noEnv`, so it holds none of the account's secrets
 and can't act on the account or other sandboxes.
 
+A VM's service listens on the guest's loopback, at port 7302, and its URL
+is Boat's hosted port (`POST .../host`, relayed to the loopback), at
+`https://<sandbox>-7302.on.boat.dev?_token=<token>`. That URL is a secret:
+the token in it is the port's, the same for every caller and every call,
+with no expiry, and Boat revokes none alone. It ends with the sandbox, so a
+destroy or a commit retires it. `disco-vm url --credential` prints `(in the
+URL)` and `never` for it. The owner accepted such a token on Dec 9, 2026
+(#290), in place of a credential minted per caller.
+
 These facts are from Boat's documents and from Boat itself, read and seen on
 2026-12-08.
 
@@ -80,9 +92,7 @@ These facts are from Boat's documents and from Boat itself, read and seen on
   policy is refused with 403 `plan_required` (perk `networkControls`, seen
   on the $20 plan on Dec 9, 2026). Waiting on the owner's decision on the
   plan.
-- **URLs.** Boat's port URL answers one token per port, shared by every
-  caller, that can't be revoked alone. The owner accepted that on Dec 9,
-  2026, provided it's documented, as daytona's credentials are. Not built
-  yet: an ingress URL asked off needs Boat's `inbound: boat-only`, which
-  is part of the same network policy.
+- **An ingress URL asked off.** A VM's one URL is both its ingress and its
+  pool URL, since sandboxes have no path to each other, so both are given
+  always.
 - **Install, pause, upgrade, members.** Refused (`ErrUnsupported`); a VM keeps its workspace on its root (ADR 26-12-09-169).

@@ -82,6 +82,10 @@ type target struct {
 	// archil's exposed port give the same URL as while it runs, and
 	// daytona signs a new one.
 	lastingURL bool
+	// secretURL says a VM's URL holds its credential (boat's, the port's
+	// token, which Boat shares among its holders and revokes for none), so
+	// no failure message prints it.
+	secretURL bool
 	// noFrom says a VM made from a committed one does not say which (boxd
 	// does not say which snapshot a machine was restored from), so ls and
 	// inspect show no FROM.
@@ -190,6 +194,19 @@ func targetFromEnv() target {
 			dir:        "/srv",
 			root:       os.Getenv("DISCO_VM_E2E_ROOT"),
 			lastingURL: true,
+		}
+	case "boat":
+		// A fresh VM is Boat's Ubuntu: the driver takes no base.
+		if os.Getenv("BOAT_API_KEY") == "" {
+			fmt.Fprintln(os.Stderr, "e2e: driver boat needs $BOAT_API_KEY, a key of the Boat account to run VMs in, with the ssh action")
+			os.Exit(2)
+		}
+		return target{
+			driver:     "boat",
+			dir:        "/srv",
+			root:       os.Getenv("DISCO_VM_E2E_ROOT"),
+			lastingURL: true,
+			secretURL:  true,
 		}
 	case "hcs":
 		iso := os.Getenv("DISCO_VM_E2E_ISO")
@@ -985,6 +1002,14 @@ func TestRetiredPoolHost(t *testing.T) {
 // its peers do (ADR 26-11-14-610).
 func TestURL(t *testing.T) {
 	e := newEnv(t)
+	// show is a URL as a failure message prints it: withheld where it holds
+	// its credential.
+	show := func(u string) string {
+		if tg.secretURL {
+			return "<withheld: the URL holds its token>"
+		}
+		return u
+	}
 	e.ok(append([]string{"create", "svc"}, e.base()...)...)
 	t.Cleanup(func() { e.run("rm", "-f", "svc") })
 	for _, args := range [][]string{{"url", "--scope", "public", "svc"}, {"url", "--private", "svc"}} {
@@ -1000,7 +1025,7 @@ func TestURL(t *testing.T) {
 		out, code := e.run(args...)
 		switch {
 		case tg.lastingURL && (code != 0 || !strings.HasPrefix(out, "http")):
-			t.Fatalf("%s of a stopped instance on %s: exit %d, want its URL\n%s", strings.Join(args, " "), tg.driver, code, out)
+			t.Fatalf("%s of a stopped instance on %s: exit %d, want its URL\n%s", strings.Join(args, " "), tg.driver, code, show(out))
 		case tg.lastingURL:
 			stopped[scope] = strings.TrimSpace(out)
 		case code == 0 && tg.remote && strings.HasPrefix(out, "https://"):
@@ -1010,7 +1035,7 @@ func TestURL(t *testing.T) {
 		}
 	}
 	if tg.lastingURL && !strings.HasPrefix(stopped[machine.URLIngress], "https://") {
-		t.Fatalf("url svc of a stopped instance on %s = %q, want https", tg.driver, stopped[machine.URLIngress])
+		t.Fatalf("url svc of a stopped instance on %s = %q, want https", tg.driver, show(stopped[machine.URLIngress]))
 	}
 	e.ok("start", "svc")
 	// A guest port is reached through the instance's shim: the agent's,
@@ -1026,29 +1051,32 @@ func TestURL(t *testing.T) {
 	} else if code != 0 || !strings.Contains(answer, " 200 ") {
 		t.Fatalf("dial svc %d: exit %d\n%s", guest.AgentPort, code, answer)
 	}
-	// The ingress URL: boxd's or archil's lasting HTTPS URL, or daytona's
-	// signed one, new at each call; a loopback port fake's
+	// The ingress URL: boxd's, archil's, or boat's lasting HTTPS URL, or
+	// daytona's signed one, new at each call; a loopback port fake's
 	// shim serves, or the Docker daemon publishes; or, on vz, libkrun, and
 	// hcs, an owner-only socket the shim serves.
 	url := strings.TrimSpace(e.ok("url", "svc"))
-	// Where the token is part of the URL, each call prints another URL,
-	// which is the secret: nothing here compares two, or names one.
+	// Where the token is part of the URL, the URL is the secret: nothing
+	// here names one. A signed URL (daytona's) is new at each call, so
+	// nothing compares two; a shared token (boat's, URLs.Shared) is the
+	// same at every call, so its URL is compared as any lasting one.
 	inURL := e.caps.URLs.Credential && strings.Contains(e.ok("url", "--credential", "svc"), "\n(in the URL)\n")
-	shown := url
+	signed := inURL && !e.caps.URLs.Shared
+	shown := show(url)
 	if inURL {
 		shown = "(a URL holding its token)"
 		if !strings.HasPrefix(url, "https://") {
 			t.Fatal("url svc is not https")
 		}
 	}
-	if scoped := strings.TrimSpace(e.ok("url", "--scope", "ingress", "svc")); !inURL && scoped != url {
-		t.Fatalf("url --scope ingress svc = %q, and url svc %q", scoped, url)
+	if scoped := strings.TrimSpace(e.ok("url", "--scope", "ingress", "svc")); !signed && scoped != url {
+		t.Fatalf("url --scope ingress svc = %q, and url svc %q", show(scoped), show(url))
 	}
 	switch tg.driver {
 	case "daytona":
-	case "boxd", "archil":
+	case "boxd", "archil", "boat":
 		if url != stopped[machine.URLIngress] {
-			t.Fatalf("url svc = %q running, and %q stopped", url, stopped[machine.URLIngress])
+			t.Fatalf("url svc = %q running, and %q stopped", show(url), show(stopped[machine.URLIngress]))
 		}
 	case "fake", "docker":
 		if !strings.HasPrefix(url, "http://127.0.0.1:") {
@@ -1079,8 +1107,8 @@ func TestURL(t *testing.T) {
 	// through the shims, at its socket.
 	pool, code := e.run("url", "--scope", "pool", "svc")
 	pool = strings.TrimSpace(pool)
-	if tg.lastingURL && !inURL && pool != stopped[machine.URLPool] {
-		t.Fatalf("url --scope pool svc = %q running, and %q stopped", pool, stopped[machine.URLPool])
+	if tg.lastingURL && !signed && pool != stopped[machine.URLPool] {
+		t.Fatalf("url --scope pool svc = %q running, and %q stopped", show(pool), show(stopped[machine.URLPool]))
 	}
 	switch tg.driver {
 	case "docker":
@@ -1089,10 +1117,10 @@ func TestURL(t *testing.T) {
 		}
 	default:
 		switch {
-		case inURL && (code != 0 || !strings.HasPrefix(pool, "https://")):
+		case signed && (code != 0 || !strings.HasPrefix(pool, "https://")):
 			t.Fatalf("url --scope pool svc: exit %d, want an https URL", code)
-		case !inURL && (code != 0 || pool != url):
-			t.Fatalf("url --scope pool svc = %q, exit %d; want the ingress URL, %s", pool, code, url)
+		case !signed && (code != 0 || pool != url):
+			t.Fatalf("url --scope pool svc = %q, exit %d; want the ingress URL, %s", show(pool), code, show(url))
 		}
 	}
 
@@ -1109,7 +1137,7 @@ func TestURL(t *testing.T) {
 		t.Fatal(err)
 	}
 	address := strings.TrimSpace(string(data))
-	want := map[string]string{"vz": "vsock:7302", "hcs": "vsock:7302", "docker": "tcp:0.0.0.0:7302", "boxd": "tcp:0.0.0.0:7302", "archil": "tcp:0.0.0.0:7302", "daytona": "tcp:0.0.0.0:7302"}[tg.driver]
+	want := map[string]string{"vz": "vsock:7302", "hcs": "vsock:7302", "docker": "tcp:0.0.0.0:7302", "boxd": "tcp:0.0.0.0:7302", "archil": "tcp:0.0.0.0:7302", "daytona": "tcp:0.0.0.0:7302", "boat": "tcp:127.0.0.1:7302"}[tg.driver]
 	if want == "" && tg.remote {
 		// A remote driver with no case of its own is held to all of its
 		// guest's addresses, as boxd, archil and daytona listen; one whose
@@ -1139,17 +1167,27 @@ func TestURL(t *testing.T) {
 		// A server in the guest, listening where the service file says,
 		// answers at the ingress URL, with the credential the driver
 		// mints where its URLs answer only one, and refuses a request
-		// without it (archil). A URL that holds its token (daytona) is
-		// asked for as it is: the conformance suite checks what it refuses.
+		// without a header credential (archil). A URL that holds its
+		// token (daytona's signed one, boat's shared one) is asked for as
+		// it is, and is a secret no message prints (show, shown); the
+		// conformance suite, which holds the token, checks what it refuses.
 		credential := ""
-		if e.caps.URLs.Credential && !inURL {
+		if e.caps.URLs.Credential && !signed {
 			lines := strings.Split(strings.TrimSpace(e.ok("url", "--credential", "svc")), "\n")
-			if len(lines) != 3 || lines[0] != url || !strings.Contains(lines[1], ": ") {
-				t.Fatalf("url --credential svc printed %q", lines)
+			if len(lines) != 3 || lines[0] != url {
+				t.Fatalf("url --credential svc printed %d lines, not the URL and its credential", len(lines))
 			}
-			credential = lines[1]
-			if _, err := get(t.Context(), url, ""); err == nil || !strings.Contains(err.Error(), "401") {
-				t.Fatalf("GET %s with no credential: %v, want 401", shown, err)
+			if (lines[2] == "never") != e.caps.URLs.Shared {
+				t.Fatalf("url --credential svc printed an expiry of %q, for a driver whose credential is shared: %v", lines[2], e.caps.URLs.Shared)
+			}
+			if lines[1] != "(in the URL)" {
+				if !strings.Contains(lines[1], ": ") {
+					t.Fatalf("url --credential svc printed %q, not HEADER: TOKEN", lines[1])
+				}
+				credential = lines[1]
+				if _, err := get(t.Context(), url, ""); err == nil || !strings.Contains(err.Error(), "401") {
+					t.Fatalf("GET %s with no credential: %v, want 401", shown, err)
+				}
 			}
 		}
 		var got string
@@ -1157,10 +1195,13 @@ func TestURL(t *testing.T) {
 			got, err = get(t.Context(), url, credential)
 		}
 		if got != greeting {
-			// A client's error names the URL's host, which is where a
-			// signed URL holds its token.
+			// A client's error names the URL: a signed URL holds its token
+			// in its host, which is cut; a shared token's URL holds it in
+			// its query, so only whether there was one.
 			failure := fmt.Sprint(err)
-			if parsed, perr := neturl.Parse(url); inURL && perr == nil {
+			if parsed, perr := neturl.Parse(url); tg.secretURL {
+				failure = fmt.Sprintf("failed: %v", err != nil)
+			} else if inURL && perr == nil {
 				failure = strings.ReplaceAll(failure, parsed.Hostname(), "<host>")
 			}
 			t.Fatalf("GET %s of the guest's server: %q, %s", shown, got, failure)
