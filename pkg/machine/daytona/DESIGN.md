@@ -155,10 +155,14 @@ driver was rewritten on it, along archil's lines.
   is opened again from its last cursor (`Last-Event-ID`), and one silent for
   20 s too, since one was seen to hang (`streamIdle`). Daytona keeps 8 MiB
   of a process's output; a reader that falls further behind fails rather
-  than lose bytes. A resumed stream is refused then, and a first read that
-  starts past the head lacks the enter marker every guest command writes
-  before its output, so it fails once 1 MiB has come without one
-  (`enterHoldLimit`, `TestEvictedOutputFailsTheProcess`). A write of stdin that fails kills the process before it can
+  than lose bytes. Daytona refuses no such read: it answers 200 and says
+  what it skipped in a `warning` event (`firstAvailableCursor`), from the
+  start, in mid-stream, or on a resume (Dec 9, 2026), so any such warning
+  kills the process and fails it at once, nothing after the gap passed on
+  (`TestEvictedOutputFailsTheProcess`). So a command that writes more than
+  8 MiB faster than it is read fails: 100 MB at once always did, and 60 MB
+  after a pause lost 19 to 33 MB. Copies out go a chunk at a time and are
+  not affected. A write of stdin that fails kills the process before it can
   read an end of input, and fails it.
 - **Copies** are tar over a process. A copy in is `copyin.Script` reading
   what `copyin.Stream` made of the tar, as boxd's and archil's (ADR
@@ -342,18 +346,21 @@ would end its processes: it fails, a running one left running and a resumed
 one paused again (`TestARunningOrResumedVMIsNotRestarted`). Not reported to
 Daytona yet.
 
+On Dec 9, 2026, in us, on the same base:
+
+- `go tool task test:daytona`, conformance and `internal/e2e`, passed with
+  the final review's changes.
+- By hand: `rm` of a VM removed a fork of it made with no labels, found by
+  `name_prefix`; a driver of another region listed and removed nothing; a
+  create sent twice with one idempotency key answered one sandbox; a fence
+  held in the first command after each start.
+- Eviction: a first read, a following one that fell behind, and a resume
+  from an evicted cursor each answered 200 with a `warning` event. 40 MB
+  written 1 MB a second, and a 40 MB copy out, arrived whole.
+
 ## Not checked against Daytona
 
-The last live runs predate the changes of the final review (Dec 8, 2026),
-which the fake API alone has run:
-
-- The region label, and listing by `name_prefix`.
-- A create replayed by its idempotency key.
-- What a first read of evicted output answers: the driver assumes Daytona
-  drops the oldest bytes first, so the enter marker with them.
-- A start's fence waited for after its toolbox answers.
-- The commit window, and the reads before a commit's delete.
-
-And:
+- A commit after another's process died (the commit window), and two
+  commits of one VM at once: the fake API alone has run them.
 
 - How a commit's fork and its delete fare under load, or with a large disk.

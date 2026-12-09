@@ -94,9 +94,10 @@ type fakeAPI struct {
 	// holdLabels, if set, is called with a sandbox's ID before its labels
 	// are set, f.mu not held: a test holds a label write there.
 	holdLabels func(id string)
-	// evictedHead drops the head of every entered process's output, its
-	// enteredMarker with it, as a first read past Daytona's retention would.
-	evictedHead atomic.Bool
+	// evictedHead has every output stream skip its first frame, and
+	// evictedMiddle skip nothing but say it did after the first: each
+	// announced by a warning event, as Daytona's retention is.
+	evictedHead, evictedMiddle atomic.Bool
 	// dropCreate makes the next create's sandbox and answers it 503, and
 	// failStdin refuses every write of stdin data after the first.
 	dropCreate, failStdin atomic.Bool
@@ -1184,6 +1185,13 @@ func (f *fakeAPI) processLogs(w http.ResponseWriter, r *http.Request) {
 	cut := f.breakStreams && !p.broken
 	p.broken = p.broken || cut
 	f.mu.Unlock()
+	warn := func(id int) {
+		send("warning", id, map[string]any{"message": "position evicted by log retention; resuming from firstAvailableCursor", "firstAvailableCursor": strconv.Itoa(id)})
+	}
+	if f.evictedHead.Load() && next == 0 {
+		next = 1
+		warn(0)
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	for r.Context().Err() == nil {
@@ -1191,6 +1199,9 @@ func (f *fakeAPI) processLogs(w http.ResponseWriter, r *http.Request) {
 			fr := p.frames[next]
 			p.mu.Unlock()
 			send("log", next, map[string]any{"channel": fr.channel, "cursor": strconv.Itoa(next), "data": base64.StdEncoding.EncodeToString(fr.data)})
+			if f.evictedMiddle.Load() && next == 0 {
+				warn(next)
+			}
 			p.mu.Lock()
 			if cut {
 				// The handler returns with no eof: the stream ends early.
@@ -1361,11 +1372,7 @@ func (f *fakeAPI) run(ctx context.Context, s *fakeSandbox, req startRequest, std
 		_, _ = io.WriteString(stderr, "systemd is not running in the guest")
 		return 125, nil
 	}
-	if f.evictedHead.Load() {
-		_, _ = stdout.Write(bytes.Repeat([]byte("x"), enterHoldLimit+1))
-	} else {
-		_, _ = io.WriteString(stdout, enteredMarker)
-	}
+	_, _ = io.WriteString(stdout, enteredMarker)
 	arg := func() string { return guest.Resolve(root, argv[len(argv)-1]) }
 	switch {
 	case isScript(argv, infoScript):

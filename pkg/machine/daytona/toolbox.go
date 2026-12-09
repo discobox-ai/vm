@@ -28,9 +28,9 @@ import (
 // exit code once it ends, then "eof". Each event's id is a cursor the
 // stream resumes after (Last-Event-ID). Daytona keeps up to 8 MiB of a
 // process's output and evicts the oldest past that. A reader that falls
-// that far behind loses output, and the process fails: a resumed stream is
-// refused (CURSOR_EXPIRED), and a first read that starts past the head has
-// no enteredMarker, which every guest command writes before its output.
+// that far behind loses output, and the process fails. Daytona answers such
+// a read 200 all the same, from its start, mid-stream, or resumed, and says
+// what it skipped in a "warning" event naming firstAvailableCursor.
 
 // stdinChunk is the most stdin one call carries.
 const stdinChunk = 512 << 10
@@ -119,7 +119,6 @@ type process struct {
 	enters, entered bool
 	held            []heldOutput
 	heldOut         []byte
-	heldSize        int
 }
 
 // heldOutput is a frame's bytes of one stream, held until the process
@@ -129,10 +128,10 @@ type heldOutput struct {
 	b      []byte
 }
 
-// enterHoldLimit is the most output, of both streams, held before a process
-// enters. Nothing but enterScript's own output comes before the marker, and
-// that is short, so a stream past it with no marker has lost its head.
-const enterHoldLimit = 1 << 20
+// enterHoldLimit is the most output held before a process enters. Past it,
+// what is held is passed on as it is and no marker is looked for: nothing
+// but enterScript's own output comes before the marker, and that is short.
+const enterHoldLimit = 64 << 10
 
 // startProcess starts argv in the sandbox, in cwd, with pipes and stdin
 // open, named name where it is not empty. The process outlives ctx, which
@@ -226,6 +225,9 @@ type event struct {
 	processInfo
 	Message string `json:"message"`
 	Code    string `json:"code"`
+	// FirstAvailableCursor is a warning's: where a read that asked for
+	// evicted output goes on from.
+	FirstAvailableCursor string `json:"firstAvailableCursor"`
 }
 
 // follow reads the output stream once, from after cursor, which it moves
@@ -305,10 +307,17 @@ func (p *process) follow(ctx context.Context, cursor *string) (ended, progressed
 			case "stderr":
 				p.output(false, b)
 			}
-			if p.err != nil {
+			progressed = true
+		case "warning":
+			// Output is gone: the process is killed and fails now, since
+			// one that never ends (tail -f) would otherwise say nothing.
+			// What came before the gap is still delivered.
+			if ev.FirstAvailableCursor != "" {
+				p.err = p.evicted(nil)
+				p.killed.Store(true)
+				_ = p.signal()
 				return true, progressed, nil
 			}
-			progressed = true
 		case "state":
 			if ev.State == "terminal" {
 				p.exit = ev.processInfo
@@ -371,17 +380,15 @@ func (p *process) output(stdout bool, b []byte) {
 	if stdout {
 		p.heldOut = append(p.heldOut, b...)
 	}
-	p.heldSize += len(b)
 	at := bytes.Index(p.heldOut, []byte(enteredMarker))
-	if at < 0 {
-		if p.heldSize > enterHoldLimit {
-			p.held, p.heldOut = nil, nil
-			p.err = p.evicted(nil)
-		}
+	if at < 0 && len(p.heldOut) <= enterHoldLimit {
 		return
 	}
 	// The marker's bytes are cut from stdout wherever its frames split it.
 	cut, cutEnd := at, at+len(enteredMarker)
+	if at < 0 {
+		cut, cutEnd = 0, 0
+	}
 	p.entered = true
 	pos := 0
 	for _, h := range p.held {
@@ -498,15 +505,21 @@ func (p *process) Kill() error {
 		return nil
 	}
 	p.killed.Store(true)
+	err := p.signal()
+	p.stop()
+	p.stdout.abort()
+	p.stderr.abort()
+	return err
+}
+
+// signal sends the process SIGKILL. One already gone is no error.
+func (p *process) signal() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	err := p.api.toolboxJSON(ctx, p.sandbox, p.base, http.MethodPost, "/processes/"+url.PathEscape(p.id)+"/signals", nil, map[string]string{"signal": "SIGKILL"}, nil)
 	if _, code := statusOf(err); code == "PROCESS_TERMINAL" || isNotFound(err) {
-		err = nil
+		return nil
 	}
-	p.stop()
-	p.stdout.abort()
-	p.stderr.abort()
 	return err
 }
 
@@ -614,8 +627,9 @@ func (a *api) run(ctx context.Context, sb, base string, argv []string, stdin io.
 
 // pipeBuffer is output that arrives as frames and is read as a stream. It
 // holds at most pipeLimit bytes: write blocks the stream's reader until
-// Read makes room, so a slow reader slows the process's output rather than
-// filling the host's memory, and abort ends that wait.
+// Read makes room, and abort ends that wait. This bounds the host's memory
+// only: Daytona does not slow the process, so a reader held up long enough
+// loses output and the process fails (the "warning" event).
 type pipeBuffer struct {
 	mu      sync.Mutex
 	cond    *sync.Cond
@@ -624,9 +638,7 @@ type pipeBuffer struct {
 	aborted bool
 }
 
-// pipeLimit is the most output a pipeBuffer holds unread: well under the
-// 8 MiB Daytona keeps of a process's output, so a reader the buffer waits
-// on resumes before Daytona evicts what it has not sent.
+// pipeLimit is the most output a pipeBuffer holds unread.
 const pipeLimit = 2 << 20
 
 func newPipeBuffer() *pipeBuffer {
