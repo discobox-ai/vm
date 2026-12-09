@@ -33,11 +33,16 @@ machine does not read as healthy.
 An exec's `Close` says whether the process is gone (ADR 26-12-09-731): the
 client sends `FrameKill`, and the agent answers `FrameKilled` with
 `os.Process.Kill`'s result, an exited process being gone (on Windows, which
-refuses to terminate one exited and not yet reaped, its handle is asked).
+refuses to terminate one exited and not yet reaped, its handle is asked,
+and one the session reaped is gone without a kill).
 `FrameExit` and `FrameError` promise the process no longer runs, so a
 `Close` after either is nil with no kill. The client waits for the answer
 up to `killWait` (45 s), sending the kill and reading the frames itself when
-no `Wait` is; a stream that broke first, or no answer, is an error. The
+no `Wait` is; a stream that broke first, or no answer, is an error, but a
+send that fails still reads what came, since a guest that sent the exit and
+hung up fails it (on a Unix socket or vsock; after a TCP reset, Windows has
+dropped what was not read). `disco-vm exec`'s first Ctrl-C waits for that
+answer, and a second ends it at once. The
 relay answers `FrameKill` with its machine's `Close`, and when its
 machine's `Wait` fails it closes the process before its `FrameError`,
 sending a `FrameKilled` with the error first if that close failed. The
