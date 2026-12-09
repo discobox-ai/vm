@@ -3,12 +3,14 @@ package boxd
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"google.golang.org/grpc"
@@ -45,10 +47,51 @@ printf R
 exec tar -c -f - -C "$(dirname -- "$1")" -- "$(basename -- "$1")"`
 	copyOutReady = 'R'
 	infoScript   = `uname -m; hostname`
+	// killScript kills, with SIGKILL, every process whose environment or
+	// argv holds the word execVar=$1, an exec's token (command), until a
+	// pass of /proc finds none: it exits 0 then, and killStillRuns if one is
+	// still there after about ten seconds. The words it runs with never hold
+	// that word itself, only the token, so it never matches itself or its
+	// own sudo. A zombie has neither environment nor argv, so a process
+	// killed and not yet reaped is gone. It exits killStillRuns, not 1,
+	// for one still there, since sudo and sh exit 1 for failures of their
+	// own.
+	killScript = `t="` + execVar + `=$1"
+nl='
+'
+n=0
+while :; do
+	left=
+	for d in /proc/[0-9]*; do
+		for f in environ cmdline; do
+			case "$nl$(tr '\0' '\n' <"$d/$f" 2>/dev/null)$nl" in
+			*"$nl$t$nl"*)
+				kill -KILL "${d#/proc/}" 2>/dev/null
+				left=1
+				break;;
+			esac
+		done
+	done
+	[ -z "$left" ] && exit 0
+	n=$((n+1))
+	[ "$n" -lt 50 ] || exit 3
+	sleep 0.2
+done`
 )
 
-// command is the line Exec runs for req.
-func command(req machine.ExecRequest) string {
+// killStillRuns is killScript's exit for a process it still finds.
+const killStillRuns = 3
+
+// execVar is the variable each exec's process is given its token in, so
+// Close can find it, and what it started, in the guest (killScript).
+const execVar = "DISCO_VM_EXEC"
+
+// processKillLimit bounds Close's sweep of the guest for its process.
+const processKillLimit = 30 * time.Second
+
+// command is the line Exec runs for req, with token in execVar, after the
+// request's own variables so none of them replaces it.
+func command(req machine.ExecRequest, token string) string {
 	user, dir := req.User, req.Dir
 	if user == "" {
 		user = "root"
@@ -60,6 +103,7 @@ func command(req machine.ExecRequest) string {
 	// everything after is the variables and the command, and a "--" there
 	// would be the command.
 	words := append([]string{"sudo", "-n", "-H", "-u", user, "--", "env", "-C", dir, "--"}, req.Env...)
+	words = append(words, execVar+"="+token)
 	words = append(words, req.Argv...)
 	quoted := make([]string, len(words))
 	for i, w := range words {
@@ -101,7 +145,8 @@ func startExec(ctx context.Context, api boxdapi.BoxdApiClient, vm string, req ma
 		cancel()
 		return nil, execError(err, false)
 	}
-	if err := stream.Send(&boxdapi.ExecChunk{VmId: vm, Command: command(req)}); err != nil {
+	token := rand.Text()
+	if err := stream.Send(&boxdapi.ExecChunk{VmId: vm, Command: command(req, token)}); err != nil {
 		cancel()
 		return nil, execError(err, false)
 	}
@@ -109,7 +154,7 @@ func startExec(ctx context.Context, api boxdapi.BoxdApiClient, vm string, req ma
 		cancel()
 		return nil, ctx.Err()
 	}
-	return &process{stream: stream, cancel: cancel}, nil
+	return &process{stream: stream, cancel: cancel, api: api, vm: vm, token: token}, nil
 }
 
 // execError is an Exec stream's err. gRPC's Unavailable before the guest
@@ -134,8 +179,18 @@ type process struct {
 	cancel context.CancelFunc
 	// answered is set once the guest has sent anything, Wait's alone.
 	answered bool
+	// exited is set once the stream ended with the command's exit code.
+	exited atomic.Bool
+
+	// api, vm, and token find the command again in the guest (Close).
+	api   boxdapi.BoxdApiClient
+	vm    string
+	token string
 
 	sendMu sync.Mutex
+
+	closeOnce sync.Once
+	closeErr  error
 }
 
 var _ machine.Process = (*process)(nil)
@@ -170,6 +225,7 @@ func (p *process) Wait(stdout, stderr io.Writer) (int, error) {
 	for {
 		msg, err := p.stream.Recv()
 		if errors.Is(err, io.EOF) {
+			p.exited.Store(true)
 			return int(code), nil
 		}
 		if err != nil {
@@ -192,9 +248,51 @@ func (p *process) Wait(stdout, stderr io.Writer) (int, error) {
 	}
 }
 
-// Close cancels the call, which kills the command in the guest.
+// Close cancels the call, which boxd answers by ending the command in the
+// guest. boxd has no kill that says whether it did, so a command that had
+// not exited is then looked for by its token and killed (killScript), and
+// Close is nil only once none of it is left (ADR 26-12-09-731).
 func (p *process) Close() error {
-	p.cancel()
+	p.closeOnce.Do(func() {
+		p.cancel()
+		if !p.exited.Load() {
+			p.closeErr = p.kill()
+		}
+	})
+	return p.closeErr
+}
+
+// abandon cancels the call and nothing more: the driver's own commands,
+// whose end it need not confirm (its boot and shutdown commands, and a copy
+// out, whose reader stops at the tar's end before its stream ends), and
+// killScript's, which has none to find.
+func (p *process) abandon() { p.cancel() }
+
+// kill runs killScript for the process's token, as root, and says whether
+// the process is gone.
+func (p *process) kill() error {
+	ctx, cancel := context.WithTimeout(context.Background(), processKillLimit)
+	defer cancel()
+	s, err := startExec(ctx, p.api, p.vm, script(killScript, p.token))
+	if err != nil {
+		return fmt.Errorf("boxd: kill: %w; the process may still be running", err)
+	}
+	defer s.abandon()
+	stop := context.AfterFunc(ctx, s.abandon)
+	defer stop()
+	_ = s.CloseStdin()
+	var out bytes.Buffer
+	code, err := s.Wait(&out, &out)
+	switch {
+	case ctx.Err() != nil:
+		return fmt.Errorf("boxd: kill: the guest did not answer within %s; the process may still be running", processKillLimit)
+	case err != nil:
+		return fmt.Errorf("boxd: kill: %w; the process may still be running", err)
+	case code == killStillRuns:
+		return errors.New("boxd: kill: the process still runs in the guest after SIGKILL")
+	case code != 0:
+		return fmt.Errorf("boxd: kill: exit %d: %s; the process may still be running", code, bytes.TrimSpace(out.Bytes()))
+	}
 	return nil
 }
 
@@ -216,7 +314,12 @@ func (m *vm) CopyTo(ctx context.Context, dir string, tarStream io.Reader) error 
 }
 
 func (m *vm) CopyFrom(ctx context.Context, path string) (io.ReadCloser, error) {
-	p, err := m.Exec(ctx, script(copyOutScript, path))
+	select {
+	case <-m.done:
+		return nil, errors.New("boxd: guest is stopped")
+	default:
+	}
+	p, err := startExec(ctx, m.api, m.ref.ID, script(copyOutScript, path))
 	if err != nil {
 		return nil, err
 	}
@@ -249,11 +352,11 @@ func (m *vm) CopyFrom(ctx context.Context, path string) (io.ReadCloser, error) {
 // copyStream is CopyFrom's tar, whose Close ends the command.
 type copyStream struct {
 	*io.PipeReader
-	process machine.Process
+	process *process
 }
 
 func (s *copyStream) Close() error {
-	_ = s.process.Close()
+	s.process.abandon()
 	return s.PipeReader.Close()
 }
 
@@ -306,8 +409,8 @@ func runAsRoot(ctx context.Context, api boxdapi.BoxdApiClient, vm string, req ma
 	if err != nil {
 		return err
 	}
-	defer p.Close()
-	stop := context.AfterFunc(ctx, func() { _ = p.Close() })
+	defer p.abandon()
+	stop := context.AfterFunc(ctx, p.abandon)
 	defer stop()
 	_ = p.CloseStdin()
 	var out bytes.Buffer
@@ -377,8 +480,8 @@ func guestSettled(ctx context.Context, api boxdapi.BoxdApiClient, vm string) err
 	if err != nil {
 		return err
 	}
-	defer p.Close()
-	stop := context.AfterFunc(ctx, func() { _ = p.Close() })
+	defer p.abandon()
+	stop := context.AfterFunc(ctx, p.abandon)
 	defer stop()
 	_ = p.CloseStdin()
 	var out, stderr bytes.Buffer

@@ -55,9 +55,21 @@ machines and snapshots (the root
   `ListVms` lists it destroying or, once a step has found it, not at all;
   otherwise it fails naming the machine as left, or as possibly left.
 - **The guest's operations are Exec streams.** Each is one command line run
-  as boxd's own user: `sudo -n -H -u USER -- env -C DIR -- K=V... ARGV...`,
-  every word quoted, root unless the request names a user. Stdin, stdout,
-  stderr and the exit code are Exec's own; the driver asks for no TTY.
+  as boxd's own user: `sudo -n -H -u USER -- env -C DIR -- K=V...
+  DISCO_VM_EXEC=TOKEN ARGV...`, every word quoted, root unless the request
+  names a user. Stdin, stdout, stderr and the exit code are Exec's own; the
+  driver asks for no TTY.
+- **A process's Close confirms its kill** (ADR 26-12-09-731). boxd's API
+  has no kill, and cancelling the stream, which ends the command, is not
+  acknowledged. So each Exec gives its process a random token in
+  `DISCO_VM_EXEC`, and Close of one whose stream did not end with an exit
+  code cancels the stream and runs `killScript` as root: it SIGKILLs every
+  process whose environment or argv holds `DISCO_VM_EXEC=TOKEN` as a whole
+  word until a pass of `/proc` finds none (exit 0), or gives up after about
+  ten seconds (exit 3, since sudo and sh exit 1 for their own failures).
+  Close is nil on 0 alone. The driver's own boot, settle and shutdown
+  commands, and a copy out, whose reader stops at the tar's end before the
+  stream ends, only cancel their stream (`abandon`).
   A copy in is `copyin.Script` reading what `copyin.Stream` made of the
   caller's tar (ADR 26-12-03-849), and a copy out writes one ready
   byte once it has found the path and then `tar -c`, so a missing path is an
