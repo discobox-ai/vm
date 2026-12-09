@@ -11,6 +11,8 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -316,4 +318,49 @@ func TestExecCloseReturnsWhileAWriteIsHeldUp(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("Close did not return while a Write was held up")
 	}
+}
+
+// A guest that sent the process's exit and hung up before anything read it
+// fails the kill's send (EPIPE on a Unix socket or vsock): Close reads what
+// came and is nil, the process gone, rather than say it may still run. The
+// hang-up is a connection whose writes fail once the exec is up, not a
+// reset, after which Windows drops what was not read yet.
+func TestExecCloseAfterTheGuestHungUpReadsItsExit(t *testing.T) {
+	var hungUp atomic.Bool
+	agent := fakeAgent(t, false, func(conn net.Conn, _ *bufio.Reader) {
+		_ = WriteFrame(conn, FrameExit, exitPayload(0))
+		hungUp.Store(true)
+		time.Sleep(5 * time.Second)
+	})
+	client := NewClient(func(ctx context.Context) (net.Conn, error) {
+		conn, err := agent.dial(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return &hungUpConn{Conn: conn, hungUp: &hungUp}, nil
+	})
+	p, err := client.Exec(context.Background(), machine.ExecRequest{Argv: []string{"true"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for !hungUp.Load() {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := p.Close(); err != nil {
+		t.Fatalf("Close of a process whose exit came before the guest hung up = %v, want nil", err)
+	}
+}
+
+// hungUpConn is a connection whose peer has hung up once hungUp is set:
+// what it sent can still be read, and every write fails.
+type hungUpConn struct {
+	net.Conn
+	hungUp *atomic.Bool
+}
+
+func (c *hungUpConn) Write(b []byte) (int, error) {
+	if c.hungUp.Load() {
+		return 0, syscall.EPIPE
+	}
+	return c.Conn.Write(b)
 }

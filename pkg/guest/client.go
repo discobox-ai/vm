@@ -358,11 +358,11 @@ func (p *process) kill() error {
 	// connection closing then ends the Write.
 	sent := make(chan error, 1)
 	go func() { sent <- p.send(FrameKill, nil) }()
+	var sendErr error
 	select {
-	case err := <-sent:
-		if err != nil {
-			return fmt.Errorf("guest: kill: %w; the process may still be running", err)
-		}
+	case sendErr = <-sent:
+		// A send that fails is most often a guest that hung up after its
+		// last frame, which may be read yet: the frames decide.
 	case <-p.settled:
 		return p.verdict()
 	case <-limit.C:
@@ -377,7 +377,11 @@ func (p *process) kill() error {
 	}()
 	select {
 	case <-p.settled:
-		return p.verdict()
+		err := p.verdict()
+		if err != nil && sendErr != nil {
+			return fmt.Errorf("guest: kill: %w; the process may still be running", sendErr)
+		}
+		return err
 	case <-limit.C:
 		return fmt.Errorf("guest: the guest did not answer the kill within %s; the process may still be running", killWait)
 	}
