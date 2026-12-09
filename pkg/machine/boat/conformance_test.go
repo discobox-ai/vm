@@ -18,6 +18,8 @@ import (
 // A trial account runs two sandboxes at once and makes 25 an hour, which
 // the suite's creates may reach: a create past either waits or fails
 // (ErrCapacity), so run it on a paid plan, or with nothing else running.
+// Its fences run too, which need a key with network.write and Boat's
+// $500/month plan: set BOAT_NETWORK_CONTROLS=false on a cheaper one.
 func TestConformance(t *testing.T) {
 	if os.Getenv(APIKeyEnv) == "" {
 		t.Skipf("set %s to run the conformance suite against Boat", APIKeyEnv)
