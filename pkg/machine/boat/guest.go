@@ -256,7 +256,10 @@ var readyLimit = 2 * time.Minute
 
 // ready waits until the sandbox's SSH server takes the driver's key and
 // runs a command, so a command run after a start reaches it. A sandbox
-// that stops first ends the wait.
+// that stops first ends the wait, and so does a key Boat refuses (a key
+// issued without the ssh action is refused installing the driver's SSH
+// key, 403 api_key_action_forbidden, seen live Dec 9, 2026): waiting
+// changes neither.
 func (m *guestMachine) ready(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, readyLimit)
 	defer cancel()
@@ -268,6 +271,9 @@ func (m *guestMachine) ready(ctx context.Context) error {
 		}
 		if err == nil {
 			return nil
+		}
+		if errors.Is(err, machine.ErrUnauthorized) {
+			return fmt.Errorf("boat: %s's SSH server: %w", m.name, err)
 		}
 		last = err
 		select {

@@ -65,6 +65,12 @@ type fakeAPI struct {
 	maxActive int
 	// limitOnce answers the next call 429 with a Retry-After of a second.
 	limitOnce bool
+	// noAccountRead refuses the limits as Boat does a key without
+	// account.read.
+	noAccountRead bool
+	// noSSH refuses installing an SSH key as Boat does a key without the
+	// ssh action.
+	noSSH bool
 	// readsFailAfterDelete is how many reads of a sandbox just deleted
 	// answer 503 before they answer 404: a delete Boat took whose wait
 	// failed.
@@ -255,6 +261,10 @@ func (f *fakeAPI) atCap(w http.ResponseWriter) bool {
 func (f *fakeAPI) getLimits(w http.ResponseWriter, _ *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.noAccountRead {
+		fail(w, http.StatusForbidden, "api_key_action_forbidden", "This API key cannot perform account.read.")
+		return
+	}
 	reply(w, http.StatusOK, map[string]any{"ok": true, "type": "limits", "canStart": true, "billingStatus": "trial",
 		"activeSandboxes": f.active(), "maxActiveSandboxes": f.maxActive})
 }
@@ -606,6 +616,13 @@ func (f *fakeAPI) forkSandbox(w http.ResponseWriter, r *http.Request) {
 }
 
 func (f *fakeAPI) sshKey(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	noSSH := f.noSSH
+	f.mu.Unlock()
+	if noSSH {
+		fail(w, http.StatusForbidden, "api_key_action_forbidden", "This API key cannot perform ssh.")
+		return
+	}
 	var req struct {
 		Key string `json:"key"`
 	}

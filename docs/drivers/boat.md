@@ -38,6 +38,13 @@ embeds the driver passes the same values in `machine.Config` instead (ADR
 There is no base and no region: a fresh VM is Boat's Ubuntu, and Boat
 places it (in Germany, Finland or France, by Boat's own account).
 
+A scoped key needs these actions on sandboxes: create, read, update, stop,
+resume, fork, delete, and `ssh`, which installs the driver's SSH key. A
+key without `ssh` fails the first start at once, naming the refusal.
+`account.read` is optional: with it, `Check` also asks Boat whether the
+account may start a sandbox now; without it, a plan that refuses starts
+fails at the first create. Checked on Boat on Dec 9, 2026.
+
 ## What Boat is
 
 Boat (https://boat.dev, docs at https://docs.boat.dev, API reference at
@@ -69,8 +76,13 @@ These facts are from Boat's documents and from Boat itself, read and seen on
 ## Not done
 
 - **Egress fences.** Boat's network policy (`PUT .../network`) needs a key
-  with `network.write`; the key used so far is refused it.
+  with `network.write` and Boat's $500/month plan or higher: below it, a
+  policy is refused with 403 `plan_required` (perk `networkControls`, seen
+  on the $20 plan on Dec 9, 2026). Waiting on the owner's decision on the
+  plan.
 - **URLs.** Boat's port URL answers one token per port, shared by every
-  caller, that can't be revoked alone, which `Service` and
-  `RevokeCredential` don't allow. Waiting on the owner's decision.
+  caller, that can't be revoked alone. The owner accepted that on Dec 9,
+  2026, provided it's documented, as daytona's credentials are. Not built
+  yet: an ingress URL asked off needs Boat's `inbound: boat-only`, which
+  is part of the same network policy.
 - **Install, pause, volumes, members.** Refused (`ErrUnsupported`).

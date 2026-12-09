@@ -43,6 +43,10 @@ type api struct {
 // 2026).
 const codeAutoStopRequired = "trial_auto_stop_required"
 
+// codeActionForbidden is Boat's 403 to a key that may not take the action a
+// call needs (api_key_action_forbidden), such as account.read.
+const codeActionForbidden = "api_key_action_forbidden"
+
 // trialAutoStop is the longest auto-stop a free trial takes, two hours.
 const trialAutoStop = 2 * 60 * 60
 

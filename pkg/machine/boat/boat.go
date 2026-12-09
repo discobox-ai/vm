@@ -101,7 +101,11 @@ func (*Driver) Capabilities() machine.Capabilities {
 
 // Check lists the pool's sandboxes, which needs a key, and asks Boat
 // whether the account may start a sandbox now, so a plan that refuses every
-// start fails here rather than at the first create.
+// start fails here rather than at the first create. A scoped key may lack
+// account.read, which the limits need (403 api_key_action_forbidden,
+// seen live Dec 9, 2026, on a key issued without account rights): the
+// listing has shown the key works, so the limits go unread and a plan that
+// refuses starts fails at the first create instead.
 //
 // Boat caps the sandboxes an account runs at once (maxActiveSandboxes, 2 on
 // a trial), and refuses a create, a resume or a fork past it with 429
@@ -114,6 +118,9 @@ func (d *Driver) Check(ctx context.Context) error {
 		return err
 	}
 	l, err := d.api.limits(ctx)
+	if _, code := statusOf(err); code == codeActionForbidden {
+		return nil
+	}
 	if err != nil {
 		return fmt.Errorf("boat: the account's limits: %w", err)
 	}

@@ -57,6 +57,40 @@ func TestNewRefusesABase(t *testing.T) {
 	}
 }
 
+// A key issued without account rights is refused the limits, and Check
+// still passes on the listing it could read.
+func TestCheckPassesAKeyWithoutAccountRead(t *testing.T) {
+	f := newFakeAPI(t, t.TempDir())
+	d := f.driver(t, "p")
+	f.mu.Lock()
+	f.noAccountRead = true
+	f.mu.Unlock()
+	if err := d.Check(context.Background()); err != nil {
+		t.Fatalf("check with a key that may not read the account: %v", err)
+	}
+}
+
+// A key without the ssh action fails a start at once, naming the refusal,
+// rather than waiting out the SSH server's limit.
+func TestAKeyWithoutSSHFailsAStartAtOnce(t *testing.T) {
+	if testing.Short() {
+		t.Skip("boots the fake's guests")
+	}
+	f := newFakeAPI(t, t.TempDir())
+	d := f.driver(t, "p")
+	f.mu.Lock()
+	f.noSSH = true
+	f.mu.Unlock()
+	started := time.Now()
+	_, err := d.Create(context.Background(), machine.InstanceSpec{Name: "vm", Start: &machine.BootOptions{}})
+	if !errors.Is(err, machine.ErrUnauthorized) || !strings.Contains(err.Error(), "cannot perform ssh") {
+		t.Fatalf("a start with a key refused ssh: %v, want ErrUnauthorized naming ssh", err)
+	}
+	if waited := time.Since(started); waited > readyLimit/2 {
+		t.Fatalf("a refused key failed after %s, waiting out the SSH server's limit", waited)
+	}
+}
+
 func TestARateLimitIsWaitedOut(t *testing.T) {
 	f := newFakeAPI(t, t.TempDir())
 	d := f.driver(t, "p")
