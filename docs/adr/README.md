@@ -66,6 +66,7 @@ Follow `template.md` and the `repostd` skill.
 | [26-12-08-279](26-12-08-279-archil-process-leases.md) | Lease Archil guest processes to their clients | Accepted |
 | [26-12-08-286](26-12-08-286-revoke-listener-credentials-by-handle.md) | Revoke one listener credential by its handle | Accepted |
 | [26-12-08-374](26-12-08-374-update-egress-on-the-existing-machine.md) | Update egress on the existing machine | Accepted |
-| [26-12-08-540](26-12-08-540-providers-own-disk-configuration-and-archil-repairs-with-verified-disks.md) | Providers own disk configuration and Archil repairs with verified disks | Proposed (would supersede in part ADR 26-11-02-180 §§1–2 and §4's common volume and cache contract, ADR 26-11-03-782 §§1 and 3's rules tying every data disk to a listed VM and §§2 and 4's common upgrade gate, ADR 26-11-24-905 §5's replacement of leftover disks, and ADR 26-11-28-860 §§1–3's common volume fields and upgrade gate) |
+| [26-12-08-540](26-12-08-540-providers-own-disk-configuration-and-archil-repairs-with-verified-disks.md) | Providers own disk configuration and Archil repairs with verified disks | Superseded by 26-12-09-169 |
 | [26-12-08-916](26-12-08-916-a-boat-vm-is-a-sandbox-its-labels-name-and-its-guest-is-reached-over-ssh.md) | A Boat VM is a sandbox its labels name, and its guest is reached over SSH | Proposed |
+| [26-12-09-169](26-12-09-169-disco-vm-creates-vms-without-data-or-cache-disks.md) | disco-vm creates VMs without data or cache disks | Proposed (would supersede in part ADR 26-11-02-180's volume and cache contract, ADR 26-11-03-782's separate volume and cache lifecycle, and ADR 26-11-28-860's Archil data disk option and retention rules) |
 <!-- /repostd:adr-index -->
