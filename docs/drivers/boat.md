@@ -17,8 +17,9 @@ makes and installs at every start.
 Status: started on Dec 8, 2026. Create, start, stop, exec, copies, and
 commit as a fork are done. The conformance suite passes against Boat itself
 (Dec 8, 2026, a free trial: every subtest it runs, nothing left behind;
-again after the review of PR #289, 866 s) and against a fake of Boat's API. Egress fences and URLs are not
-done (below). See
+again on Dec 9, 2026 at `9389a9f`, after the review of PR #289, 846 s)
+and against a fake of Boat's API. Egress fences and URLs are not done
+(below). See
 [pkg/machine/boat/DESIGN.md](../../pkg/machine/boat/DESIGN.md) for what it
 does, what was seen on Boat, and what is not done, and ADR
 [26-12-08-916](../adr/26-12-08-916-a-boat-vm-is-a-sandbox-its-labels-name-and-its-guest-is-reached-over-ssh.md).

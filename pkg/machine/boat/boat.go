@@ -645,10 +645,12 @@ func (d *Driver) Start(ctx context.Context, inst machine.Instance, opts machine.
 	if resume {
 		if err := d.api.resume(ctx, id); err != nil {
 			err = fmt.Errorf("boat: resume %s: %w", inst.Name, err)
-			// A resume Boat refused (409 when another caller started the
-			// VM, 429 at the cap) did nothing to take back, and a stop then
-			// would stop the other caller's VM: only a resume whose outcome
-			// is unknown (no answer, or a 5xx) is taken back.
+			// A resume Boat refused (a 4xx, such as the 409 its OpenAPI
+			// documents for a sandbox not stopped, or 429 at the cap) did
+			// nothing to take back, and a stop then could stop another
+			// caller's VM: only a resume whose outcome is unknown (no
+			// answer, or a 5xx) is taken back. Boat answers a resume of a
+			// running sandbox 202, not 409 (DESIGN.md, known races).
 			if refused(err) {
 				return nil, err
 			}

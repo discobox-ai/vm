@@ -79,7 +79,7 @@ access token in the URL. Nothing revokes one token by itself.
   none of those limits and also carries `tar` for copies.
 - **Boat's Python or TypeScript SDK, or a client generated from the
   OpenAPI.** There is no Go SDK; a generated client is large for the
-  twenty or so calls the driver makes, which a hand-written `api.go` keeps
+  nine calls the driver makes, which a hand-written `api.go` keeps
   readable, as archil's does.
 - **Running systemd in a namespace of its own**, as archil does.
   Boat's guest already boots systemd.

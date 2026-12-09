@@ -8,9 +8,10 @@
   (PR #289 review: a 503 after the delete, and two commits at once, each
   lost the VM.)
 - **Only a resume whose outcome is unknown is taken back.** A resume Boat
-  refused (409 because another caller started the VM, 429 at the cap) did
-  nothing, and a stop then stops the other caller's VM. No answer, a
-  canceled call or a 5xx may have resumed it, and is undone.
+  refused (a 4xx, such as the 409 `sandbox_not_stopped` Boat's OpenAPI
+  documents, or 429 at the cap) did nothing, and a stop then could stop
+  another caller's VM. No answer, a canceled call or a 5xx may have
+  resumed it, and is undone.
   (`TestARefusedResumeIsNotTakenBack`.) Boat answers a resume of a
   running sandbox 202, so two starts at once still can't tell whose resume
   it was; that race is in `DESIGN.md`.
