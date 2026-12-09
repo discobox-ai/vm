@@ -60,6 +60,9 @@ type Driver struct {
 	dial dialFunc
 	// poll is pollEvery, shorter in a test.
 	poll time.Duration
+	// fences is Config.NetworkControls: the driver holds egress fences, as
+	// Boat's network policy.
+	fences bool
 }
 
 var _ machine.Driver = (*Driver)(nil)
@@ -88,13 +91,13 @@ func New(cfg machine.Config) (*Driver, error) {
 	if pool == "" {
 		pool = machine.DefaultPool
 	}
-	return &Driver{api: newAPI(conf, cfg.Keys, cfg.HTTPTransport()), pool: pool, key: key, dial: tcpDial(cfg.Dialer()), poll: pollEvery}, nil
+	return &Driver{api: newAPI(conf, cfg.Keys, cfg.HTTPTransport()), pool: pool, key: key, dial: tcpDial(cfg.Dialer()), poll: pollEvery, fences: conf.fences()}, nil
 }
 
 func (*Driver) Name() string { return "boat" }
 
-func (*Driver) Capabilities() machine.Capabilities {
-	return machine.Capabilities{
+func (d *Driver) Capabilities() machine.Capabilities {
+	caps := machine.Capabilities{
 		GuestOS: []machine.OS{machine.Linux},
 		Keys:    machine.KeyCapabilities{Mode: machine.KeysNone},
 		// A committed VM is a fork of its stopped sandbox, and a copy a
@@ -114,6 +117,13 @@ func (*Driver) Capabilities() machine.Capabilities {
 		// naming the state Boat last reported.
 		KillLimit: waitLimit + killMargin,
 	}
+	// Boat's network policy, outside the VM: deny for nothing, allow for a
+	// list. Not close-dns: under an allow list of addresses alone, the
+	// guest still resolves any name (seen Dec 9, 2026).
+	if d.fences {
+		caps.Egress = []machine.EgressFence{machine.EgressNone, machine.EgressAllow}
+	}
+	return caps
 }
 
 // Check lists the pool's sandboxes, which needs a key, and asks Boat
@@ -151,6 +161,9 @@ func (d *Driver) Check(ctx context.Context) error {
 			reason = *l.StartBlockedReason
 		}
 		return fmt.Errorf("boat: Boat lets the account start no sandbox now: %s", reason)
+	}
+	if d.fences && l.lacks(featureNetworkControls) {
+		return fmt.Errorf("boat: the account's plan has no network controls, which egress fences need (Boat's $500/month plan or higher): set networkControls false to run without fences")
 	}
 	return nil
 }
@@ -254,6 +267,8 @@ func (d *Driver) refuse(spec machine.InstanceSpec) error {
 		return fmt.Errorf("boat: networks: %w", machine.ErrUnsupported)
 	case !caps.Fences(spec.Egress):
 		return fmt.Errorf("boat: a fence of %+v: %w", *spec.Egress, machine.ErrUnsupported)
+	case checkFence(spec.Egress) != nil:
+		return checkFence(spec.Egress)
 	}
 	if err := spec.URLs.Check(caps.URLs); err != nil {
 		return fmt.Errorf("boat: %w", err)
@@ -273,6 +288,13 @@ func (d *Driver) create(ctx context.Context, spec machine.InstanceSpec, size str
 		token := fsutil.RandomHex(16)
 		body := forkSandbox{Labels: d.labels(spec), Type: size}
 		body.Labels[labelMadeBy] = token
+		// A new VM holds the spec's fence, never the committed VM's.
+		if d.fences {
+			body.Network = policyOf(spec.Egress)
+			if body.Network == nil {
+				body.Network = unfenced
+			}
+		}
 		if spec.CPUs == 0 && spec.Memory == 0 {
 			body.Type = ""
 		}
@@ -288,7 +310,7 @@ func (d *Driver) create(ctx context.Context, spec machine.InstanceSpec, size str
 		}
 	} else {
 		token := fsutil.RandomHex(16)
-		body := createSandbox{Name: name, Type: size, Labels: d.labels(spec)}
+		body := createSandbox{Name: name, Type: size, Labels: d.labels(spec), Network: policyOf(spec.Egress)}
 		body.Labels[labelMadeBy] = token
 		created, err := d.api.createSandbox(ctx, body, token)
 		if err != nil {
@@ -313,6 +335,13 @@ func (d *Driver) create(ctx context.Context, spec machine.InstanceSpec, size str
 	}
 	if sb, err = waitFor(ctx, d.api, sb.ID, d.poll, up); err != nil {
 		return machine.Instance{}, err
+	}
+	// Boat runs what it makes: the fence is in place before the guest is
+	// reached, and before Create returns.
+	if spec.Egress != nil {
+		if _, err := d.enforced(ctx, sb.ID); err != nil {
+			return machine.Instance{}, err
+		}
 	}
 	if spec.Start == nil {
 		if err := d.stopAndWait(ctx, sb.ID, false); err != nil {
@@ -369,7 +398,7 @@ func (d *Driver) read(ctx context.Context, id, name string) (machine.Instance, e
 	if err != nil {
 		return machine.Instance{}, err
 	}
-	return d.instance(name, sb), nil
+	return d.fenced(ctx, d.instance(name, sb))
 }
 
 // instance is a VM as its sandbox reports it.
@@ -403,7 +432,15 @@ func (d *Driver) instances(ctx context.Context, name string) ([]machine.Instance
 	}
 	var out []machine.Instance
 	for n, sb := range d.vms(all) {
-		out = append(out, d.instance(n, sb))
+		inst, err := d.fenced(ctx, d.instance(n, sb))
+		if isNotFound(err) {
+			// Deleted since the listing: no longer a VM.
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, inst)
 	}
 	slices.SortFunc(out, func(a, b machine.Instance) int {
 		if c := a.Created.Compare(b.Created); c != 0 {
@@ -721,6 +758,12 @@ func (d *Driver) Start(ctx context.Context, inst machine.Instance, opts machine.
 	if sb, err = waitFor(ctx, d.api, id, d.poll, up); err != nil {
 		return fail(err)
 	}
+	// A fence saved while the VM was stopped is applied as it starts.
+	if d.fences {
+		if _, err := d.enforced(ctx, id); err != nil {
+			return fail(err)
+		}
+	}
 	m := newMachine(d, sb, inst.Name)
 	if err := m.ready(ctx); err != nil {
 		return fail(err)
@@ -849,6 +892,14 @@ func (d *Driver) Commit(ctx context.Context, inst machine.Instance) (machine.Ins
 	if err := d.stopAndWait(ctx, id, false); err != nil {
 		return undo(err)
 	}
+	// The fork ran with the VM's fence, which it keeps from its source, so
+	// it was never reached unfenced. A committed VM holds none (a VM made
+	// from it holds its own spec's), so the stopped fork's is dropped.
+	if d.fences {
+		if _, err := d.api.setNetwork(ctx, id, *unfenced); err != nil {
+			return undo(fmt.Errorf("drop the fork's fence: %w", err))
+		}
+	}
 	if err := d.waitListed(ctx, inst.Name, id, true); err != nil {
 		return undo(err)
 	}
@@ -887,7 +938,7 @@ func (d *Driver) Commit(ctx context.Context, inst machine.Instance) (machine.Ins
 			return machine.Instance{}, fmt.Errorf("boat: commit %s: remove its fork %s, which another commit's fork outlived: %w", inst.Name, id, err)
 		}
 	}
-	return d.instance(inst.Name, vm), nil
+	return d.fenced(ctx, d.instance(inst.Name, vm))
 }
 
 // commitStep is called at a step of a commit with its fork's ID; a test
@@ -1031,9 +1082,4 @@ func (*Driver) RevokeCredential(context.Context, string) error {
 // nothing of Boat's that reports on it.
 func (*Driver) Report(context.Context, machine.Instance) (machine.Report, error) {
 	return machine.Report{}, nil
-}
-
-// SetEgress is ErrUnsupported: the driver holds no fence yet.
-func (*Driver) SetEgress(context.Context, machine.Instance, machine.Egress) (machine.Egress, error) {
-	return machine.Egress{}, fmt.Errorf("boat: a fence: %w", machine.ErrUnsupported)
 }
