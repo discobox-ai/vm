@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -110,6 +111,14 @@ type fakeAPI struct {
 	// guest answers anything: gRPC's code for a connection it cannot make,
 	// which boxd itself was not seen to give (see rpc Exec in the proto).
 	unreachable atomic.Int32
+	// running, under mu, closes each command's channel, by its token
+	// (execVar), once the command has ended; killScript waits on it.
+	running map[string]chan struct{}
+	// killFails makes killScript exit killStillRuns, as one that finds the command
+	// still running after SIGKILL does.
+	killFails atomic.Bool
+	// kills counts the killScripts run.
+	kills atomic.Int32
 	// egressIgnored makes SetVmEgressAllow answer and keep nothing, so
 	// GetVm reports the machine unrestricted.
 	egressIgnored atomic.Bool
@@ -989,6 +998,24 @@ func (f *fakeAPI) Exec(stream grpc.BidiStreamingServer[boxdapi.ExecChunk, boxdap
 			return exit(2, err.Error())
 		}
 		return exit(0, "")
+	case isScript(req, killScript):
+		// The command's own stream ended it (exec.CommandContext); killScript
+		// sees it gone once it has.
+		f.kills.Add(1)
+		if f.killFails.Load() {
+			return exit(killStillRuns, "")
+		}
+		f.mu.Lock()
+		done := f.running[req.Argv[len(req.Argv)-1]]
+		f.mu.Unlock()
+		if done != nil {
+			select {
+			case <-done:
+			case <-time.After(10 * time.Second):
+				return exit(killStillRuns, "")
+			}
+		}
+		return exit(0, "")
 	case isScript(req, copyOutScript):
 		path := arg()
 		if _, err := os.Lstat(path); err != nil {
@@ -999,6 +1026,18 @@ func (f *fakeAPI) Exec(stream grpc.BidiStreamingServer[boxdapi.ExecChunk, boxdap
 			return exit(2, err.Error())
 		}
 		return exit(0, "")
+	}
+	for _, kv := range req.Env {
+		if token, ok := strings.CutPrefix(kv, execVar+"="); ok {
+			done := make(chan struct{})
+			defer close(done)
+			f.mu.Lock()
+			if f.running == nil {
+				f.running = map[string]chan struct{}{}
+			}
+			f.running[token] = done
+			f.mu.Unlock()
+		}
 	}
 	cmd := exec.CommandContext(stream.Context(), req.Argv[0], req.Argv[1:]...) //nolint:gosec // G204: the test's own commands
 	cmd.Dir = guest.Resolve(root, req.Dir)

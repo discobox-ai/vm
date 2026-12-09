@@ -1,15 +1,20 @@
 package boxd
 
 import (
+	"archive/tar"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -400,16 +405,16 @@ func TestCopyFromMissing(t *testing.T) {
 // back word for word, quotes and all, run through sudo as root by default.
 func TestCommand(t *testing.T) {
 	req := machine.ExecRequest{Argv: []string{"sh", "-c", `echo "it's $HOME"`, "a b"}, Env: []string{"K=it's"}, Dir: "/tmp/a dir", User: "alice"}
-	got := command(req)
-	want := `'sudo' '-n' '-H' '-u' 'alice' '--' 'env' '-C' '/tmp/a dir' '--' 'K=it'\''s' 'sh' '-c' 'echo "it'\''s $HOME"' 'a b'`
+	got := command(req, "TOKEN")
+	want := `'sudo' '-n' '-H' '-u' 'alice' '--' 'env' '-C' '/tmp/a dir' '--' 'K=it'\''s' 'DISCO_VM_EXEC=TOKEN' 'sh' '-c' 'echo "it'\''s $HOME"' 'a b'`
 	if got != want {
 		t.Fatalf("command:\n got %s\nwant %s", got, want)
 	}
 	back, err := parseCommand(got)
-	if err != nil || !slices.Equal(back.Argv, req.Argv) || !slices.Equal(back.Env, req.Env) || back.Dir != req.Dir || back.User != req.User {
+	if err != nil || !slices.Equal(back.Argv, req.Argv) || !slices.Equal(back.Env, append(req.Env, "DISCO_VM_EXEC=TOKEN")) || back.Dir != req.Dir || back.User != req.User {
 		t.Fatalf("read back %+v, %v", back, err)
 	}
-	if def := command(machine.ExecRequest{Argv: []string{"true"}}); def != `'sudo' '-n' '-H' '-u' 'root' '--' 'env' '-C' '/' '--' 'true'` {
+	if def := command(machine.ExecRequest{Argv: []string{"true"}}, "TOKEN"); def != `'sudo' '-n' '-H' '-u' 'root' '--' 'env' '-C' '/' '--' 'DISCO_VM_EXEC=TOKEN' 'true'` {
 		t.Fatalf("default command: %s", def)
 	}
 }
@@ -1006,5 +1011,115 @@ func TestASizedCopyIsResized(t *testing.T) {
 		if vcpu != 4 || memory != 16<<30 {
 			t.Fatalf("the fake's copy (started %t) is %d vCPU, %d bytes, want 4, %d", start, vcpu, memory, 16<<30)
 		}
+	}
+}
+
+// TestExecCloseSaysWhetherTheProcessIsGone: boxd's Exec has no kill that
+// answers, so Close of a running process looks for it by its token
+// (killScript) and is nil once it is gone; a process killScript still finds
+// makes Close an error, and every Close after it; and a process that exited
+// is nil with no second Exec (machine.Process.Close).
+func TestExecCloseSaysWhetherTheProcessIsGone(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the fake boxd's guests run on the host, and boxd guests are linux")
+	}
+	d, fake := fakeDriver(t, t.TempDir())
+	api, _ := d.api.API(context.Background())
+	ctx := context.Background()
+	created, err := api.CreateVm(ctx, &boxdapi.CreateVmRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := newVM(api, vmRef{ID: created.GetVmId(), Name: created.GetName()})
+	defer m.stop()
+
+	p, err := m.Exec(ctx, machine.ExecRequest{Argv: []string{"sleep", "30"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Close(); err != nil {
+		t.Fatalf("Close of a running process: %v", err)
+	}
+
+	fake.killFails.Store(true)
+	p, err = m.Exec(ctx, machine.ExecRequest{Argv: []string{"sleep", "30"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := p.Close(); err == nil || !strings.Contains(err.Error(), "still runs") {
+			t.Fatalf("Close of a process killScript still finds: %v, want an error", err)
+		}
+	}
+
+	// killFails still set: an exited process is not looked for, nor a
+	// copy out read to its end.
+	fake.kills.Store(0)
+	fake.mu.Lock()
+	root := fake.root(fake.vms[created.GetVmId()])
+	fake.mu.Unlock()
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "f"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rc, err := m.CopyFrom(ctx, "/f")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tar.NewReader(rc).Next(); err != nil {
+		t.Fatal(err)
+	}
+	if err := rc.Close(); err != nil {
+		t.Fatal(err)
+	}
+	p, err = m.Exec(ctx, machine.ExecRequest{Argv: []string{"true"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = p.CloseStdin()
+	if code, err := p.Wait(io.Discard, io.Discard); err != nil || code != 0 {
+		t.Fatalf("Wait = %d, %v", code, err)
+	}
+	if err := p.Close(); err != nil {
+		t.Fatalf("Close of an exited process: %v", err)
+	}
+	if n := fake.kills.Load(); n != 0 {
+		t.Fatalf("a copy out and an exited process ran killScript %d times, want none", n)
+	}
+	fake.killFails.Store(false)
+}
+
+// TestKillScriptFindsOnlyItsToken runs killScript in this host's shell, as
+// boxd's guest does: it kills the process holding its token in its
+// environment, leaves one with another token, and does not find itself.
+func TestKillScriptFindsOnlyItsToken(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("killScript reads /proc")
+	}
+	start := func(token string) *exec.Cmd {
+		cmd := exec.CommandContext(t.Context(), "sleep", "60")
+		cmd.Env = append(os.Environ(), execVar+"="+token)
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+		return cmd
+	}
+	target, other := start("TARGETTOKEN"), start("OTHERTOKEN")
+	reaped := make(chan error, 1)
+	go func() { reaped <- target.Wait() }()
+	out, err := exec.CommandContext(t.Context(), "sh", "-c", killScript, "sh", "TARGETTOKEN").CombinedOutput()
+	if err != nil {
+		t.Fatalf("killScript: %v: %s", err, out)
+	}
+	select {
+	case <-reaped:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the process with the token still runs")
+	}
+	if err := other.Process.Signal(syscall.Signal(0)); err != nil {
+		t.Fatalf("the process with another token is gone: %v", err)
 	}
 }
