@@ -154,6 +154,14 @@
   `stopAccepted`, which reads the sandbox again, and every wait for a state
   is bounded (`waitFor`, `Kill`'s `killLimit`), never a bare wait on the
   watcher: a caller may pass `context.Background()`.
+- **A stop the driver waits on is bounded by `stopLimit`, not `waitLimit`.**
+  A sandbox that took its stop and runs on held a create in "starting" for
+  minutes (vm#295). A new wait for a stop the driver asked goes through
+  `stopAndWait`, which fails at `stopLimit` with Archil's status.
+- **A failed create says what it left.** `made.undo` returns why a sandbox
+  it could not delete is left, and Create's error carries it; a dropped
+  undo error once read "may still be running" of a sandbox it had removed,
+  and said nothing of one it left (vm#295).
 - **A flush before a stop comes after the kill.** Archil's client loses
   writes it has not sent when the machine stops, so `haltScript` kills
   systemd before it runs `sync` and `archil sync`: a flush taken while the
