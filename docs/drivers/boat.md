@@ -85,4 +85,4 @@ These facts are from Boat's documents and from Boat itself, read and seen on
   2026, provided it's documented, as daytona's credentials are. Not built
   yet: an ingress URL asked off needs Boat's `inbound: boat-only`, which
   is part of the same network policy.
-- **Install, pause, volumes, members.** Refused (`ErrUnsupported`).
+- **Install, pause, upgrade, members.** Refused (`ErrUnsupported`); a VM keeps its workspace on its root (ADR 26-12-09-169).

@@ -237,10 +237,6 @@ func (d *Driver) refuse(spec machine.InstanceSpec) error {
 		return fmt.Errorf("boat: networks: %w", machine.ErrUnsupported)
 	case !caps.Fences(spec.Egress):
 		return fmt.Errorf("boat: a fence of %+v: %w", *spec.Egress, machine.ErrUnsupported)
-	case spec.Data != nil:
-		return fmt.Errorf("boat: a data volume: %w", machine.ErrUnsupported)
-	case spec.Cache != nil:
-		return fmt.Errorf("boat: a cache volume: %w", machine.ErrUnsupported)
 	}
 	if err := spec.URLs.Check(caps.URLs); err != nil {
 		return fmt.Errorf("boat: %w", err)
@@ -910,9 +906,9 @@ func (d *Driver) clearLeftovers(ctx context.Context, name string, vm sandbox) er
 	return nil
 }
 
-// Upgrade is refused: the driver lists no data volume to keep across one.
+// Upgrade is refused: replacing the root would discard the workspace.
 func (*Driver) Upgrade(context.Context, machine.Instance, *machine.Instance) (machine.Instance, error) {
-	return machine.Instance{}, fmt.Errorf("boat: an upgrade needs a data volume: %w", machine.ErrUnsupported)
+	return machine.Instance{}, fmt.Errorf("boat: replacing the root would discard the workspace; rebuild it in place: %w", machine.ErrUnsupported)
 }
 
 // View is unsupported: the driver opens no window on a guest's desktop.
@@ -923,17 +919,6 @@ func (*Driver) View(context.Context, machine.Instance, string) error {
 // ViewInstall is unsupported: there is no install.
 func (*Driver) ViewInstall(context.Context, string, string, io.Writer) error {
 	return fmt.Errorf("boat: a window: %w", machine.ErrUnsupported)
-}
-
-// Caches lists none: no cache volume.
-func (*Driver) Caches(context.Context) ([]machine.Cache, error) { return nil, nil }
-
-func (*Driver) SaveCache(context.Context, machine.Instance, machine.CacheSave) (machine.Cache, error) {
-	return machine.Cache{}, fmt.Errorf("boat: a cache volume: %w", machine.ErrUnsupported)
-}
-
-func (*Driver) DeleteCache(context.Context, string) error {
-	return fmt.Errorf("boat: a cache volume: %w", machine.ErrUnsupported)
 }
 
 // IssueKey can't yet: Boat makes scoped keys (POST /api-keys/scoped), which
