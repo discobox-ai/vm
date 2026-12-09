@@ -29,6 +29,7 @@ func TestSecrets(t *testing.T) {
 		base   bool
 	}{
 		"archil":  {"apiKey", []string{"ARCHIL_API_KEY"}, true, true},
+		"boat":    {"apiKey", []string{"BOAT_API_KEY"}, true, false},
 		"boxd":    {"apiKey", []string{"BOXD_API_KEY", "BOXD_TOKEN"}, true, true},
 		"daytona": {"apiKey", []string{"DAYTONA_API_KEY"}, true, true},
 		"docker":  {base: true},
