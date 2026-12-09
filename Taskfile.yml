@@ -476,12 +476,13 @@ tasks:
   # conformance) and internal/e2e, from fresh VMs of Boat's Ubuntu. It makes
   # billable sandboxes and removes them. A free trial runs two sandboxes at
   # once and makes 25 an hour, which a run may reach. The key needs the ssh
-  # action, which the driver reaches every guest with.
+  # action, which the driver reaches every guest with, and the host action,
+  # which hosts a VM's service at its URL.
   test:boat:
-    desc: Run the boat conformance suite and internal/e2e against Boat itself (needs BOAT_API_KEY, with the ssh action)
+    desc: Run the boat conformance suite and internal/e2e against Boat itself (needs BOAT_API_KEY, with the ssh and host actions)
     preconditions:
       - sh: '[ -n "${BOAT_API_KEY}" ]'
-        msg: set BOAT_API_KEY to a key of the Boat account to run VMs in, with the ssh action
+        msg: set BOAT_API_KEY to a key of the Boat account to run VMs in, with the ssh and host actions
     cmds:
       - go test -count=1 -timeout 90m -v -run '^TestConformance$' ./pkg/machine/boat
       - DISCO_VM_DRIVER=boat go test -count=1 -timeout 90m -v ./internal/e2e
