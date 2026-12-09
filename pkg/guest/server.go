@@ -267,7 +267,7 @@ func (s *Server) runSession(conn net.Conn, in *bufio.Reader, req machine.ExecReq
 			case FrameStdinEOF:
 				_ = stdin.Close()
 			case FrameKill:
-				_ = out.send(FrameKilled, killedPayload(kill(cmd.Process)))
+				_ = out.send(FrameKilled, killedPayload(killSession(cmd.Process, exited)))
 			}
 		}
 	}()
@@ -277,6 +277,33 @@ func (s *Server) runSession(conn net.Conn, in *bufio.Reader, req machine.ExecReq
 	close(exited)
 	_ = out.send(FrameExit, exitPayload(exitCode(err)))
 }
+
+// killSession is a session's answer to FrameKill: nil for a process its
+// session reaped (exited is closed once cmd.Wait returns), whether before
+// the kill or within killReap of its failing, since Go releases a reaped process's handle
+// and a kill of it is then an error, not os.ErrProcessDone, on Windows.
+func killSession(p *os.Process, exited <-chan struct{}) error {
+	select {
+	case <-exited:
+		return nil
+	default:
+	}
+	err := kill(p)
+	if err != nil {
+		// cmd.Wait releases the handle a statement before exited closes:
+		// a process reaped just now is seen as one by waiting a moment.
+		select {
+		case <-exited:
+			return nil
+		case <-time.After(killReap):
+		}
+	}
+	return err
+}
+
+// killReap bounds how long a kill that failed waits for its session to
+// reap the process, which says it was gone.
+const killReap = time.Second
 
 // kill kills the process. One that already exited, reaped or not, is gone,
 // not an error.
