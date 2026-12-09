@@ -13,13 +13,10 @@
   returns, after the release (a review found `Kill` returning first), and it
   passes `machine.HostListener` through: anything the shim asserts on a
   machine must reach the hypervisor's.
-- **An unfinished upgrade's error names a target its caller can pass.**
-  `whole()` tells Boot, Start, Commit, and a mismatched Upgrade how to
-  finish, and a target another pool's (`FromPool`) is one only an
-  embedder's `Engine.From` names: no `--from` reaches it. A review found
-  advice that sent a pool's engine looking in its own pool, the second
-  resume path missed after the root's note on finishing an interrupted
-  step.
+- **Legacy storage records and files must survive.** Boot, clone,
+  Commit and Destroy refuse records with a legacy data or cache field
+  or an unfinished root replacement. The same guard protects old
+  `machine.next`, `machine.old` and `next.ready` files.
 - **Whether a process still runs is asked of a lock it holds, never of its
   PID alone.** A process ID is reused, within minutes on Windows and after
   any reboot, so a PID check alone takes a dead install for a live one:
@@ -51,16 +48,9 @@
   itself. The part of a shim that lasts (`shimState`'s PID, socket, address,
   token, and service, and `/status`, `/stop`, and `/kill`) never changes, or
   an engine could not stop a shim of another build.
-- **A field a VM inherits from the VM it is made from goes through every
-  way it is made.** Create from a committed VM, Commit (which keeps the
-  record), and Upgrade, which holds it in the unfinished upgrade's
-  `upgradeTarget`: that target is written before the upgrade starts, and
-  the committed VM it came from may be gone by the time a resumed upgrade
-  finishes, so the field has to travel with it. A record written before the
-  field existed is filled from what the hypervisor keeps where it can
-  (`Hypervisor.Release`), not left empty. `pkg/engine`
-  TestInstallRecordsItsRelease is the test a new inherited field copies; a
-  review asked for each of these for `Instance.Release`.
+- **Keep inherited fields on clone and commit.** Fill missing old
+  fields from the hypervisor where it can still read them.
+  `TestInstallRecordsItsRelease` checks the release copied from an install.
 - **Every way out of `Start` after the shim is spawned settles it.** Only an
   attached shim is told it is started (`startedShim.started`); every other
   return abandons it (`startedShim.abandon`), or a shim booting slower than

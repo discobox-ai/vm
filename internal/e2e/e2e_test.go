@@ -1466,3 +1466,26 @@ func TestExecDoubleDash(t *testing.T) {
 		t.Fatalf("exec with no command after -- (exit %d):\n%s", code, out)
 	}
 }
+
+func TestRemovedStorageSettingsHaveMigrationGuidance(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+		env  []string
+	}{
+		{name: "create flag", args: []string{"create", "dev", "--data=1GiB"}},
+		{name: "docker flag", args: []string{"--docker-root=/legacy", "info"}},
+		{name: "archil flag", args: []string{"--archil-data-disk=false", "info"}},
+		{name: "docker environment", args: []string{"--driver=docker", "info"}, env: []string{"DISCO_VM_DOCKER_ROOT=/legacy"}},
+		{name: "archil environment", args: []string{"--driver=archil", "info"}, env: []string{"ARCHIL_DATA_DISK=false"}},
+		{name: "stored archil config", args: []string{"--driver=archil", "--driver-config", `{"region":"aws-us-east-1","dataDisk":false}`, "info"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := env{t: t, root: t.TempDir(), extra: tc.env}
+			out, code := e.run(tc.args...)
+			if code == 0 || !strings.Contains(out, "root-backed VM") {
+				t.Fatalf("exit %d, expected migration guidance: %s", code, out)
+			}
+		})
+	}
+}

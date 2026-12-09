@@ -123,10 +123,6 @@
   `fakeArchilClient` and `fakeInit` (`container_test.go`) play what vm#86
   saw of `archil-client services`; a change to how the driver uses it is
   checked on Archil, not against the stand-in alone.
-- **An upgrade deletes the old sandbox last.** Its new root is made, booted,
-  and its systemd launched under a name of its own first, so everything that can fail,
-  what the new root holds included, fails with the VM as it was; nothing is
-  to be added after the delete.
 - **A command entered into systemd's namespaces stays in its nsenter's
   process group.** Archil's kill SIGKILLs the group (seen 2026-11-21: no
   trap ran, and nothing was left), and that is what ends a killed command

@@ -40,6 +40,8 @@ func Definition() machine.Definition {
 		Base: &machine.ConfigField{Label: "Base", Type: machine.ConfigString, Env: machine.BaseEnv, Format: machine.OCIImage, Placeholder: "debian:sid",
 			Description: "The image a fresh VM is readied from; with none, a fresh VM is refused."},
 		ConfigFields: []machine.ConfigField{
+			{Key: "root", Type: machine.ConfigString, Env: "DISCO_VM_DOCKER_ROOT",
+				Removed: "migrate any legacy workspace to a root-backed VM before removing this setting"},
 			{Key: "host", Label: "Docker Host", Type: machine.ConfigString, Env: HostEnv, Default: defaultHost, Privileged: true,
 				Description: "The Docker daemon: unix://PATH, or tcp://HOST:PORT without TLS (the driver sends it no key). Docker contexts, ssh://, and TLS are not read."},
 			{Key: "agent", Label: "Agent", Type: machine.ConfigString, Env: AgentEnv, Advanced: true, Privileged: true, AgentOS: machine.Linux,

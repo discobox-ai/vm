@@ -153,6 +153,17 @@ reaches a daemon inside a running guest through that guest's agent, each
 connection an Exec of its `disco-vm pipe` to the daemon's socket, with no
 port opened.
 
+## Legacy storage
+
+Inventory containers by `ai.discobox.vm.pool` and
+`ai.discobox.vm.instance`. Inspect their mounts at `/.discobox/data` and
+`/.discobox/cache`, and check the `ai.discobox.vm.data` and
+`ai.discobox.vm.cache` labels. Old bind mounts and cache generations are
+under the former driver root on the daemon host, `/var/lib/discobox` by
+default. Earlier named volumes carry the pool and instance labels.
+Export needed files and verify the root-backed replacement before
+removing the legacy profile's `root` setting.
+
 ## Try it
 
 On a Linux host with a rootful Docker daemon. Creating an instance of a

@@ -35,6 +35,16 @@ func TestEveryDriverDecodesItsDefinition(t *testing.T) {
 		zero, defaults := map[string]any{}, map[string]any{}
 		required := false
 		for _, f := range def.ConfigFields {
+			if f.Removed != "" {
+				raw, err := json.Marshal(map[string]any{f.Key: false})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := machine.Validate(name, raw); err == nil || !strings.Contains(err.Error(), f.Removed) {
+					t.Errorf("%s: removed %s: %v", name, f.Key, err)
+				}
+				continue
+			}
 			if f.Label == "" || f.Description == "" {
 				t.Errorf("%s: %s has no label or description", name, f.Key)
 			}
@@ -272,8 +282,8 @@ func TestConfigEnvDisagrees(t *testing.T) {
 	t.Setenv("DISCO_VM_DOCKER_ROOT", "/var/lib/discobox")
 	t.Setenv("DISCO_VM_AGENT", "")
 	for config, want := range map[string][]string{
-		`{"host":"tcp://h:2375"}`: nil,
-		`{}`:                      {"DOCKER_HOST"},
+		`{"host":"tcp://h:2375"}`: {"DISCO_VM_DOCKER_ROOT"},
+		`{}`:                      {"DISCO_VM_DOCKER_ROOT", "DOCKER_HOST"},
 	} {
 		if got := machine.ConfigEnvDisagrees("docker", json.RawMessage(config)); !slices.Equal(got, want) {
 			t.Errorf("%s: %v, want %v", config, got, want)

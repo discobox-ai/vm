@@ -21,11 +21,8 @@ import (
 // driver's base (machine.Config.Base), such as debian:sid.
 const ImageEnv = "DISCO_VM_ARCHIL_IMAGE"
 
-// TestConformance runs the conformance suite against Archil itself, once
-// with new VMs' data on their roots (dataDisk off, the default) and once
-// with a data disk each (ADR 26-11-28-860 §5). It needs ARCHIL_API_KEY,
-// ARCHIL_REGION, and ImageEnv, so it runs only where all are set; it makes
-// sandboxes and disks in a pool of its own and removes them.
+// TestConformance exercises root-backed VMs and retention of an
+// unrelated legacy disk on Archil. It needs APIKeyEnv, RegionEnv and ImageEnv.
 func TestConformance(t *testing.T) {
 	image := os.Getenv(ImageEnv)
 	if image == "" || os.Getenv(APIKeyEnv) == "" || os.Getenv(RegionEnv) == "" {
@@ -91,10 +88,8 @@ func (d *Driver) honoredTokens(ctx context.Context, inst machine.Instance) ([]st
 	return ids, err
 }
 
-// TestConformanceFakeAPI runs the conformance suite against the fake Archil
-// (fakeAPI), whose every listing pages two at a time, both with new VMs'
-// data on their roots and with a data disk each, and finds nothing left
-// behind in it.
+// TestConformanceFakeAPI exercises root-backed VMs against the paginated
+// fake Archil API and checks that no resources remain.
 func TestConformanceFakeAPI(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("the fake Archil's guests run on the host, and Archil's guests are linux")

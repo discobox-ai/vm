@@ -872,9 +872,7 @@ func (e *Engine) Upgrade(ctx context.Context, name string, opts UpgradeOptions) 
 		src, err := e.Get(ctx, opts.From)
 		switch {
 		case errors.Is(err, ErrNotFound):
-			// An upgrade caught between its roots once its new root was
-			// made finishes without the committed VM it is from, which may
-			// be gone: the driver says whether it still needs it.
+			// The driver decides whether the named source is required.
 			src = Instance{Name: opts.From, GuestOS: inst.GuestOS}
 		case err != nil:
 			return Instance{}, err

@@ -47,7 +47,7 @@ const BaseEnv = "DISCO_VM_BASE"
 // (Config.DriverConfig): a key of its JSON object (ADR 26-11-11-215). Its
 // shape is discobox's sandbox.ProviderConfigField, so a provider that
 // embeds the engine can list a driver's fields as its own, plus Default,
-// Env, Privileged, AgentOS, Format, and Retired.
+// Env, Privileged, AgentOS, Format, Retired, and Removed.
 type ConfigField struct {
 	// Key is the field's key in the JSON object, in lowerCamelCase.
 	Key string `json:"key"`
@@ -100,6 +100,8 @@ type ConfigField struct {
 	Retired bool `json:"retired,omitempty"`
 	// ReplacedBy is the key a Retired field is decoded into.
 	ReplacedBy string `json:"replacedBy,omitempty"`
+	// Removed is migration guidance for a field that is no longer accepted.
+	Removed string `json:"removed,omitempty"`
 }
 
 // Definition describes a registered driver: what it runs, whether and what
@@ -153,10 +155,10 @@ func (d Definition) Field(key string) (ConfigField, bool) {
 	return d.ConfigFields[i], true
 }
 
-// Current is the definition's fields that are not retired, in the order it
+// Current is the definition's fields that are neither retired nor removed, in the order it
 // declares them: what a person is shown.
 func (d Definition) Current() []ConfigField {
-	return slices.DeleteFunc(slices.Clone(d.ConfigFields), func(f ConfigField) bool { return f.Retired })
+	return slices.DeleteFunc(slices.Clone(d.ConfigFields), func(f ConfigField) bool { return f.Retired || f.Removed != "" })
 }
 
 // Keys are the keys of the definition's current fields, in order.
@@ -189,6 +191,9 @@ func (d Definition) check() error {
 		default:
 			return fmt.Errorf("field %q has type %q", f.Key, f.Type)
 		}
+		if f.Removed != "" && (f.Retired || f.ReplacedBy != "") {
+			return fmt.Errorf("field %q is both removed and retired or replaced", f.Key)
+		}
 		if f.ReplacedBy != "" && !f.Retired {
 			return fmt.Errorf("field %q is replaced but not retired", f.Key)
 		}
@@ -211,7 +216,7 @@ func (d Definition) check() error {
 		}
 		r, ok := d.Field(f.ReplacedBy)
 		switch {
-		case !ok || r.Retired:
+		case !ok || r.Retired || r.Removed != "":
 			return fmt.Errorf("retired field %q is replaced by %q, which is not a current field", f.Key, f.ReplacedBy)
 		case r.Type != f.Type:
 			return fmt.Errorf("retired field %q is not of its replacement's type", f.Key)
@@ -313,7 +318,7 @@ func Normalize(driver string, config json.RawMessage) (json.RawMessage, error) {
 		if _, secret := def.Secret(key); secret {
 			return nil, fmt.Errorf("%s: configuration: %s is a secret, given apart from the configuration as the driver's key, never in it", driver, key)
 		}
-		if !ok {
+		if !ok || f.Removed != "" {
 			return nil, unknownField(driver, key, def)
 		}
 		if !f.Retired {
@@ -353,10 +358,9 @@ func Normalize(driver string, config json.RawMessage) (json.RawMessage, error) {
 }
 
 func unknownField(driver, key string, def Definition) error {
-	if (driver == "archil" && key == "dataDisk") || (driver == "docker" && key == "root") {
-		return fmt.Errorf("%s: configuration: %s was removed; migrate any legacy workspace to a root-backed VM before removing this setting", driver, key)
+	if f, ok := def.Field(key); ok && f.Removed != "" {
+		return fmt.Errorf("%s: configuration: %s was removed: %s", driver, key, f.Removed)
 	}
-
 	if len(def.Current()) == 0 {
 		return fmt.Errorf("%s: configuration: unknown field %q: the driver takes none", driver, key)
 	}
@@ -392,7 +396,7 @@ func ConfigFromValues(driver string, values map[string]string) (json.RawMessage,
 	out := make(map[string]any, len(values))
 	for key, text := range values {
 		f, ok := def.Field(key)
-		if !ok {
+		if !ok || f.Removed != "" {
 			return nil, unknownField(driver, key, def)
 		}
 		v, err := f.Parse(text)
@@ -457,7 +461,7 @@ func ConfigEnvDisagrees(driver string, config json.RawMessage) []string {
 			continue
 		}
 		want, err := f.Parse(env)
-		if err != nil {
+		if err != nil || f.Removed != "" {
 			names = append(names, f.Env)
 			continue
 		}

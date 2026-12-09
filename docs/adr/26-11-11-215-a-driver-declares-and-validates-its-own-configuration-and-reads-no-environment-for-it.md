@@ -6,7 +6,8 @@
   Docker's environment-based constructor; §7's definition with no type for
   a secret, §2's `KeyEnv`, §1's base described by every definition, and
   §4's proxy variables read under an embedder's dialer, superseded by
-  [26-11-12-461](26-11-12-461-a-drivers-definition-declares-its-secret-where-it-is-sent-and-whether-it-takes-a-base-and-an-embedder-dials-its-connections.md))
+  [26-11-12-461](26-11-12-461-a-drivers-definition-declares-its-secret-where-it-is-sent-and-whether-it-takes-a-base-and-an-embedder-dials-its-connections.md); §3’s retained-key rule for removed storage keys
+  superseded by ADR 26-12-09-169)
 - **Date**: 2026-11-11
 
 Accepted by the owner by merging vm#72, 2026-11-11.

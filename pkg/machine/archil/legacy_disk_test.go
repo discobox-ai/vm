@@ -97,37 +97,62 @@ func exerciseRetainedDisk(t *testing.T, d *Driver) {
 	}
 }
 
-func TestStoppedLegacySandboxCannotBeWokenByService(t *testing.T) {
-	f := newFakeAPI(t, t.TempDir())
-	d := f.driver(t, "p", "debian:sid")
-	ctx := t.Context()
-	labels := d.labels(machine.InstanceSpec{Name: "legacy"})
-	delete(labels, labelRootOnly)
-	sb, err := d.api.createSandbox(ctx, createSandbox{Name: d.sandboxName("legacy"), Labels: labels})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := d.stopAndWait(ctx, sb.ID); err != nil {
-		t.Fatal(err)
-	}
-	id, fresh, err := d.api.createDisk(ctx, d.dataDiskName("legacy"))
-	if err != nil || !fresh {
-		t.Fatalf("legacy disk %q, fresh=%t: %v", id, fresh, err)
-	}
-	inst := machine.Instance{Name: "legacy", ID: sb.ID}
-	if _, err := d.Service(ctx, inst); !errors.Is(err, machine.ErrUnsupported) {
-		t.Fatalf("service: %v, want ErrUnsupported", err)
-	}
-	if err := d.Destroy(ctx, inst); !errors.Is(err, machine.ErrUnsupported) {
-		t.Fatalf("destroy: %v, want ErrUnsupported", err)
-	}
-	if after, err := d.api.sandbox(ctx, sb.ID); err != nil || !stopped(after) {
-		t.Fatalf("legacy state changed: %+v, %v", after, err)
-	}
-	if got, err := d.dataDisk(ctx, inst.Name); err != nil || got != id {
-		t.Fatalf("legacy disk: %q, %v", got, err)
-	}
-	if tokens, err := d.api.portTokens(ctx, sb.ID); err != nil || len(tokens) != 0 {
-		t.Fatalf("legacy service tokens: %+v, %v", tokens, err)
+func TestLegacyStorageBlocksArchilLifecycle(t *testing.T) {
+	for _, mounted := range []bool{false, true} {
+		name := "disk-only"
+		if mounted {
+			name = "reported mount"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := newFakeAPI(t, t.TempDir())
+			d := f.driver(t, "p", "debian:sid")
+			ctx := t.Context()
+			labels := d.labels(machine.InstanceSpec{Name: "legacy"})
+			delete(labels, labelRootOnly)
+			diskName := d.dataDiskName("legacy")
+			if mounted {
+				// A mounted disk is recognized independently from its name.
+				diskName = "imported-disk"
+			}
+			id, fresh, err := d.api.createDisk(ctx, diskName)
+			if err != nil || !fresh {
+				t.Fatalf("legacy disk %q, fresh=%t: %v", id, fresh, err)
+			}
+			spec := createSandbox{Name: d.sandboxName("legacy"), Labels: labels}
+			if mounted {
+				spec.Mounts = []mount{{DiskID: id, Path: legacyWorkspaceMount}}
+			}
+			sb, err := d.api.createSandbox(ctx, spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := d.stopAndWait(ctx, sb.ID); err != nil {
+				t.Fatal(err)
+			}
+			inst := machine.Instance{Name: "legacy", ID: sb.ID}
+			_, serviceErr := d.Service(ctx, inst)
+			_, startErr := d.Start(ctx, inst, machine.BootOptions{})
+			_, bootErr := d.Boot(ctx, inst, machine.BootOptions{})
+			_, commitErr := d.Commit(ctx, inst)
+			_, cloneErr := d.Create(ctx, machine.InstanceSpec{Name: "copy", From: &inst})
+			destroyErr := d.Destroy(ctx, inst)
+			for name, err := range map[string]error{
+				"service": serviceErr, "start": startErr, "boot": bootErr,
+				"commit": commitErr, "clone": cloneErr, "destroy": destroyErr,
+			} {
+				if !errors.Is(err, machine.ErrUnsupported) {
+					t.Errorf("%s: %v, want ErrUnsupported", name, err)
+				}
+			}
+			if after, err := d.api.sandbox(ctx, sb.ID); err != nil || !stopped(after) || len(after.Mounts) != len(spec.Mounts) {
+				t.Fatalf("legacy sandbox changed: %+v, %v", after, err)
+			}
+			if disks, err := d.api.disks(ctx, diskName); err != nil || len(disks) != 1 || disks[0].ID != id {
+				t.Fatalf("legacy disk changed: %+v, %v", disks, err)
+			}
+			if tokens, err := d.api.portTokens(ctx, sb.ID); err != nil || len(tokens) != 0 {
+				t.Fatalf("legacy service tokens: %+v, %v", tokens, err)
+			}
+		})
 	}
 }
