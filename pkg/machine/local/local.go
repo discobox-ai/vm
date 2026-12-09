@@ -34,13 +34,9 @@ import (
 	"github.com/discobox-ai/vm/pkg/machine"
 )
 
-// Layer is a committed VM's disk, in its own directory (its InstanceSpec.Dir,
-// final from its Prepare or Install on), or a cache generation's: one link of
-// a chain, for a hypervisor that Chains. A cache generation is written under
-// a temporary name and renamed into place, so a hypervisor must not record a
-// generation's own Dir inside its files. Recording a parent's Dir (a
-// differencing disk's parent path) is fine: a parent is final before its
-// child is written.
+// Layer is a committed VM's disk in its own directory. A chaining
+// hypervisor may record a parent's path because Prepare or Install made
+// that directory final before the child was written.
 type Layer struct {
 	ID  string
 	Dir string

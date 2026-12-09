@@ -274,25 +274,15 @@ by hand, a VM created from a committed one booted and read its writes after
 the committed VM was removed, and its own Destroy removed the untagged
 image. Nothing was left on the daemon. ⬜ `internal/e2e`.
 
-Since ADR 26-11-03-782 (2026-11-03, Docker 29.9.2, Linux 7.1), with
-`$DISCO_VM_DOCKER_ROOT` a scratch directory: `TestConformance` from
-`debian:trixie`, a-data-volume, a-cache-volume, and an-upgrade included
-(177 s), and `TestUpgradeInterrupted`, an upgrade stopped after each step,
-then finished and destroyed (40 s). By hand: a VM made with named volumes
-by the binary before the ADR saved its cache, was upgraded to a fresh root,
-and read its data (a file of guest uid 1000, kept) and cache with its old
-root's writes gone and its named volumes removed; and, under the default
-`/var/lib/discobox`, a file the guest's root wrote to its data volume was
-uid 16777216 on the host, and `rm` removed the VM's directory. Nothing was
-left on the daemon but empty pool directories and keys' locks.
+On 2026-12-09, Docker 29.9.3 with Debian trixie: the CLI created and cloned
+VMs with empty mount lists and preserved a workspace file across restart,
+a refused upgrade, commit and clone. Start, commit and removal of a legacy
+container were refused and its named volume remained attached.
 
 ## Not verified yet
 
 - Docker Desktop on macOS and Windows, a remote `tcp://` daemon, and arm64;
-  under Docker Desktop, whether its file sharing lets a container bind-mount
-  `/var/lib/discobox` in its VM.
-- Two helpers on one key at once (the flock), and an upgrade interrupted by
-  a crash rather than a failed step.
+  Docker Desktop’s device and networking behavior need verification.
 - SELinux hosts (`label=disable` is passed, but not run against).
 - Load: each connection to the agent is a docker exec, and every engine call
   on an instance inspects its container first.

@@ -301,9 +301,7 @@ listening:
 	return m, nil
 }
 
-// Commit empties the VM's volumes in place: a committed VM never holds one,
-// and its mount point stays, as an empty directory a real driver's would.
-// What only a running guest needs goes too.
+// Commit clears the runtime files of a stopped guest and keeps its root.
 func (d *Hypervisor) Commit(_ context.Context, inst local.InstanceSpec) error {
 	for _, name := range []string{addrName, hostPortsName, pausedName} {
 		if err := os.RemoveAll(filepath.Join(inst.Dir, name)); err != nil {

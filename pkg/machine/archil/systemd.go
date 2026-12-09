@@ -243,12 +243,3 @@ func (m *guestMachine) waitLaunched(ctx context.Context) error {
 
 // legacyWorkspaceMount is flushed by shutdown of an already-running legacy guest.
 const legacyWorkspaceMount = "/.discobox/data"
-
-func (s sandbox) legacyWorkspace() string {
-	for _, m := range s.Mounts {
-		if m.Path == legacyWorkspaceMount {
-			return m.Path
-		}
-	}
-	return ""
-}

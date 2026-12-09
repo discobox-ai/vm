@@ -116,19 +116,14 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o <its own dir>/disco-vm ./cmd/d
   Any build drives it: nothing of disco-vm's goes in the guest.
 - Isolate state: `export DISCO_VM_DRIVER=archil ARCHIL_REGION=aws-us-east-1
   DISCO_VM_POOL=<scratch> DISCO_VM_BASE=debian:sid` (the region is
-  required). A VM is the sandbox `dvm-<pool>--<name>`, its data volume the
-  disk `dvm-<pool>--<name>--data`. With no `DISCO_VM_BASE`, a fresh VM runs
-  Archil's default image (`node:24-bookworm`).
-- A new VM keeps its data on its root, and `--data` is refused, unless
-  `ARCHIL_DATA_DISK=true` (the driver's `dataDisk`). A VM that has a data
-  disk keeps it, and is started, upgraded, and removed with it, either way:
-  make one with the setting on to drive that path with it off.
-- The flow: `run dev` (about 8 s; `ARCHIL_DATA_DISK=true run dev --data
-  1GiB` for a data disk), `exec dev -- sh -c '...'`, `stop`,
+  required). A VM is the sandbox `dvm-<pool>--<name>` and its workspace
+  stays on its root. With no `DISCO_VM_BASE`, a fresh VM runs Archil's
+  default image (`node:24-bookworm`).
+- The flow: `run dev` (about 8 s), `exec dev -- sh -c '...'`, `stop`,
   `commit`, `run dev2 --from dev`. `rm dev` is refused with `ErrInUse`
   while `dev2`, its fork, exists.
 - Conformance and e2e: `go tool task test:archil` (`TestConformance` in
-  pool `conformance`, then `internal/e2e` in pool `e2e`, both from a fresh
+  pool `conformance`, including the retained legacy disk case, then `internal/e2e` in pool `e2e`, both from a fresh
   VM of debian:sid). Against the fake API, with no key:
   `go test ./pkg/machine/archil -run TestConformanceFakeAPI`.
 - A guest's server through the ingress URL: run it under Archil's own

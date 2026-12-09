@@ -387,9 +387,7 @@ echo "systemd ($p) still runs 5s after its service ($svc, $(cat /proc/$svc/comm)
 
 // TestAStopKillsSystemdThenFlushes: every stop of a running VM first runs
 // haltScript, which kills systemd and flushes, so that Archil's stop waits
-// for no shutdown in the guest. Shutdown flushes the data volume and asks no
-// stop when that fails; Kill flushes none; the driver's own stops flush it
-// where it is mounted, as a start whose systemd is not launched has it.
+// for no shutdown in the guest. This case exercises root-backed guests.
 func TestAStopKillsSystemdThenFlushes(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("the fake Archil's guests run on the host, and Archil's guests are linux")
@@ -435,8 +433,7 @@ func TestAStopKillsSystemdThenFlushes(t *testing.T) {
 	}
 	stops(t, "halt", "stop", "halt", "stop", "halt", "stop")
 
-	// A start whose systemd is not launched stops the sandbox it started,
-	// its data volume mounted.
+	// A start whose systemd does not launch stops the sandbox it started.
 	limit := launchLimit
 	launchLimit = 2 * time.Second
 	t.Cleanup(func() { launchLimit = limit })
@@ -509,5 +506,62 @@ func TestAGuestOperationWithoutSystemdIsAnError(t *testing.T) {
 		if err != nil && !strings.Contains(err.Error(), "systemd is not running in the guest") {
 			t.Errorf("%s on a VM whose systemd is gone: %v, want the guest's own words", op, err)
 		}
+	}
+}
+
+// Even when the sandbox response omits the mount, the guest can see it.
+func TestLegacyWorkspaceFlushUsesGuestMount(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the fake Archil guest runs on Linux")
+	}
+	ctx := t.Context()
+	f := newFakeAPI(t, t.TempDir())
+	d := f.driver(t, "legacy-stop", "debian:sid")
+	id, fresh, err := d.api.createDisk(ctx, d.dataDiskName("workspace"))
+	if err != nil || !fresh {
+		t.Fatalf("seed legacy disk %q, fresh=%t: %v", id, fresh, err)
+	}
+	labels := d.labels(machine.InstanceSpec{Name: "workspace"})
+	delete(labels, labelRootOnly)
+	sb, err := d.api.createSandbox(ctx, createSandbox{
+		Name: d.sandboxName("workspace"), Labels: labels,
+		Mounts: []mount{{DiskID: id, Path: legacyWorkspaceMount}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	root := f.sandboxes[0].root
+	f.sandboxes[0].mounts = nil
+	f.mu.Unlock()
+	if reported, err := d.api.sandbox(ctx, sb.ID); err != nil || len(reported.Mounts) != 0 {
+		t.Fatalf("expected an omitted mount: %+v, %v", reported.Mounts, err)
+	}
+	marker := filepath.Join(root, fakeSyncFails)
+	if err := os.WriteFile(marker, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m, err := d.Attach(ctx, machine.Instance{ID: sb.ID, Name: "workspace"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Shutdown(ctx, false); err == nil || !strings.Contains(err.Error(), "archil sync "+legacyWorkspaceMount) {
+		t.Fatalf("failed flush: %v", err)
+	}
+	if status, err := d.api.sandbox(ctx, sb.ID); err != nil || status.Status != "running" {
+		t.Fatalf("failed flush stopped the sandbox: %+v, %v", status, err)
+	}
+	logPath := filepath.Join(root, fakeStops)
+	if _, err := os.Stat(logPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("failed flush sent a stop: %v", err)
+	}
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Shutdown(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(logPath); err != nil || string(got) != "halt "+legacyWorkspaceMount+"\nstop\n" {
+		t.Fatalf("flush must precede stop: %q, %v", got, err)
 	}
 }

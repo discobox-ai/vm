@@ -186,9 +186,9 @@ nothing on the host, and the guest runs systemd (ADR 26-11-20-447):
   its host's 7302 hostname alone, with DNS closed, and its ingress URL
   off. Archil gives that hostname only with a minted token, so a member's
   create, once its refusals are behind it, mints one for a minute, reads
-  the hostname, and revokes it at once. A member has no data volume:
-  Archil allows its mount hosts to a sandbox with a mount, so a driver
-  with a host lists none, however it is configured. `Reach` is the
+  the hostname, and revokes it at once. Members use their root disk.
+  Legacy mounted sandboxes cannot join the member boundary because Archil
+  allows its own storage hosts to a sandbox with a mount. `Reach` is the
   host's `Service`, a token minted for the member, with `Address`, the
   hostname as the process's own resolver has it (the member resolves
   nothing), and `TLSTerminated`, since Archil's front and its egress by

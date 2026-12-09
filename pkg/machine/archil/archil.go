@@ -140,7 +140,7 @@ func (a *api) waitFor(ctx context.Context, id string, states ...string) (sandbox
 
 // stopAndWait stops a sandbox that runs and waits until it has. A running
 // one has systemd killed and its writes flushed first (haltScript), the
-// legacy workspace's where the sandbox still reports that mount, so Archil's stop waits for nothing in
+// legacy workspace's where the guest reports that mount, so Archil's stop waits for nothing in
 // the guest; a guest that does not answer, or whose flush fails, is
 // stopped all the same.
 func (d *Driver) stopAndWait(ctx context.Context, id string) error {
@@ -159,7 +159,7 @@ func (d *Driver) stopAndWait(ctx context.Context, id string) error {
 		fallthrough
 	case "paused", "running", "pending":
 		if s.Status == "running" {
-			d.api.haltQuietly(ctx, id, s.Name, s.legacyWorkspace())
+			d.api.haltQuietly(ctx, id, s.Name, legacyWorkspaceMount)
 		}
 		if err := d.api.stopAccepted(ctx, id); err != nil {
 			return fmt.Errorf("archil: stop %s: %w", s.Name, err)
