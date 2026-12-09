@@ -48,6 +48,8 @@ reports a command stopped on Ctrl-C from its error.
    30-second kill calls, so a relayed answer comes inside it), and that
    bound covers sending the kill too, which waits its turn behind a stdin
    `Write`; a stream that broke first, or no answer in time, is an error.
+   A kill whose send fails, as it does to a guest that sent the process's
+   exit and hung up, still reads what came, and an exit read is nil.
 3. **The relay passes its machine's answer on.** A shim's `guest.Relay`
    answers `FrameKill` with its machine's `Close`. When the machine's
    `Wait` fails, it closes the process before its `FrameError` and sends
@@ -105,7 +107,10 @@ reports a command stopped on Ctrl-C from its error.
 - `Close` blocks until the guest answers: milliseconds for an agent (at
   once for one from before this change), a second Exec's round trip for
   boxd, and up to 45 seconds for a guest that stops answering.
-  `machine.Run`'s deferred `Close` after a cancel waits with it.
+  `machine.Run`'s deferred `Close` after a cancel waits with it, so
+  `disco-vm exec`'s first Ctrl-C waits too; a second ends it at once,
+  saying the process may still be running. Only exec: the engine's own
+  cleanup after a cancel is never cut short by a second signal.
 - A process that does not read its stdin while the caller still writes it
   stops the agent reading the session, so its kill does not arrive: `Close`
   says, after the wait, that it may still be running, as it may.
@@ -115,8 +120,11 @@ reports a command stopped on Ctrl-C from its error.
   a child that leaves the process behind outlives it, and `Close` does not
   look for it.
 - Windows refuses to terminate a process that exited and was not reaped
-  yet, so the agent, when a kill fails, asks the process's handle whether
-  it exited before it answers with the error.
+  yet, and Go makes a kill of one reaped an error there, so the agent
+  answers nil for a process its session reaped, or reaps within a second
+  of a kill failing, and, when a kill fails,
+  asks the process's handle whether it exited before it answers with the
+  error.
 
 ## Deferred
 

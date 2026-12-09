@@ -55,3 +55,9 @@
   process not reading stdin) holds a `Write` there for good: the first
   version of `FrameKill` sent under that lock before `killWait` started,
   and hung `Close`, and with it a cancelled `machine.Run`, for ever.
+- **A test never reads past a reset.** Windows drops what a connection
+  received but did not read once a reset arrives, so a test that resets
+  (`SetLinger(0)`) and then expects the last frame passes on Linux and fails
+  on Windows CI. The relay's drain (vm#244) and `Close`'s read after a
+  failed send (vm#292's first test) both met this: make the hang-up a
+  connection whose writes fail instead.
