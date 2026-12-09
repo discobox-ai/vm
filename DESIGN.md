@@ -220,9 +220,10 @@ own resources, in the provider's way:
   reports: a sandbox's size, status, creation, and network policy. A
   committed VM is a stopped sandbox. Nothing is kept on the host.
 - **boat:** labels, which Boat sets when it makes or forks a sandbox
-  (`ai.discobox.vm.*`: pool, name, the VM it was created from), so a
-  pool's sandboxes are found by label and the oldest labeled for a name is
-  its VM; a fresh VM's sandbox is also named `dvm-<pool>--<name>`, for a
+  (`ai.discobox.vm.*`: pool, name, the VM it was created from, and a
+  token of the create or fork that made it), so a pool's sandboxes are
+  found by label and the oldest labeled for a name is its VM, and a
+  sandbox whose create or fork answer was lost is found by its token; a fresh VM's sandbox is also named `dvm-<pool>--<name>`, for a
   reader of Boat's dashboard, but a fork takes no name; and what the API
   reports: a sandbox's size, state and creation. Nothing is kept on the
   host, and the driver's SSH key is only in memory.
