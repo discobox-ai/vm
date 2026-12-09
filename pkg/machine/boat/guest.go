@@ -204,6 +204,7 @@ func (m *guestMachine) killProcess(pid string) error {
 func (m *guestMachine) killOnce(ctx context.Context, pid string) error {
 	done := make(chan error, 1)
 	var client *ssh.Client
+	var returned bool
 	var mu sync.Mutex
 	go func() {
 		c, user, err := m.dialFor(ctx, m.lost.Load() != nil)
@@ -211,7 +212,16 @@ func (m *guestMachine) killOnce(ctx context.Context, pid string) error {
 			done <- err
 			return
 		}
+		// The client is closed here whatever happens: killOnce may have
+		// returned (its limit reached) before the dial ended, and then its
+		// own close found no client to close.
+		defer func() { _ = c.Close() }()
 		mu.Lock()
+		if returned {
+			mu.Unlock()
+			done <- ctx.Err()
+			return
+		}
 		client = c
 		mu.Unlock()
 		session, err := c.NewSession()
@@ -227,6 +237,7 @@ func (m *guestMachine) killOnce(ctx context.Context, pid string) error {
 	}()
 	defer func() {
 		mu.Lock()
+		returned = true
 		if client != nil {
 			_ = client.Close()
 		}
