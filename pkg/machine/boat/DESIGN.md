@@ -4,7 +4,7 @@ A driver for Boat (`https://boat.dev/api/v1`), whose sandboxes are
 persistent Ubuntu VMs. It runs on every host OS: the hypervisor is Boat's
 (ADR 26-11-03-676). ADR
 [26-12-08-916](../../../docs/adr/26-12-08-916-a-boat-vm-is-a-sandbox-its-labels-name-and-its-guest-is-reached-over-ssh.md)
-(Proposed) records the decisions; this file records how they are carried
+records the decisions; this file records how they are carried
 out. Statements about Boat are from its OpenAPI document and docs (read
 Dec 8, 2026), except those marked as seen on Boat, which were checked live
 on Dec 8, 2026. `TestConformance` passed on Boat itself on Dec 8, 2026
@@ -102,11 +102,37 @@ copy-of-a-copy ones included, and nothing left behind.
 - **In an organization**, Boat's listing holds every sandbox the
   organization pays for, whoever made it, so two members using one pool
   name see each other's VMs. Use a pool of your own there.
-- **No egress fence, URLs, pause or install yet.** Each is refused
+- **No egress fence, pause or install yet.** Each is refused
   (`ErrUnsupported`) and the conformance suite skips it. Boat's network
-  policy needs a key with `network.write`, and its port URLs answer one
-  token per port that can't be revoked alone (ADR 26-12-08-916,
-  Deferred).
+  policy needs a key with `network.write` (ADR 26-12-08-916, Deferred).
+
+## The service's URL
+
+- **The URL is the service port's hosted URL** (`Service`: `POST
+  .../host` with port 7302 and `localhost: true`), given as the ingress
+  URL and the pool URL both, since sandboxes have no path to each other.
+  Boat's edge relays it to the guest's loopback, where the service listens
+  (`Listen`, `127.0.0.1:7302`), so the port is never open on the sandbox's
+  public address, which its SSH server has.
+- **The credential is the port's token, in the URL's `_token`**, with no
+  header (ADR 26-12-04-945). Boat answers the same URL and token at every
+  call, to every caller, with no expiry, and revokes none alone, so it is
+  shared (`URLCapabilities.Shared`): no `Credential.ID`, no `Expires`, and
+  `RevokeCredential` is `ErrUnsupported`. It ends with the sandbox: a
+  destroy deletes it, and a commit deletes it for a fork, whose URL has a
+  host of its own, and, as the conformance suite checks, a token of its
+  own (ADR 26-12-08-916, which supersedes the per-call, finite, revocable
+  credential for Boat).
+- **The URL is a secret**, so `hostedToken` refuses one that is not
+  `https`, one Boat hosts public (no token), and one not relayed to the
+  loopback, and no error holds the URL.
+- **Not yet seen on Boat:** what the edge answers a wrong token, a deleted
+  sandbox's URL, and a stopped sandbox's (the conformance suite needs a
+  refusal, 401 or 403 or no connection, and no start); whether `host`
+  answers a stopped sandbox; and whether a fork's token differs from its
+  source's, which `machinetest` checks of a committed VM and a copy of it
+  (credentialed-url). The fake's edge refuses each 401, and leaves a
+  stopped sandbox stopped; its forks make tokens of their own.
 
 ## The guest
 
@@ -149,8 +175,8 @@ copy-of-a-copy ones included, and nothing left behind.
   lost the sandbox's state is an error, as it may still run. A reboot is
   refused.
 - **A service listens on the guest's loopback** (`Listen`,
-  `127.0.0.1:7302`): no URL reaches it yet, and Boat gives a sandbox a
-  public address.
+  `127.0.0.1:7302`), where Boat's edge relays its URL (above), and nothing
+  on the sandbox's public address reaches it.
 
 ## Limits
 
