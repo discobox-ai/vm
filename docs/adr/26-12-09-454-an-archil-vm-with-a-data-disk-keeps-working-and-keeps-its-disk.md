@@ -4,7 +4,7 @@
   existing data rules for Archil VMs with data disks)
 - **Date**: 2026-12-09
 
-Accepted with #PR.
+Accepted with #306.
 
 ## Context
 
