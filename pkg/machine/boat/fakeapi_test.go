@@ -1,0 +1,874 @@
+package boat
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+
+	"github.com/discobox-ai/vm/pkg/guest"
+	"github.com/discobox-ai/vm/pkg/machine"
+	"github.com/discobox-ai/vm/pkg/machine/copyin"
+)
+
+// fakeKey is the API key the fake takes.
+const fakeKey = "boat_fake" //nolint:gosec // G101: the fake's own stand-in key
+
+// fakeAPI is Boat's v1 API with no cloud behind it, as the driver calls
+// it, and as its OpenAPI document describes it (read Dec 8, 2026). A
+// sandbox is a directory standing in for its disk. While a sandbox runs it
+// has an SSH server of its own on this host, with a host key new at each
+// start, that lets in only the keys installed since that start; a session
+// runs the driver's command on this host, in the sandbox's directory, and
+// plays the driver's own scripts (copies, info) instead.
+//
+// A sandbox made or resumed reads provisioning once, then ready; one
+// stopped reads archiving once, then archived. Its listing pages pageSize
+// at a time, and lags: a sandbox made is listed lag after, and one deleted
+// is listed for lag more.
+type fakeAPI struct {
+	t   *testing.T
+	dir string
+	srv *httptest.Server
+
+	mu        sync.Mutex
+	sandboxes []*fakeSandbox
+	deletions map[string]string
+	seq       int
+	pageSize  int
+	lag       time.Duration
+	// staleStarts is how many reads by ID answer a sandbox provisioned
+	// after the first that answers it ready, each time it is made or
+	// resumed: the Start contract's lagging read.
+	staleStarts int
+	// maxActive, when set, caps the sandboxes that run at once: a create or
+	// a resume past it is refused 429 limit_reached, as Boat's plans do.
+	maxActive int
+	// limitOnce answers the next call 429 with a Retry-After of a second.
+	limitOnce bool
+	// trial refuses a sandbox that never stops (ttlSeconds null) or one
+	// that stops after more than two hours, 400 trial_auto_stop_required,
+	// as a free trial does.
+	trial bool
+	// requests are every request's method, path and headers.
+	requests []*http.Request
+	// lastCreated is the newest sandbox's creation time.
+	lastCreated time.Time
+}
+
+type fakeSandbox struct {
+	id, name string
+	state    string
+	labels   map[string]string
+	root     string
+	size     string
+	created  time.Time
+	deleted  time.Time
+	listed   time.Time
+	// next is the state the next read moves the sandbox on to, after it
+	// answers state.
+	next string
+	// stale is how many more reads answer a ready sandbox provisioned;
+	// staleNext is stale once a read answers it ready.
+	stale, staleNext int
+	// ssh is the SSH server while the sandbox runs.
+	ssh *fakeSSH
+}
+
+func newFakeAPI(t *testing.T, dir string) *fakeAPI {
+	t.Helper()
+	f := &fakeAPI{t: t, dir: dir, deletions: map[string]string{}, pageSize: 2}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/sandboxes", f.listSandboxes)
+	mux.HandleFunc("POST /api/v1/sandboxes", f.createSandbox)
+	mux.HandleFunc("GET /api/v1/sandboxes/{id}", f.getSandbox)
+	mux.HandleFunc("DELETE /api/v1/sandboxes/{id}", f.deleteSandbox)
+	mux.HandleFunc("POST /api/v1/sandboxes/{id}/stop", f.stopSandbox)
+	mux.HandleFunc("POST /api/v1/sandboxes/{id}/resume", f.resumeSandbox)
+	mux.HandleFunc("POST /api/v1/sandboxes/{id}/fork", f.forkSandbox)
+	mux.HandleFunc("POST /api/v1/sandboxes/{id}/sshkey", f.sshKey)
+	mux.HandleFunc("GET /api/v1/deletion-operations/{id}", f.getDeletion)
+	mux.HandleFunc("GET /api/v1/limits", f.getLimits)
+	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		f.requests = append(f.requests, r.Clone(context.Background()))
+		limited := f.limitOnce
+		f.limitOnce = false
+		f.mu.Unlock()
+		if r.Header.Get("Authorization") != "Bearer "+fakeKey {
+			fail(w, http.StatusUnauthorized, "unauthorized", "Missing or invalid bearer token.")
+			return
+		}
+		if limited {
+			w.Header().Set("Retry-After", "1")
+			fail(w, http.StatusTooManyRequests, "rate_limited", "Start rate limit reached.")
+			return
+		}
+		mux.ServeHTTP(w, r)
+	}))
+	t.Cleanup(func() {
+		f.srv.Close()
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		for _, s := range f.sandboxes {
+			if s.ssh != nil {
+				s.ssh.close()
+			}
+		}
+	})
+	return f
+}
+
+func (f *fakeAPI) driver(t *testing.T, pool string) *Driver {
+	t.Helper()
+	config := json.RawMessage(`{"baseUrl":"` + f.srv.URL + `"}`)
+	d, err := New(machine.Config{Pool: pool, DriverConfig: config, Keys: machine.StaticKey(machine.Key{Secret: fakeKey})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.poll = 10 * time.Millisecond
+	return d
+}
+
+func reply(w http.ResponseWriter, status int, v any) {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		panic(err)
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_, _ = w.Write(raw)
+}
+
+// fail answers Boat's ErrorEnvelope.
+func fail(w http.ResponseWriter, status int, code, msg string) {
+	reply(w, status, map[string]any{
+		"ok": false, "type": "sandbox.error", "status": status, "code": code, "message": msg, "requestId": "req_fake",
+		"error": map[string]any{"code": code, "message": msg, "status": status},
+	})
+}
+
+// idAlphabet is the alphabet of a sandbox ID after bx_.
+const idAlphabet = "23456789abcdefghjkmnpqrstuvwxyz"
+
+func randomID(prefix string, n int) string {
+	b := make([]byte, n)
+	_, _ = rand.Read(b)
+	for i := range b {
+		b[i] = idAlphabet[int(b[i])%len(idAlphabet)]
+	}
+	return prefix + string(b)
+}
+
+var fakeSizes = map[string][2]int{"small": {2, 4}, "default": {4, 8}, "large": {8, 16}, "xlarge": {16, 32}}
+
+func (s *fakeSandbox) view() map[string]any {
+	size := fakeSizes[s.size]
+	v := map[string]any{
+		"id": s.id, "name": s.name, "state": s.state, "labels": s.labels, "type": s.size,
+		"vcpu": size[0], "memoryGB": size[1], "createdAt": s.created, "error": nil,
+		"desktopAvailable": false, "snapshotAvailable": true, "ip": nil, "sshEndpoint": nil,
+	}
+	if s.ssh != nil {
+		v["sshEndpoint"] = s.ssh.addr()
+	}
+	return v
+}
+
+// sandbox is the sandbox the request names, f.mu held, or nil, answered
+// 404.
+func (f *fakeAPI) sandbox(w http.ResponseWriter, r *http.Request) *fakeSandbox {
+	id := r.PathValue("id")
+	for _, s := range f.sandboxes {
+		if s.id == id && s.deleted.IsZero() {
+			return s
+		}
+	}
+	fail(w, http.StatusNotFound, "sandbox_not_found", "Sandbox not found.")
+	return nil
+}
+
+func (f *fakeAPI) createdAt() time.Time {
+	now := time.Now()
+	if !now.After(f.lastCreated) {
+		now = f.lastCreated.Add(time.Microsecond)
+	}
+	f.lastCreated = now
+	return now
+}
+
+// active counts the sandboxes that run or are on their way, f.mu held.
+func (f *fakeAPI) active() int {
+	n := 0
+	for _, s := range f.sandboxes {
+		if s.deleted.IsZero() && s.state != stateArchived && s.state != stateError {
+			n++
+		}
+	}
+	return n
+}
+
+// atCap answers 429 limit_reached where maxActive sandboxes run, f.mu held.
+func (f *fakeAPI) atCap(w http.ResponseWriter) bool {
+	if f.maxActive == 0 || f.active() < f.maxActive {
+		return false
+	}
+	w.Header().Set("Retry-After", "30")
+	fail(w, http.StatusTooManyRequests, "limit_reached", "Concurrent sandbox limit reached.")
+	return true
+}
+
+func (f *fakeAPI) getLimits(w http.ResponseWriter, _ *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	reply(w, http.StatusOK, map[string]any{"ok": true, "type": "limits", "canStart": true, "billingStatus": "trial",
+		"activeSandboxes": f.active(), "maxActiveSandboxes": f.maxActive})
+}
+
+func (f *fakeAPI) createSandbox(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Name       string            `json:"name"`
+		Type       string            `json:"type"`
+		Labels     map[string]string `json:"labels"`
+		TTLSeconds json.RawMessage   `json:"ttlSeconds"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		fail(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	switch {
+	case !f.ttlTaken(w, req.TTLSeconds):
+		return
+	case req.Type == "":
+		req.Type = "default"
+	}
+	if _, ok := fakeSizes[req.Type]; !ok {
+		fail(w, http.StatusBadRequest, "invalid_request", "unknown type "+req.Type)
+		return
+	}
+	if len(req.Name) > 120 {
+		fail(w, http.StatusBadRequest, "invalid_request", "name is longer than 120")
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.atCap(w) {
+		return
+	}
+	f.seq++
+	root := filepath.Join(f.dir, fmt.Sprintf("sb%d", f.seq))
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		fail(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	now := f.createdAt()
+	s := &fakeSandbox{
+		id: randomID("bx_", 8), name: req.Name, state: "provisioning", next: stateReady, labels: req.Labels,
+		root: root, size: req.Type, created: now, listed: now.Add(f.lag), staleNext: f.staleStarts,
+	}
+	if s.labels == nil {
+		s.labels = map[string]string{}
+	}
+	f.sandboxes = append(f.sandboxes, s)
+	reply(w, http.StatusAccepted, map[string]any{"ok": true, "type": "sandbox.created", "status": "provisioning", "ttlSeconds": nil, "sandbox": s.view()})
+}
+
+// step moves a sandbox on after a read, f.mu held: a sandbox coming up
+// gets its SSH server.
+func (f *fakeAPI) step(s *fakeSandbox) {
+	if s.next == "" {
+		return
+	}
+	s.state, s.next = s.next, ""
+	if up(s.state) && s.ssh == nil {
+		var err error
+		if s.ssh, err = newFakeSSH(f, s); err != nil {
+			f.t.Errorf("the fake's SSH server for %s: %v", s.id, err)
+		}
+	}
+}
+
+func (f *fakeAPI) getSandbox(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	s := f.sandbox(w, r)
+	if s == nil {
+		return
+	}
+	v := s.view()
+	switch {
+	case !up(s.state):
+	case s.stale > 0:
+		s.stale--
+		v["state"] = "provisioned"
+	case s.staleNext > 0:
+		s.stale, s.staleNext = s.staleNext, 0
+	}
+	reply(w, http.StatusOK, map[string]any{"ok": true, "type": "sandbox.info", "sandbox": v})
+	f.step(s)
+}
+
+// listSandboxes lists by label, oldest first with sort=asc, a page at a
+// time, as the listing lags.
+func (f *fakeAPI) listSandboxes(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	if q.Get("sort") != "asc" {
+		fail(w, http.StatusBadRequest, "invalid_request", "the fake lists oldest first alone")
+		return
+	}
+	want := map[string]string{}
+	for _, l := range q["label"] {
+		k, v, ok := strings.Cut(l, "=")
+		if !ok {
+			fail(w, http.StatusBadRequest, "invalid_request", "label is key=value")
+			return
+		}
+		want[k] = v
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	now := time.Now()
+	var match []map[string]any
+	for _, s := range f.sandboxes {
+		if now.Before(s.listed) || (!s.deleted.IsZero() && now.After(s.deleted.Add(f.lag))) {
+			continue
+		}
+		ok := true
+		for k, v := range want {
+			if s.labels[k] != v {
+				ok = false
+			}
+		}
+		if ok {
+			match = append(match, s.view())
+		}
+	}
+	start := 0
+	if c := q.Get("cursor"); c != "" {
+		n, err := strconv.Atoi(c)
+		if err != nil {
+			fail(w, http.StatusBadRequest, "invalid_cursor", "bad cursor")
+			return
+		}
+		start = n
+	}
+	end := min(start+f.pageSize, len(match))
+	start = min(start, end)
+	page := map[string]any{"nextCursor": nil, "hasMore": end < len(match), "limit": f.pageSize}
+	if end < len(match) {
+		page["nextCursor"] = strconv.Itoa(end)
+	}
+	reply(w, http.StatusOK, map[string]any{"ok": true, "type": "sandbox.list", "sandboxes": match[start:end], "pageInfo": page})
+}
+
+func (f *fakeAPI) deleteSandbox(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	s := f.sandbox(w, r)
+	if s == nil {
+		return
+	}
+	if r.Header.Get("X-Ascii-Confirm-Delete") != s.id {
+		fail(w, http.StatusConflict, "delete_confirmation_required", "X-Ascii-Confirm-Delete must equal the sandbox id")
+		return
+	}
+	if s.ssh != nil {
+		s.ssh.close()
+		s.ssh = nil
+	}
+	s.deleted = time.Now()
+	op := randomHex32()
+	f.deletions[op] = s.id
+	reply(w, http.StatusAccepted, map[string]any{"ok": true, "type": "sandbox.deleting", "operation": map[string]any{
+		"id": "bdop_" + op, "kind": "sandbox", "targetId": s.id, "reason": "explicit", "status": "pending",
+		"attemptCount": 0, "requestedAt": s.deleted, "completedAt": nil,
+	}})
+}
+
+func randomHex32() string {
+	b := make([]byte, 16)
+	_, _ = rand.Read(b)
+	return fmt.Sprintf("%x", b)
+}
+
+func (f *fakeAPI) getDeletion(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	op := strings.TrimPrefix(r.PathValue("id"), "bdop_")
+	target, ok := f.deletions[op]
+	if !ok {
+		fail(w, http.StatusNotFound, "not_found", "Deletion operation not found.")
+		return
+	}
+	reply(w, http.StatusOK, map[string]any{"ok": true, "type": "deletion.operation", "operation": map[string]any{
+		"id": "bdop_" + op, "kind": "sandbox", "targetId": target, "reason": "explicit", "status": "completed",
+	}})
+}
+
+func (f *fakeAPI) stopSandbox(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	s := f.sandbox(w, r)
+	if s == nil {
+		return
+	}
+	switch {
+	case s.state == stateArchived || s.state == stateArchiving:
+	case !up(s.state):
+		fail(w, http.StatusConflict, "sandbox_not_ready", "The sandbox is "+s.state)
+		return
+	default:
+		if s.ssh != nil {
+			s.ssh.close()
+			s.ssh = nil
+		}
+		s.state, s.next, s.stale, s.staleNext = stateArchiving, stateArchived, 0, 0
+	}
+	reply(w, http.StatusOK, map[string]any{"ok": true, "type": "sandbox.stopping", "id": s.id, "status": s.state, "sandbox": s.view()})
+}
+
+func (f *fakeAPI) resumeSandbox(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		TTLSeconds json.RawMessage `json:"ttlSeconds"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		fail(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	if !f.ttlTaken(w, req.TTLSeconds) {
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	s := f.sandbox(w, r)
+	if s == nil {
+		return
+	}
+	if s.state != stateArchived && s.state != stateError {
+		fail(w, http.StatusConflict, "sandbox_not_stopped", "The sandbox is "+s.state)
+		return
+	}
+	if f.atCap(w) {
+		return
+	}
+	s.state, s.next, s.staleNext = "provisioning", stateReady, f.staleStarts
+	reply(w, http.StatusAccepted, map[string]any{"ok": true, "type": "sandbox.resuming", "id": s.id, "status": s.state, "sandbox": s.view()})
+}
+
+// ttlTaken answers a ttlSeconds the fake refuses and is whether it took
+// it: null alone, or on a trial a number of two hours or less.
+func (f *fakeAPI) ttlTaken(w http.ResponseWriter, raw json.RawMessage) bool {
+	f.mu.Lock()
+	trial := f.trial
+	f.mu.Unlock()
+	if !trial {
+		if string(raw) != "null" {
+			fail(w, http.StatusBadRequest, "invalid_request", "the fake wants ttlSeconds null, as the driver sends")
+			return false
+		}
+		return true
+	}
+	var n int
+	if err := json.Unmarshal(raw, &n); err != nil || n < 1 || n > 7200 {
+		fail(w, http.StatusBadRequest, codeAutoStopRequired, "Free-trial Sandboxes cannot run without auto-stop. Set a TTL of 2 hours or less, or end the trial (first payment) to lift it.")
+		return false
+	}
+	return true
+}
+
+// forkSandbox makes a new sandbox of a copy of the source's disk, labeled
+// with the labels asked alone, and starts it, as Boat does. Its source
+// must be stopped here: the driver forks only a stopped sandbox, and a
+// fork of a running one would copy files still being written.
+func (f *fakeAPI) forkSandbox(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Labels     map[string]string `json:"labels"`
+		Type       string            `json:"type"`
+		TTLSeconds json.RawMessage   `json:"ttlSeconds"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		fail(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	if !f.ttlTaken(w, req.TTLSeconds) {
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	src := f.sandbox(w, r)
+	if src == nil {
+		return
+	}
+	if src.state != stateArchived {
+		fail(w, http.StatusConflict, "sandbox_running", "the fake forks a stopped sandbox alone; this one is "+src.state)
+		return
+	}
+	if req.Type == "" {
+		req.Type = src.size
+	}
+	if _, ok := fakeSizes[req.Type]; !ok {
+		fail(w, http.StatusBadRequest, "invalid_request", "unknown type "+req.Type)
+		return
+	}
+	if f.atCap(w) {
+		return
+	}
+	f.seq++
+	root := filepath.Join(f.dir, fmt.Sprintf("sb%d", f.seq))
+	if err := os.CopyFS(root, os.DirFS(src.root)); err != nil {
+		fail(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	now := f.createdAt()
+	s := &fakeSandbox{
+		id: randomID("bx_", 8), name: src.name, state: "provisioning", next: stateReady, labels: req.Labels,
+		root: root, size: req.Type, created: now, listed: now.Add(f.lag), staleNext: f.staleStarts,
+	}
+	if s.labels == nil {
+		s.labels = map[string]string{}
+	}
+	f.sandboxes = append(f.sandboxes, s)
+	reply(w, http.StatusAccepted, map[string]any{"ok": true, "type": "sandbox.forking", "id": s.id, "status": "forking", "sandbox": s.view()})
+}
+
+func (f *fakeAPI) sshKey(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Key string `json:"key"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		fail(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	key, _, _, _, err := ssh.ParseAuthorizedKey([]byte(req.Key))
+	if err != nil {
+		fail(w, http.StatusBadRequest, "invalid_ssh_key", err.Error())
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	s := f.sandbox(w, r)
+	if s == nil {
+		return
+	}
+	if s.ssh == nil {
+		fail(w, http.StatusConflict, "machine_not_running", "The sandbox is "+s.state)
+		return
+	}
+	s.ssh.authorize(key)
+	reply(w, http.StatusOK, map[string]any{
+		"ok": true, "type": "sandbox.sshkey", "success": true, "machineIp": nil, "sshUser": "user",
+		"sshEndpoint": s.ssh.addr(), "hostKey": strings.TrimSpace(string(ssh.MarshalAuthorizedKey(s.ssh.hostKey.PublicKey()))),
+	})
+}
+
+// fakeSSH is one sandbox's SSH server, for one run of it.
+type fakeSSH struct {
+	f       *fakeAPI
+	s       *fakeSandbox
+	ln      net.Listener
+	hostKey ssh.Signer
+
+	mu    sync.Mutex
+	keys  [][]byte
+	conns []net.Conn
+	cmds  []*exec.Cmd
+	done  bool
+}
+
+func newFakeSSH(f *fakeAPI, s *fakeSandbox) (*fakeSSH, error) {
+	_, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	hostKey, err := ssh.NewSignerFromKey(private)
+	if err != nil {
+		return nil, err
+	}
+	var lc net.ListenConfig
+	ln, err := lc.Listen(context.Background(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, err
+	}
+	srv := &fakeSSH{f: f, s: s, ln: ln, hostKey: hostKey}
+	go srv.serve()
+	return srv, nil
+}
+
+func (srv *fakeSSH) addr() string { return srv.ln.Addr().String() }
+
+func (srv *fakeSSH) authorize(key ssh.PublicKey) {
+	srv.mu.Lock()
+	defer srv.mu.Unlock()
+	srv.keys = append(srv.keys, key.Marshal())
+}
+
+// close ends the server, every connection, and every process it runs, as
+// a stop of the machine does.
+func (srv *fakeSSH) close() {
+	srv.mu.Lock()
+	defer srv.mu.Unlock()
+	srv.done = true
+	_ = srv.ln.Close()
+	for _, c := range srv.conns {
+		_ = c.Close()
+	}
+	for _, cmd := range srv.cmds {
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+	}
+}
+
+func (srv *fakeSSH) serve() {
+	config := &ssh.ServerConfig{
+		PublicKeyCallback: func(meta ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
+			srv.mu.Lock()
+			defer srv.mu.Unlock()
+			if meta.User() != "user" {
+				return nil, fmt.Errorf("no account %q", meta.User())
+			}
+			if slices.ContainsFunc(srv.keys, func(k []byte) bool { return bytes.Equal(k, key.Marshal()) }) {
+				return nil, nil
+			}
+			return nil, errors.New("key not installed")
+		},
+	}
+	config.AddHostKey(srv.hostKey)
+	for {
+		conn, err := srv.ln.Accept()
+		if err != nil {
+			return
+		}
+		srv.mu.Lock()
+		if srv.done {
+			srv.mu.Unlock()
+			_ = conn.Close()
+			return
+		}
+		srv.conns = append(srv.conns, conn)
+		srv.mu.Unlock()
+		go srv.handle(conn, config)
+	}
+}
+
+func (srv *fakeSSH) handle(conn net.Conn, config *ssh.ServerConfig) {
+	_, chans, reqs, err := ssh.NewServerConn(conn, config)
+	if err != nil {
+		_ = conn.Close()
+		return
+	}
+	go ssh.DiscardRequests(reqs)
+	for nc := range chans {
+		if nc.ChannelType() != "session" {
+			_ = nc.Reject(ssh.UnknownChannelType, "sessions alone")
+			continue
+		}
+		ch, requests, err := nc.Accept()
+		if err != nil {
+			continue
+		}
+		go srv.session(ch, requests)
+	}
+}
+
+// session serves one session: its exec request runs, and a signal kills
+// what it runs.
+func (srv *fakeSSH) session(ch ssh.Channel, requests <-chan *ssh.Request) {
+	defer ch.Close()
+	kill := make(chan struct{})
+	var killOnce sync.Once
+	for req := range requests {
+		switch req.Type {
+		case "exec":
+			var payload struct{ Command string }
+			if err := ssh.Unmarshal(req.Payload, &payload); err != nil {
+				_ = req.Reply(false, nil)
+				return
+			}
+			_ = req.Reply(true, nil)
+			go func() {
+				for r := range requests {
+					if r.Type == "signal" {
+						killOnce.Do(func() { close(kill) })
+					}
+					if r.WantReply {
+						_ = r.Reply(false, nil)
+					}
+				}
+			}()
+			code := srv.exec(payload.Command, ch, kill)
+			_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{uint32(code)})) //nolint:gosec // G115: an exit code
+			return
+		default:
+			if req.WantReply {
+				_ = req.Reply(false, nil)
+			}
+		}
+	}
+}
+
+// unquote splits a command line the driver made (commandLine): words each
+// single-quoted, a ' in one written '\”.
+func unquote(line string) ([]string, error) {
+	var words []string
+	for line != "" {
+		if line[0] == ' ' {
+			line = line[1:]
+			continue
+		}
+		var word strings.Builder
+		for line != "" && line[0] != ' ' {
+			switch {
+			case strings.HasPrefix(line, `\'`):
+				word.WriteByte('\'')
+				line = line[2:]
+			case line[0] == '\'':
+				end := strings.IndexByte(line[1:], '\'')
+				if end < 0 {
+					return nil, fmt.Errorf("an unclosed quote in %q", line)
+				}
+				word.WriteString(line[1 : 1+end])
+				line = line[2+end:]
+			default:
+				return nil, fmt.Errorf("an unquoted word at %q", line)
+			}
+		}
+		words = append(words, word.String())
+	}
+	return words, nil
+}
+
+func isScript(argv []string, text string) bool {
+	return len(argv) >= 3 && argv[0] == "sh" && argv[1] == "-c" && argv[2] == text
+}
+
+// exec plays one command in the sandbox's root and returns its exit code.
+// The command must be execScript's under sudo, as the driver sends it.
+func (srv *fakeSSH) exec(line string, ch ssh.Channel, kill <-chan struct{}) int {
+	stderr := ch.Stderr()
+	argv, err := unquote(line)
+	if err != nil {
+		_, _ = io.WriteString(stderr, err.Error())
+		return 127
+	}
+	if len(argv) < 2 || argv[0] != "sudo" || argv[1] != "-n" {
+		_, _ = fmt.Fprintf(stderr, "the fake runs commands under sudo -n alone: %q", argv)
+		return 127
+	}
+	argv = argv[2:]
+	if !isScript(argv, execScript) || len(argv) < 7 {
+		_, _ = fmt.Fprintf(stderr, "the fake runs execScript alone: %q", argv)
+		return 127
+	}
+	dir, argv := argv[4], argv[6:]
+	var env []string
+	if argv[0] == "env" {
+		argv = argv[1:]
+		for len(argv) > 0 && strings.Contains(argv[0], "=") {
+			env = append(env, argv[0])
+			argv = argv[1:]
+		}
+	}
+	if len(argv) == 0 {
+		_, _ = io.WriteString(stderr, "nothing to run")
+		return 127
+	}
+	root := srv.s.root
+	arg := func() string { return guest.Resolve(root, argv[len(argv)-1]) }
+	switch {
+	case len(argv) == 1 && argv[0] == "true":
+		return 0
+	case isScript(argv, infoScript):
+		arch := map[string]string{"amd64": "x86_64", "arm64": "aarch64"}[runtime.GOARCH]
+		_, _ = io.WriteString(ch, arch+"\n"+srv.s.name+"\n")
+		return 0
+	case isScript(argv, syncScript):
+		return 0
+	case isScript(argv, copyin.Script):
+		if err := copyin.Unpack(ch, arg()); err != nil {
+			_, _ = io.WriteString(stderr, err.Error())
+			return 2
+		}
+		return 0
+	case isScript(argv, copyOutScript):
+		path := arg()
+		if _, err := os.Lstat(path); err != nil {
+			_, _ = io.WriteString(stderr, err.Error())
+			return 1
+		}
+		var tarred bytes.Buffer
+		if err := guest.Pack(&tarred, path, false); err != nil {
+			_, _ = io.WriteString(stderr, err.Error())
+			return 2
+		}
+		_, _ = ch.Write([]byte{copyOutReady})
+		_, _ = ch.Write(tarred.Bytes())
+		return 0
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		select {
+		case <-kill:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...) //nolint:gosec // G204: the test's own commands
+	cmd.Dir = guest.Resolve(root, dir)
+	cmd.Env = append(append(os.Environ(), guest.RootEnv+"="+root), env...)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = ch, ch, stderr
+	cmd.WaitDelay = 5 * time.Second
+	srv.mu.Lock()
+	if srv.done {
+		srv.mu.Unlock()
+		return 255
+	}
+	srv.cmds = append(srv.cmds, cmd)
+	srv.mu.Unlock()
+	err = cmd.Run()
+	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
+		if code := exitErr.ExitCode(); code >= 0 {
+			return code
+		}
+		return 137
+	}
+	if err != nil {
+		_, _ = io.WriteString(stderr, err.Error())
+		return 126
+	}
+	return 0
+}
+
+// requestsTo are the requests the fake took for a method and a path's
+// suffix.
+func (f *fakeAPI) requestsTo(method, suffix string) []*http.Request {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []*http.Request
+	for _, r := range f.requests {
+		if r.Method == method && strings.HasSuffix(r.URL.Path, suffix) {
+			out = append(out, r)
+		}
+	}
+	return out
+}

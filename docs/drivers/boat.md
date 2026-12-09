@@ -1,0 +1,72 @@
+# boat driver (any host, Linux guest in Boat's cloud)
+
+**Scope:** `pkg/machine/boat`. No agent of disco-vm's runs in a boat guest:
+its operations (`machine.Guest`) are SSH sessions, with a key the driver
+makes and installs at every start.
+
+**Done means:**
+
+1. `machinetest.Run` passes against Boat itself: `TestConformance` with
+   `BOAT_API_KEY` set (`go tool task test:boat`), and against a fake API
+   everywhere.
+2. `internal/e2e` passes with `DISCO_VM_DRIVER=boat`. Not yet: it reaches
+   a VM's service at its URL, and the driver gives no URL yet.
+3. A fresh VM is shaped through `exec`, stopped, and committed, and a VM
+   created from it runs.
+
+Status: started on Dec 8, 2026. Create, start, stop, exec, copies, and
+commit as a fork are done, and pass the conformance suite against a fake of
+Boat's API; by hand on Boat itself, SSH, `sudo`, systemd, a stop, and a fork
+that keeps its files once its source is deleted. Egress fences and URLs are
+not done (below). See
+[pkg/machine/boat/DESIGN.md](../../pkg/machine/boat/DESIGN.md) for what it
+does, what was seen on Boat, and what is not done, and ADR
+[26-12-08-916](../adr/26-12-08-916-a-boat-vm-is-a-sandbox-its-labels-name-and-its-guest-is-reached-over-ssh.md).
+
+## Environment
+
+The command line and `go tool task test:boat` read these. A program that
+embeds the driver passes the same values in `machine.Config` instead (ADR
+26-11-11-215).
+
+| Variable | Required | What it is |
+|---|---|---|
+| `BOAT_API_KEY` | yes | A Boat API key, sent as a bearer token to Boat's API alone. Never commit it. |
+| `BOAT_BASE_URL` | no | Another API in place of Boat's, for a test. It is sent the key. |
+
+There is no base and no region: a fresh VM is Boat's Ubuntu, and Boat
+places it (in Germany, Finland or France, by Boat's own account).
+
+## What Boat is
+
+Boat (https://boat.dev, docs at https://docs.boat.dev, API reference at
+https://docs.boat.dev/openapi/boat-v1.yaml) runs persistent Ubuntu VMs
+behind a REST API at `https://boat.dev/api/v1`, authenticated with an API
+key as a bearer token. Each VM is a sandbox with an ID, labels, a size
+(small, default, large, xlarge) and a state. A stop keeps its disk, and a
+resume boots it again. There is no pause. A fork makes a new sandbox of a
+sandbox's newest snapshot, and starts it.
+
+A VM is a sandbox labeled with its pool and its name. Boat boots it with
+systemd as PID 1, and its account `user` has passwordless `sudo`, so the
+driver runs every operation as root over SSH and starts nothing in the
+guest. A committed VM is a fork of the VM's stopped sandbox, and the old
+sandbox is deleted. A VM created from it is a fork of that.
+
+Boat stops a sandbox on its own after `ttlSeconds`. The driver sends none
+(never), except on a free trial, which refuses that: there a VM stops two
+hours after each start, the longest a trial allows. A trial also runs two
+sandboxes at once and makes 25 an hour; a create past the cap is
+`ErrCapacity`.
+
+These facts are from Boat's documents and from Boat itself, read and seen on
+2026-12-08.
+
+## Not done
+
+- **Egress fences.** Boat's network policy (`PUT .../network`) needs a key
+  with `network.write`; the key used so far is refused it.
+- **URLs.** Boat's port URL answers one token per port, shared by every
+  caller, that can't be revoked alone, which `Service` and
+  `RevokeCredential` don't allow. Waiting on the owner's decision.
+- **Install, pause, volumes, members.** Refused (`ErrUnsupported`).

@@ -6,8 +6,9 @@ codebase and one command line:
 - **Windows guests on Windows**, through Host Compute Service. There is no
   Hyper-V manager, no Windows Sandbox, and no WSL, so it works on Home.
 - **macOS guests on macOS**, through Virtualization.framework.
-- **Linux guests in the cloud**, on [boxd](https://boxd.sh) microVMs or
-  [Archil](https://archil.com) sandboxes, from any host.
+- **Linux guests in the cloud**, on [boxd](https://boxd.sh) microVMs,
+  [Archil](https://archil.com) sandboxes, or [Boat](https://boat.dev) VMs,
+  from any host.
 - **Linux guests as Docker containers that look like machines**: systemd is
   their init, and their root is root only over the guest, as an unprivileged
   uid on the host, without `--privileged`.
@@ -29,6 +30,9 @@ embeds `pkg/engine` as a library.
 > [docs/drivers/docker.md](docs/drivers/docker.md)). The `archil` driver
 > passes the conformance suite against Archil itself (see
 > [docs/drivers/archil.md](docs/drivers/archil.md)).
+> The `boat` driver passes the conformance suite against a fake of Boat's
+> API, with no egress fence or URLs yet (see
+> [docs/drivers/boat.md](docs/drivers/boat.md)).
 
 List the drivers compiled into the current binary, then select one with the
 global `--driver` flag (or `DISCO_VM_DRIVER`):
@@ -126,7 +130,7 @@ go test ./...          # includes the full CLI lifecycle on the fake driver
 | path | what |
 |---|---|
 | `cmd/disco-vm` | the one binary: CLI, guest agent (`guest`), per-VM supervisor (`shim`) |
-| `pkg/machine` | the driver seam; `archil`, `boxd`, `docker`, `fake`, `hcs` (windows), `vz` (darwin); `local`, the store and shim of the drivers on this host's disk; `machinetest` conformance suite |
+| `pkg/machine` | the driver seam; `archil`, `boat`, `boxd`, `docker`, `fake`, `hcs` (windows), `vz` (darwin); `local`, the store and shim of the drivers on this host's disk; `machinetest` conformance suite |
 | `pkg/engine` | VMs, their lifecycle, install, and commit, kept by the driver |
 | `pkg/guest` | agent protocol, server, and host client |
 | `internal/e2e` | the CLI end to end |

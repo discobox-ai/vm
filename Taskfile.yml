@@ -436,6 +436,19 @@ tasks:
       - go test -count=1 -timeout 60m -v -run '^TestConformance$' ./pkg/machine/archil
       - DISCO_VM_DRIVER=archil go test -count=1 -timeout 90m -v ./internal/e2e
 
+  # Boat itself, from any host: machinetest (TestConformance, in pool
+  # conformance), from fresh VMs of Boat's Ubuntu. It makes billable
+  # sandboxes and removes them. A free trial runs two sandboxes at once and
+  # makes 25 an hour, which a run may reach. Not internal/e2e yet: it reaches
+  # a VM's service at its URL, and the driver gives none yet.
+  test:boat:
+    desc: Run the boat conformance suite against Boat itself (needs BOAT_API_KEY)
+    preconditions:
+      - sh: '[ -n "${BOAT_API_KEY}" ]'
+        msg: set BOAT_API_KEY to a key of the Boat account to run VMs in
+    cmds:
+      - go test -count=1 -timeout 90m -v -run '^TestConformance$' ./pkg/machine/boat
+
   # The archil driver against its fake, each sandbox a Docker container of
   # UBUNTU_IMAGE (no systemd, its apt reading the mirror list) whose PID 1 is sh,
   # as an Archil guest's is Archil's own init: systemd installed at Create,
