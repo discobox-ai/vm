@@ -70,6 +70,11 @@ type fakeAPI struct {
 	// running sandbox has been seen, but the driver must not take one for a
 	// stop if it comes (vm#256).
 	refuseStop bool
+	// hangStops is how many stops to come are accepted and leave the
+	// sandbox running, as if its guest never powered off. It is a fault
+	// injected, standing for a stop Archil was seen to take and not carry
+	// out for minutes, where a stop asked later was (vm#295).
+	hangStops int
 	// tokens are every port token minted, revoked or not. A sandbox's
 	// outlive it, and a fork is given its source's, since Archil says
 	// neither that a delete revokes them nor that a fork does not copy
@@ -559,7 +564,11 @@ func (f *fakeAPI) stopSandbox(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusConflict, "sandbox_invalid_state", "sandbox is "+s.status)
 		return
 	}
-	f.halt(s)
+	if f.hangStops > 0 {
+		f.hangStops--
+	} else {
+		f.halt(s)
+	}
 	reply(w, http.StatusOK, s.view(), "")
 }
 

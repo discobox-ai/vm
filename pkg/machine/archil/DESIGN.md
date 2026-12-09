@@ -150,7 +150,20 @@ nothing on the host, and the guest runs systemd (ADR 26-11-20-447):
   Whether Archil ever answers 409 to a stop of a running sandbox has not
   been seen; the fake injects one (`refuseStop`). Every wait has a limit, `waitLimit` (10 min):
   the driver's own through `waitFor`, and `Kill`'s on its watcher, since the
-  engine may kill with no deadline of its own. A `Kill` that runs out says
+  engine may kill with no deadline of its own. The driver's own stops
+  (`stopAndWait`: Create's, Commit's, Destroy's, a start's, an undo's) have
+  a shorter one, `stopLimit` (1 min) from Archil taking the stop, as the
+  engine gives a guest a minute before it forces it off; Archil has no
+  harder stop to force with, so a sandbox still not stopped then fails the
+  call with the status Archil reports (vm#295: a create's new sandbox
+  took its stop and ran on for minutes, and a stop asked later stopped it).
+  A failed create's undo asks the stop once more, bounded the same, before
+  it deletes the sandbox. Archil deletes no sandbox that runs (the fake's
+  delete answers 409, as Archil's state errors do), so one that never stops
+  is left running, labeled as the VM, which Destroy then removes whole, and the create's error says a
+  sandbox is left. Such a create fails within at most two `haltLimit`s
+  and two `stopLimit`s of its stop (about 3 min), not `waitLimit`. The fake
+  injects such a stop (`hangStops`). A `Kill` that runs out says
   the machine may still be running, with the status the watcher last read
   from Archil; the driver has no logger, and that error is how a sandbox
   stuck in a state shows.
