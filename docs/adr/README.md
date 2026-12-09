@@ -66,4 +66,5 @@ Follow `template.md` and the `repostd` skill.
 | [26-12-08-279](26-12-08-279-archil-process-leases.md) | Lease Archil guest processes to their clients | Accepted |
 | [26-12-08-286](26-12-08-286-revoke-listener-credentials-by-handle.md) | Revoke one listener credential by its handle | Accepted |
 | [26-12-08-374](26-12-08-374-update-egress-on-the-existing-machine.md) | Update egress on the existing machine | Accepted |
+| [26-12-08-916](26-12-08-916-a-boat-vm-is-a-sandbox-its-labels-name-and-its-guest-is-reached-over-ssh.md) | A Boat VM is a sandbox its labels name, and its guest is reached over SSH | Proposed |
 <!-- /repostd:adr-index -->
