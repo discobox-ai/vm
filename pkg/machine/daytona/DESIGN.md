@@ -247,9 +247,10 @@ Each is refused or left off in `Capabilities` rather than faked:
 - **Issued keys.** v2 makes a project key only for a signed-in person's
   session, and refuses an API key that asks (its API keys page). `IssueKey`
   is `ErrCannotIssue`.
-- **Volumes.** v2 has disk volumes a sandbox mounts at a path, which could
-  be a data volume, and then `Upgrade`; not built. Daytona refuses to pause
-  a sandbox with volumes attached.
+- **Volumes.** v2 has disk volumes a sandbox mounts at a path; none is
+  used, since a VM keeps its workspace on its root (ADR 26-12-09-169) and
+  `Upgrade` is refused. Daytona refuses to pause a sandbox with volumes
+  attached.
 - **Memory snapshots and a running fork.** They need `write:snapshots`,
   which the organization's keys can't be given yet.
 - **Ports and networks.** A guest port is reached only at its preview URL;

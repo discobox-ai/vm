@@ -189,10 +189,6 @@ func (d *Driver) refuse(spec machine.InstanceSpec) error {
 		return fmt.Errorf("daytona: networks: %w", machine.ErrUnsupported)
 	case !caps.Fences(spec.Egress):
 		return fmt.Errorf("daytona: a fence of %+v: %w", *spec.Egress, machine.ErrUnsupported)
-	case spec.Data != nil:
-		return fmt.Errorf("daytona: a data volume: %w", machine.ErrUnsupported)
-	case spec.Cache != nil:
-		return fmt.Errorf("daytona: a cache volume: %w", machine.ErrUnsupported)
 	}
 	if err := checkFence(spec.Egress); err != nil {
 		return err
@@ -1459,9 +1455,9 @@ func (d *Driver) yield(ctx context.Context, name, src, own string, candidate map
 	return inst, nil
 }
 
-// Upgrade is refused: the driver lists no data volume to keep across one.
+// Upgrade is refused: replacing the root would discard the workspace.
 func (*Driver) Upgrade(context.Context, machine.Instance, *machine.Instance) (machine.Instance, error) {
-	return machine.Instance{}, fmt.Errorf("daytona: an upgrade needs a data volume: %w", machine.ErrUnsupported)
+	return machine.Instance{}, fmt.Errorf("daytona: replacing the root would discard the workspace; rebuild it in place: %w", machine.ErrUnsupported)
 }
 
 // View is unsupported: the driver opens no window on a guest's desktop.
@@ -1472,17 +1468,6 @@ func (*Driver) View(context.Context, machine.Instance, string) error {
 // ViewInstall is unsupported: there is no install.
 func (*Driver) ViewInstall(context.Context, string, string, io.Writer) error {
 	return fmt.Errorf("daytona: a window: %w", machine.ErrUnsupported)
-}
-
-// Caches lists none: no cache volume.
-func (*Driver) Caches(context.Context) ([]machine.Cache, error) { return nil, nil }
-
-func (*Driver) SaveCache(context.Context, machine.Instance, machine.CacheSave) (machine.Cache, error) {
-	return machine.Cache{}, fmt.Errorf("daytona: a cache volume: %w", machine.ErrUnsupported)
-}
-
-func (*Driver) DeleteCache(context.Context, string) error {
-	return fmt.Errorf("daytona: a cache volume: %w", machine.ErrUnsupported)
 }
 
 // IssueKey can't: Daytona v2 makes a project API key only for a signed-in
