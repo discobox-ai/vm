@@ -24,5 +24,11 @@
 - **A process is killed as root, not by an SSH signal.** The signal reaches
   only `sudo`, which forwards no `SIGKILL`; the fake ignores signals for
   that reason, so a Close that only signals fails `TestClosingAProcessKillsIt`.
+- **Close answers once, and says whether the process is gone.** Nil
+  means the kill worked or the process had exited; the kill's error means
+  it may still run. A session's close error is not the answer. A second
+  Close returns the first's, waiting for it if it still runs, since a
+  caller may close a process again while the first Close runs
+  (`TestACloseWhoseKillFailsSaysSoEveryTime`).
 - **A handed-out machine holds no connection between calls** (root
   `REVIEW.md`): every operation dials, and `Attach` reads Boat alone.

@@ -3,6 +3,7 @@ package boat
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -77,6 +78,30 @@ func TestClosingAProcessKillsIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	eventually(t, "the process still runs after its Close", func() bool { return procs() == 0 })
+}
+
+// TestACloseWhoseKillFailsSaysSoEveryTime: a Close whose kill failed says
+// the process may still run, and a second Close gives the same answer,
+// not nil.
+func TestACloseWhoseKillFailsSaysSoEveryTime(t *testing.T) {
+	_, _, _, m := running(t)
+	p, err := m.Exec(t.Context(), machine.ExecRequest{Argv: []string{"sleep", "300"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sp, ok := p.(*sshProcess)
+	if !ok {
+		t.Fatalf("Exec returned a %T", p)
+	}
+	kill := sp.kill
+	t.Cleanup(func() { _ = kill() })
+	refused := errors.New("the kill was refused")
+	sp.kill = func() error { return refused }
+	for i := range 2 {
+		if err := p.Close(); !errors.Is(err, refused) {
+			t.Fatalf("Close %d = %v, want the kill's error", i+1, err)
+		}
+	}
 }
 
 // TestAMachineHoldsNoConnectionBetweenCalls: each operation dials, and its

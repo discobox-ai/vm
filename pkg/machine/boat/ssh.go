@@ -154,7 +154,8 @@ type sshProcess struct {
 	client         *ssh.Client
 	stdin          io.WriteCloser
 	stdout, stderr io.Reader
-	closed         atomic.Bool
+	closeOnce      sync.Once
+	closeErr       error
 	// exited is set once the session's end has been read (waited).
 	exited atomic.Bool
 	// kill kills the process as root (guestMachine.killProcess).
@@ -240,19 +241,23 @@ func (p *sshProcess) Wait(stdout, stderr io.Writer) (int, error) {
 
 // Close kills the process, unless it has ended, and ends its session and
 // connection. A signal over SSH reaches only sudo, which forwards no
-// SIGKILL, so the kill is a command of its own, as root (kill).
+// SIGKILL, so the kill is a command of its own, as root (kill). Its answer
+// says whether the process is gone: nil once the kill worked or the
+// process had exited, else the kill's error, since the process may still
+// run. Ending the session says nothing about the process, so its error is
+// not the answer. Every Close returns the first's, a second one made while
+// the first runs waiting for it.
 func (p *sshProcess) Close() error {
-	if p.closed.Swap(true) {
-		return nil
-	}
-	var killErr error
-	if !p.exited.Load() && p.kill != nil {
-		killErr = p.kill()
-	}
-	err := p.session.Close()
-	p.closeClient()
-	if errors.Is(err, io.EOF) {
-		err = nil
-	}
-	return errors.Join(killErr, err)
+	p.closeOnce.Do(func() {
+		if !p.exited.Load() {
+			if p.kill == nil {
+				p.closeErr = errors.New("boat: the guest's process has no kill, so it may still run")
+			} else {
+				p.closeErr = p.kill()
+			}
+		}
+		_ = p.session.Close()
+		p.closeClient()
+	})
+	return p.closeErr
 }
