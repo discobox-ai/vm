@@ -59,11 +59,18 @@
   directories out and `copyin.Script` makes the missing ones itself; a
   change to either keeps `pkg/machine/copyin`'s kill test passing, with
   BusyBox too.
-- **A legacy disk is inventory only.** The driver never attaches or
-  deletes a disk during create, start or cleanup. Identify new root-only
-  sandboxes by their label, so a retained disk of the same name cannot
-  change their lifecycle. Keep destructive operations blocked for legacy
-  sandboxes until their data has been migrated.
+- **A data disk is its VM's by the sandbox, never by name alone** (ADR
+  26-12-09-454). Ask `ownedDisk` of the sandbox that is the VM: a root-only
+  one has none, whatever disks are named like it, and a disk with no sandbox
+  is kept. A sandbox made for a VM that has one (an upgrade's) must not be
+  labeled root-only.
+- **A delete that failed may have been taken.** Archil can delete a sandbox
+  though the call errors (a dropped connection, a cancel). Anything that is
+  found only through that sandbox, such as its data disk, is read back and
+  finished there (Destroy, Upgrade): a retry finds no VM and reports success.
+- **A data disk is mounted by one sandbox.** Mount it only on the sandbox that
+  is the VM, never on an upgrade's replacement while the old one lives: an
+  interrupted upgrade leaves the replacement behind, perhaps running.
 - **The gated tests build the driver too.** A change to how the fake's
   driver is made (`fakeAPI.driver`), or to what `Create` accepts, is run
   through `go tool task test:archil:container` as well: CI skips

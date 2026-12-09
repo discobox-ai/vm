@@ -241,5 +241,6 @@ func (m *guestMachine) waitLaunched(ctx context.Context) error {
 	}
 }
 
-// legacyWorkspaceMount is flushed by shutdown of an already-running legacy guest.
-const legacyWorkspaceMount = "/.discobox/data"
+// dataDiskPath is where a VM that has a data disk has it mounted, which a
+// stop flushes.
+const dataDiskPath = "/.discobox/data"

@@ -296,8 +296,10 @@ guests: a driver enforces `Capabilities.MaxRunning` across every pool
 
 Create and run leave workspace placement on the root (ADR 26-12-09-169).
 The driver refuses root replacement through `Upgrade`; a client can
-rebuild in place. Before moving a legacy disk-backed placement to this
-lifecycle, export and restore its data to a root-backed VM.
+rebuild in place. An archil VM made with a data disk keeps it and can be
+upgraded (ADR 26-12-09-454). Before moving another driver's legacy
+disk-backed placement to this lifecycle, export and restore its data to a
+root-backed VM.
 
 ## disco-vm does not converge guests
 

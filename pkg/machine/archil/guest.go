@@ -327,7 +327,7 @@ func (m *guestMachine) Shutdown(ctx context.Context, reboot bool) error {
 		return fmt.Errorf("archil: %s: %w", m.name, err)
 	}
 	if err == nil && s.Status == "running" {
-		if err := m.api.halt(ctx, m.id, m.name, legacyWorkspaceMount); err != nil {
+		if err := m.api.halt(ctx, m.id, m.name, dataDiskPath); err != nil {
 			return err
 		}
 	}

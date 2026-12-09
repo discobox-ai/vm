@@ -146,7 +146,7 @@ variables, and --driver-config keys are shown by --help=DRIVER, such as
 		name := missing.GetSpecifiedName()
 		switch name {
 		case "data", "cache", "cache-size":
-			return fmt.Errorf("%w (separate disks were removed, migrate legacy workspaces to root-backed VMs)", err)
+			return fmt.Errorf("%w (separate disks were removed: a new VM is a root-backed VM)", err)
 		}
 		for _, driver := range machine.Names() {
 			def, errDef := machine.DefinitionOf(driver)

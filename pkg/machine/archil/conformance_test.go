@@ -40,6 +40,9 @@ func TestConformance(t *testing.T) {
 	t.Run("retained-disk", func(t *testing.T) {
 		exerciseRetainedDisk(t, d.(*Driver))
 	})
+	t.Run("data-disk-vm", func(t *testing.T) {
+		exerciseDataDiskVM(t, d.(*Driver))
+	})
 	machinetest.Run(t, d, machinetest.Config{
 		CPUs:        2,
 		Memory:      2 << 30,

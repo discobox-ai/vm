@@ -76,9 +76,6 @@ func (d *Driver) hostHostname(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("archil: pool %s's host %s: %w", d.pool, d.host, err)
 	}
-	if err := hd.requireRoot(ctx, host.Name, sb); err != nil {
-		return "", err
-	}
 	t, err := d.api.mintToken(ctx, sb.ID, guest.ServicePort, peekLife)
 	if err != nil {
 		return "", fmt.Errorf("archil: pool %s's host %s: mint a port token for its hostname: %w", d.pool, d.host, err)
