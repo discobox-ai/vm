@@ -151,7 +151,9 @@ type instanceRecord struct {
 	// Upgrading is the root an unfinished upgrade gives the VM, written
 	// before the upgrade touches a disk and dropped once it is done. While
 	// it is set the VM does not boot or commit (Upgrade).
-	Upgrading *upgradeTarget `json:"upgrading,omitempty"`
+	LegacyData  json.RawMessage `json:"data,omitempty"`
+	LegacyCache json.RawMessage `json:"cache,omitempty"`
+	Upgrading   *upgradeTarget  `json:"upgrading,omitempty"`
 }
 
 // installingRecord is installing.json: the record of the VM an install is
@@ -342,7 +344,7 @@ func (d *Driver) spec(rec instanceRecord) (InstanceSpec, error) {
 	}
 	spec := InstanceSpec{
 		ID: rec.ID, Dir: d.machineDir(rec.ID), GuestOS: rec.GuestOS,
-		CacheDir: d.cacheDir(), Egress: rec.Egress, Data: rec.Data, Cache: rec.Cache,
+		CacheDir: d.cacheDir(), Egress: rec.Egress,
 		Forwards: rec.Forwards,
 	}
 	if d.hv.Chains() && rec.FromID != "" {
@@ -450,9 +452,6 @@ func (d *Driver) create(ctx context.Context, spec machine.InstanceSpec) (machine
 	if !d.hv.Capabilities().Fences(spec.Egress) {
 		return machine.Instance{}, fmt.Errorf("%s cannot fence an instance's egress to %q: %w", d.hv.Name(), spec.Egress.Allow, machine.ErrUnsupported)
 	}
-	if err := checkVolumes(d.hv, spec); err != nil {
-		return machine.Instance{}, err
-	}
 	rec := instanceRecord{
 		Pool: d.pool, ID: fsutil.RandomHex(6), Name: spec.Name, CPUs: spec.CPUs, Memory: spec.Memory,
 		Created: time.Now().UTC(), Forwards: spec.Forwards, Egress: spec.Egress,
@@ -477,9 +476,6 @@ func (d *Driver) create(ctx context.Context, spec machine.InstanceSpec) (machine
 			rec.FromPool = from.Pool
 		}
 	}
-	if spec.Data != nil {
-		rec.Data = &machine.DataVolume{Bytes: spec.Data.Bytes}
-	}
 	if err := d.claim(rec.Name, rec.ID); err != nil {
 		return machine.Instance{}, err
 	}
@@ -501,7 +497,7 @@ func (d *Driver) create(ctx context.Context, spec machine.InstanceSpec) (machine
 		hs.Chain = chain
 	}
 	if err == nil {
-		err = d.prepare(ctx, &rec.Instance, &hs, spec.Cache)
+		err = d.hv.Prepare(ctx, hs)
 	}
 	if err == nil {
 		// The record is the instance: until it is written, nothing lists it.
@@ -590,45 +586,6 @@ func (d *Driver) Install(ctx context.Context, spec machine.InstallSpec, name str
 	return rec.Instance, nil
 }
 
-// checkVolumes refuses a volume the hypervisor does not attach, and a cache
-// key that is not one.
-func checkVolumes(hv Hypervisor, spec machine.InstanceSpec) error {
-	caps := hv.Capabilities()
-	if spec.Data != nil && !caps.Attaches(machine.VolumeData) {
-		return fmt.Errorf("%s: a data volume: %w", hv.Name(), machine.ErrUnsupported)
-	}
-	if spec.Cache == nil {
-		return nil
-	}
-	if !caps.Attaches(machine.VolumeCache) {
-		return fmt.Errorf("%s: a cache volume: %w", hv.Name(), machine.ErrUnsupported)
-	}
-	return machine.ValidateCacheKey(spec.Cache.Key)
-}
-
-// prepare has the hypervisor make the instance's disk and volumes, its cache
-// volume cloned from its key's current generation. A generation removed
-// while it was cloned (a save moved the key) is retried once with the new
-// one.
-func (d *Driver) prepare(ctx context.Context, inst *machine.Instance, hs *InstanceSpec, cache *machine.CacheVolume) error {
-	if cache == nil {
-		return d.hv.Prepare(ctx, *hs)
-	}
-	for attempt := 0; ; attempt++ {
-		from, gen, err := d.cacheFrom(cache.Key)
-		if err != nil {
-			return err
-		}
-		inst.Cache = &machine.CacheVolume{Key: cache.Key, Bytes: cache.Bytes, Generation: gen}
-		hs.Cache, hs.CacheFrom = inst.Cache, from
-		err = d.hv.Prepare(ctx, *hs)
-		if err == nil || gen == "" || attempt > 0 || !d.generationGone(gen) {
-			return err
-		}
-		_ = d.hv.Destroy(ctx, *hs)
-	}
-}
-
 func (d *Driver) Instance(ctx context.Context, name string) (machine.Instance, error) {
 	if err := d.authorize(ctx); err != nil {
 		return machine.Instance{}, err
@@ -702,15 +659,25 @@ func (d *Driver) Destroy(ctx context.Context, inst machine.Instance) error {
 	} else if err != nil {
 		return err
 	}
+	if err := rec.requireRoot(); err != nil {
+		return err
+	}
 	if d.hv.Chains() {
 		if err := d.inUse(rec); err != nil {
+			return err
+		}
+	}
+	dir := d.instanceDir(inst.ID)
+	for _, name := range []string{"machine.next", "machine.old", "next.ready"} {
+		if _, err := os.Lstat(filepath.Join(dir, name)); err == nil {
+			return fmt.Errorf("instance %s has unfinished legacy root replacement files; export its workspace before removing it: %w", inst.Name, machine.ErrUnsupported)
+		} else if !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
 	}
 	if shim, err := d.openShim(inst.ID); err == nil {
 		_ = shim.kill(ctx)
 	}
-	dir := d.instanceDir(inst.ID)
 	if _, err := os.Stat(dir); errors.Is(err, fs.ErrNotExist) {
 		return d.release(inst)
 	}
@@ -738,18 +705,10 @@ func (d *Driver) Destroy(ctx context.Context, inst machine.Instance) error {
 	hs, err := d.spec(rec)
 	if err != nil {
 		// A chain whose base is gone: its disks are removed all the same.
-		hs = InstanceSpec{ID: rec.ID, Dir: d.machineDir(rec.ID), GuestOS: rec.GuestOS, Data: rec.Data, Cache: rec.Cache}
+		hs = InstanceSpec{ID: rec.ID, Dir: d.machineDir(rec.ID), GuestOS: rec.GuestOS}
 	}
 	if err := d.hv.Destroy(ctx, hs); err != nil {
 		return err
-	}
-	// The disks an interrupted upgrade left beside it.
-	for _, other := range []string{nextDir, oldDir} {
-		if _, err := os.Stat(filepath.Join(dir, other)); err == nil {
-			if err := d.hv.Destroy(ctx, d.upgradeSpec(rec, other, nil)); err != nil {
-				return err
-			}
-		}
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -898,11 +857,7 @@ func (d *Driver) boot(ctx context.Context, inst machine.Instance, opts machine.B
 	return admitted(m, release), nil
 }
 
-// Commit freezes the stopped VM in place: the hypervisor removes its volumes
-// and what only a running VM needs, and its record drops them, so its disk
-// is what VMs are created from. Nothing marks it committed: that is the
-// caller's to record. A hypervisor that does not report
-// Capabilities.Commit is refused, and the VM left as it was.
+// Commit freezes the stopped VM's root in place so it can be copied.
 func (d *Driver) Commit(ctx context.Context, inst machine.Instance) (machine.Instance, error) {
 	if err := d.authorizeInstance(ctx, inst); err != nil {
 		return machine.Instance{}, err
@@ -927,7 +882,6 @@ func (d *Driver) Commit(ctx context.Context, inst machine.Instance) (machine.Ins
 	if err := d.hv.Commit(ctx, hs); err != nil {
 		return machine.Instance{}, err
 	}
-	rec.Data, rec.Cache = nil, nil
 	if err := d.writeRecord(rec); err != nil {
 		return machine.Instance{}, err
 	}

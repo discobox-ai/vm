@@ -92,12 +92,6 @@ func TestEgressNeedsADriverThatFences(t *testing.T) {
 	}
 }
 
-// withFrom is opts, creating from the committed VM from.
-func withFrom(opts engine.CreateOptions, from string) engine.CreateOptions {
-	opts.From = from
-	return opts
-}
-
 // noCommit is a driver that does not report Capabilities.Commit, over one
 // that would commit, so a refusal proves the engine never asked it.
 type noCommit struct{ machine.Driver }
@@ -121,14 +115,14 @@ func TestCommitNeedsADriverThatCommits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	vm, err := e.Create(ctx, engine.CreateOptions{Name: "vm", Data: &machine.DataVolume{}})
+	vm, err := e.Create(ctx, engine.CreateOptions{Name: "vm"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := e.Commit(ctx, vm); !errors.Is(err, machine.ErrUnsupported) || !strings.Contains(err.Error(), "fake") {
 		t.Fatalf("commit on a driver that does not: %v, want ErrUnsupported naming the driver", err)
 	}
-	if got, err := e.Get(ctx, "vm"); err != nil || got.Data == nil {
+	if got, err := e.Get(ctx, "vm"); err != nil {
 		t.Fatalf("a refused commit changed the VM: %+v, %v", got, err)
 	}
 	if _, err := e.Create(ctx, engine.CreateOptions{Name: "copy", From: "vm"}); !errors.Is(err, machine.ErrUnsupported) {

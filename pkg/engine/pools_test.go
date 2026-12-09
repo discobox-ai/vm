@@ -89,14 +89,14 @@ func TestTheEmbedderReachesAcrossPools(t *testing.T) {
 		t.Fatalf("the sandbox did not reach the pool machine's agent through its forward; it read %q", out.String())
 	}
 
-	// An upgrade to no From takes the embedder's too.
-	kept, err := pool.Create(ctx, engine.CreateOptions{Name: "kept", Data: &machine.DataVolume{}})
+	// Root replacement must refuse even with an embedder's From.
+	kept, err := pool.Create(ctx, engine.CreateOptions{Name: "kept"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = pool.Remove(context.Background(), kept, true) })
-	if upgraded, err := pool.Upgrade(ctx, "kept", engine.UpgradeOptions{}); err != nil || upgraded.From != "darwin-base" || upgraded.FromPool != "server" {
-		t.Fatalf("an upgrade to the embedder's From: %+v, %v", upgraded, err)
+	if _, err := pool.Upgrade(ctx, kept.Name, engine.UpgradeOptions{}); !errors.Is(err, machine.ErrUnsupported) {
+		t.Fatalf("an upgrade to the embedder's From: %v", err)
 	}
 
 	// What a pool asks names its own pool's VMs alone: the base is not one.

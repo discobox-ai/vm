@@ -77,6 +77,7 @@ func (d *Driver) checkName(name string) error {
 // sandbox also names the sandbox it replaces, and is not the VM while that
 // one lives (§3). Archil sets labels only when it makes a sandbox.
 const (
+	labelRootOnly = "ai.discobox.vm.root-only"
 	labelPool     = "ai.discobox.vm.pool"
 	labelInstance = "ai.discobox.vm.instance"
 	labelFrom     = "ai.discobox.vm.from"
@@ -86,7 +87,7 @@ const (
 // labels are the labels of the sandbox of a VM spec makes. A pool and a VM
 // name are within Archil's 63 characters of a value, and of its alphabet.
 func (d *Driver) labels(spec machine.InstanceSpec) map[string]string {
-	labels := map[string]string{labelPool: d.pool, labelInstance: spec.Name}
+	labels := map[string]string{labelPool: d.pool, labelInstance: spec.Name, labelRootOnly: "true"}
 	if spec.From != nil {
 		labels[labelFrom] = spec.From.Name
 	}

@@ -13,7 +13,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"net"
 	"os"
 	"os/exec"
@@ -121,8 +120,8 @@ func (d *Hypervisor) Capabilities() machine.Capabilities {
 		Commit:      true,
 		Pause:       !d.NoPause,
 		Keys:        machine.KeyCapabilities{Mode: machine.KeysIssue, Scope: machine.ScopePool},
-		Volumes:     []machine.Volume{machine.VolumeData, machine.VolumeCache},
-		MaxRunning:  d.MaxRunning,
+
+		MaxRunning: d.MaxRunning,
 		// URLs are local's, from SharesLoopback.
 	}
 	if d.NoCommit {
@@ -157,44 +156,6 @@ const (
 )
 
 func rootfs(dir string) string { return filepath.Join(dir, rootfsName) }
-
-// cacheName is the directory of a generation SaveCache writes.
-const cacheName = "cache"
-
-// volume is where a fake guest's volume is: a directory in its root at the
-// guest's machine.VolumePath, which Commit leaves out of the image. Bytes
-// are a hint: a directory has no size.
-func volume(inst local.InstanceSpec, v machine.Volume) string {
-	return guest.Resolve(rootfs(inst.Dir), machine.VolumePath(inst.GuestOS, v))
-}
-
-// prepareVolumes makes the instance's volumes in its root: empty, whatever
-// the image holds at their paths, and the cache a copy of its generation.
-func prepareVolumes(inst local.InstanceSpec) error {
-	if inst.Data != nil {
-		if err := freshDir(volume(inst, machine.VolumeData)); err != nil {
-			return err
-		}
-	}
-	if inst.Cache == nil {
-		return nil
-	}
-	dir := volume(inst, machine.VolumeCache)
-	if err := freshDir(dir); err != nil {
-		return err
-	}
-	if inst.CacheFrom == nil {
-		return nil
-	}
-	return fsutil.CopyTree(filepath.Join(inst.CacheFrom.Dir, cacheName), dir)
-}
-
-func freshDir(dir string) error {
-	if err := os.RemoveAll(dir); err != nil {
-		return err
-	}
-	return os.MkdirAll(dir, 0o755)
-}
 
 // Install creates an empty root. The media is not read; it is recorded, so a
 // test can see what the spec asked for, and resolved to FakeRelease, as a
@@ -252,12 +213,12 @@ func (d *Hypervisor) Prepare(_ context.Context, inst local.InstanceSpec) error {
 		if err := os.WriteFile(filepath.Join(rootfs(inst.Dir), markerName), []byte(marker), 0o644); err != nil { //nolint:gosec // G306: the fake guest's marker, no secrets
 			return err
 		}
-		return prepareVolumes(inst)
+		return nil
 	}
 	if err := fsutil.CopyTree(rootfs(inst.Parent().Dir), rootfs(inst.Dir)); err != nil {
 		return err
 	}
-	return prepareVolumes(inst)
+	return nil
 }
 
 func (d *Hypervisor) Boot(ctx context.Context, inst local.InstanceSpec, opts local.BootOptions) (local.VM, error) {
@@ -344,54 +305,12 @@ listening:
 // and its mount point stays, as an empty directory a real driver's would.
 // What only a running guest needs goes too.
 func (d *Hypervisor) Commit(_ context.Context, inst local.InstanceSpec) error {
-	for v, attached := range map[machine.Volume]bool{machine.VolumeData: inst.Data != nil, machine.VolumeCache: inst.Cache != nil} {
-		if attached {
-			if err := freshDir(volume(inst, v)); err != nil {
-				return err
-			}
-		}
-	}
 	for _, name := range []string{addrName, hostPortsName, pausedName} {
 		if err := os.RemoveAll(filepath.Join(inst.Dir, name)); err != nil {
 			return err
 		}
 	}
 	return nil
-}
-
-// MoveVolumes renames each of the instance's volumes from its old root into
-// its new one, over whatever the new root holds at its path (a committed
-// VM's empty mount point). A volume already moved is kept.
-func (d *Hypervisor) MoveVolumes(_ context.Context, from, to local.InstanceSpec) error {
-	for v, attached := range map[machine.Volume]bool{machine.VolumeData: from.Data != nil, machine.VolumeCache: from.Cache != nil} {
-		if !attached {
-			continue
-		}
-		src, dst := volume(from, v), volume(to, v)
-		if _, err := os.Lstat(src); errors.Is(err, fs.ErrNotExist) {
-			if _, err := os.Lstat(dst); err == nil {
-				continue
-			}
-			return fmt.Errorf("fake: the %s volume is in neither the old root nor the new one", v)
-		} else if err != nil {
-			return err
-		}
-		if err := os.RemoveAll(dst); err != nil {
-			return err
-		}
-		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-			return err
-		}
-		if err := os.Rename(src, dst); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// SaveCache copies the instance's cache volume into the generation dst.
-func (d *Hypervisor) SaveCache(_ context.Context, inst local.InstanceSpec, dst local.Layer) error {
-	return fsutil.CopyTree(volume(inst, machine.VolumeCache), filepath.Join(dst.Dir, cacheName))
 }
 
 func (d *Hypervisor) Destroy(_ context.Context, inst local.InstanceSpec) error {

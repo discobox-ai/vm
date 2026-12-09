@@ -12,7 +12,7 @@ func TestPoolResources(t *testing.T) {
 	f := newFakeAPI(t, t.TempDir())
 	f.pageSize = 1
 
-	prior := f.driver(t, "checks", "debian:sid", true)
+	prior := f.driver(t, "checks", "debian:sid")
 	vm, err := prior.Create(ctx, machine.InstanceSpec{Name: "web"})
 	if err != nil {
 		t.Fatal(err)
@@ -27,12 +27,12 @@ func TestPoolResources(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	other := f.driver(t, "checks-other", "debian:sid", true)
-	unrelated, err := other.Create(ctx, machine.InstanceSpec{Name: "web", Data: &machine.DataVolume{}})
+	other := f.driver(t, "checks-other", "debian:sid")
+	unrelated, err := other.Create(ctx, machine.InstanceSpec{Name: "web"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	fresh := f.driver(t, "checks", "", false)
+	fresh := f.driver(t, "checks", "")
 	items, err := fresh.PoolResources(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -55,10 +55,10 @@ func TestPoolResources(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if items, err := fresh.PoolResources(ctx); err != nil || len(items) != 0 {
+	if items, err := fresh.PoolResources(ctx); err != nil || len(items) != 1 || items[0].ID != orphan {
 		t.Fatalf("resources after cleanup = %+v, %v", items, err)
 	}
-	if vm, err := other.Instance(ctx, "web"); err != nil || vm.ID != unrelated.ID || vm.Data == nil {
+	if vm, err := other.Instance(ctx, "web"); err != nil || vm.ID != unrelated.ID {
 		t.Fatalf("other pool VM = %+v, %v", vm, err)
 	}
 }

@@ -6,18 +6,14 @@
 // daemon keeps /var/lib/docker:
 //
 //	instances/<id>/machine/          the hypervisor's VM (InstanceSpec.Dir)
-//	instances/<id>/machine.next/     its new disk, while an upgrade makes it
-//	instances/<id>/machine.old/      its old disk, while an upgrade removes it
 //	instances/<id>/instance.json     the VM: pool, name, from, size
 //	instances/<id>/installing.json   its record, while an install makes it
 //	instances/<id>/shim.json         its shim, while one holds it
 //	instances/.names/<pool>/<name> the name's claim, holding the ID
-//	caches/<pool>/<key>.json      a cache key: its current generation
-//	caches/generations/<id>/payload/ a cache generation's volume (Layer.Dir)
 //	cache/<hypervisor>/              media the hypervisor downloads
 //
 // A committed VM (ADR 26-11-03-606) is its record and its disk, left where
-// it is, with its volumes gone; that it is committed is the caller's to
+// it is; that it is committed is the caller's to
 // record. Nothing is kept anywhere else, and nothing needs a
 // lock: a record is replaced by a rename, and a name is claimed by creating
 // its file exclusively.
@@ -83,15 +79,6 @@ type InstanceSpec struct {
 	// hypervisor that must map a guest port to the host before its VM starts
 	// (libkrun) maps each one's Port at every boot (ADR 26-11-03-247).
 	Forwards []machine.Forward
-	// Data and Cache are the instance's volumes, which its record keeps:
-	// nil is none. Prepare makes them, at the guest's machine.VolumePath;
-	// Commit removes them; Destroy removes them.
-	Data  *machine.DataVolume
-	Cache *machine.CacheVolume
-	// CacheFrom is the generation Prepare clones the cache volume from, a
-	// directory SaveCache wrote; nil is an empty volume. Only Prepare is
-	// given it.
-	CacheFrom *Layer
 }
 
 // Parent is the committed VM the instance is a copy of. A fresh VM has
@@ -147,23 +134,11 @@ type Hypervisor interface {
 	// answer. The returned machine lives until it powers off or is killed; it
 	// is not bound to ctx, which only bounds starting it.
 	Boot(ctx context.Context, inst InstanceSpec, opts BootOptions) (VM, error)
-	// Commit freezes a stopped instance in place: it removes the instance's
-	// volumes and whatever only a running VM needs, and leaves inst.Dir a
+	// Commit freezes a stopped instance in place: it removes what
+	// only a running VM needs and leaves inst.Dir a
 	// disk that Prepare copies from (Layer{ID: inst.ID, Dir: inst.Dir}).
 	// The caller never boots it again; a boot of it may fail.
 	Commit(ctx context.Context, inst InstanceSpec) error
-	// MoveVolumes moves a stopped instance's volumes from its old disk, in
-	// from.Dir, to its new one, in to.Dir, which Prepare made with no
-	// volumes, each at the guest's machine.VolumePath (machine.Driver's
-	// Upgrade). An upgrade interrupted at any step calls it again, so it
-	// moves what is left and keeps what has moved. A hypervisor that does
-	// not list machine.VolumeData returns machine.ErrUnsupported.
-	MoveVolumes(ctx context.Context, from, to InstanceSpec) error
-	// SaveCache writes a stopped instance's cache volume into dst.Dir, as a
-	// generation a later Prepare clones (InstanceSpec.CacheFrom). The
-	// instance keeps its volume. A hypervisor that does not list
-	// machine.VolumeCache returns machine.ErrUnsupported.
-	SaveCache(ctx context.Context, inst InstanceSpec, dst Layer) error
 	// Destroy removes everything Prepare and Boot created for the instance.
 	Destroy(ctx context.Context, inst InstanceSpec) error
 	// View opens a window on running machine m's desktop in this process

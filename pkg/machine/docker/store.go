@@ -177,7 +177,6 @@ func (d *Driver) instance(c containerInfo) machine.Instance {
 	inst.Created, _ = time.Parse(time.RFC3339Nano, c.Created)
 	inst.CPUs, _ = strconv.Atoi(labels[labelCPUs])
 	inst.Memory, _ = strconv.ParseUint(labels[labelMemory], 10, 64)
-	volumesOf(&inst, labels)
 	return inst
 }
 

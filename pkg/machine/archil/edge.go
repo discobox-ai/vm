@@ -363,6 +363,9 @@ func (d *Driver) mintService(ctx context.Context, inst machine.Instance) (machin
 	if err != nil {
 		return machine.Service{}, "", "", fmt.Errorf("archil: %s's service: %w", inst.Name, err)
 	}
+	if err := d.requireRoot(ctx, inst.Name, sb); err != nil {
+		return machine.Service{}, "", "", err
+	}
 	p, err := d.api.network(ctx, sb.ID)
 	if err != nil {
 		return machine.Service{}, "", "", fmt.Errorf("archil: %s's service: %w", inst.Name, err)

@@ -100,12 +100,6 @@ func (*Hypervisor) Commit(_ context.Context, inst local.InstanceSpec) error {
 	return freezeLayer(bundle(inst.Dir), inst.GuestOS)
 }
 
-// MoveVolumes is unsupported: vz attaches no volume yet, so it upgrades
-// no VM (ADR 26-11-03-782).
-func (*Hypervisor) MoveVolumes(context.Context, local.InstanceSpec, local.InstanceSpec) error {
-	return fmt.Errorf("vz: an upgrade: %w", machine.ErrUnsupported)
-}
-
 // Release is the macOS version and build a macOS VM was installed from,
 // which its bundle's vz.json records and every clone of it copies; nil for a
 // Linux guest or a bundle that records none.
@@ -115,11 +109,6 @@ func (*Hypervisor) Release(vm local.Layer) *machine.Release {
 		return nil
 	}
 	return &machine.Release{Version: m.MacOSVersion, Build: m.BuildVersion}
-}
-
-// SaveCache is unsupported: vz attaches no volume yet (ADR 26-11-02-180).
-func (*Hypervisor) SaveCache(context.Context, local.InstanceSpec, local.Layer) error {
-	return fmt.Errorf("vz: a cache volume: %w", machine.ErrUnsupported)
 }
 
 func (*Hypervisor) Destroy(_ context.Context, inst local.InstanceSpec) error {

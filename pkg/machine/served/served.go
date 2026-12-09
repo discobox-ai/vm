@@ -152,8 +152,6 @@ const (
 	FieldNetworks Field = "networks"
 	// FieldEgress is InstanceSpec.Egress.
 	FieldEgress Field = "egress"
-	// FieldData is InstanceSpec.Data.
-	FieldData Field = "data"
 	// FieldURLs is InstanceSpec.URLs, for a URL the driver gives or withholds
 	// as asked (machine.URLOptional). A request of a URL it gives never or
 	// always is met or refused on the client (URLRequests.Check), and is
@@ -167,7 +165,7 @@ const (
 // Fields is every field a create can carry. A cache volume is not one:
 // caches are not served.
 var Fields = []Field{
-	FieldFrom, FieldCPUs, FieldMemory, FieldForwards, FieldBare, FieldNetworks, FieldEgress, FieldData, FieldURLs,
+	FieldFrom, FieldCPUs, FieldMemory, FieldForwards, FieldBare, FieldNetworks, FieldEgress, FieldURLs,
 }
 
 // ErrRefused reports a call, or a field of one, that the embedder's
@@ -218,7 +216,6 @@ type createRequest struct {
 	Bare     bool                 `json:"bare,omitempty"`
 	Networks []string             `json:"networks,omitempty"`
 	Egress   *machine.Egress      `json:"egress,omitempty"`
-	Data     *machine.DataVolume  `json:"data,omitempty"`
 	URLs     *machine.URLRequests `json:"urls,omitempty"`
 	// Start asks for the VM running when the create returns
 	// (InstanceSpec.Start), which OpStart allows, as a start does: it is
@@ -241,7 +238,6 @@ func (r createRequest) set() []Field {
 	add(FieldBare, r.Bare)
 	add(FieldNetworks, len(r.Networks) > 0)
 	add(FieldEgress, r.Egress != nil)
-	add(FieldData, r.Data != nil)
 	add(FieldURLs, r.URLs != nil)
 	return set
 }

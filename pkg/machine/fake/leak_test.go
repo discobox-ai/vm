@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -60,14 +59,6 @@ func (d *failingDestroy) Destroy(ctx context.Context, inst machine.Instance) err
 	return d.Driver.Destroy(ctx, inst)
 }
 
-func (d *failingDestroy) DeleteCache(ctx context.Context, key string) error {
-	caches, err := d.Caches(ctx)
-	if err == nil && slices.ContainsFunc(caches, func(c machine.Cache) bool { return c.Key == key }) && d.refuse("cache "+key) {
-		return errHeldOpen
-	}
-	return d.Driver.DeleteCache(ctx, key)
-}
-
 // TestConformanceFailsWhenItLeavesAVMBehind runs the suite, in a process of
 // its own since it must fail, on a driver whose removals from cleanups fail
 // once: the suite fails naming each VM it left, and removes them all before
@@ -107,9 +98,6 @@ func TestConformanceFailsWhenItLeavesAVMBehind(t *testing.T) {
 			t.Errorf("the failed suite does not say %q:\n%s", want, out)
 		}
 	}
-	if !strings.Contains(string(out), "the suite left cache conformance-") {
-		t.Errorf("the failed suite names no cache it left behind:\n%s", out)
-	}
 	// Then the suite removed it all: both pools and the caches are empty.
 	d := newLeakDriver(t, dir, agent, nil)
 	pools := []machine.Driver{d}
@@ -135,13 +123,7 @@ func TestConformanceFailsWhenItLeavesAVMBehind(t *testing.T) {
 			t.Errorf("the suite left %s in pool %s once it ended", inst.Name, inst.Pool)
 		}
 	}
-	caches, err := d.Caches(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, c := range caches {
-		t.Errorf("the suite left cache %s once it ended", c.Key)
-	}
+
 }
 
 // leakingSuite is the suite, run in the child process.

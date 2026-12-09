@@ -285,8 +285,6 @@ type hostConfig struct {
 	// PortBindings publishes container ports on the daemon's host, keyed as
 	// ExposedPorts is.
 	PortBindings map[string][]portBinding `json:"PortBindings,omitempty"`
-	// Mounts are the directories and named volumes the container mounts.
-	Mounts []mount `json:"Mounts,omitempty"`
 	// Binds are host directories mounted the legacy way, which the daemon
 	// makes where they are missing.
 	Binds []string `json:"Binds,omitempty"`
@@ -294,37 +292,6 @@ type hostConfig struct {
 	NetworkMode string `json:"NetworkMode,omitempty"`
 }
 
-// mount is a host directory or a named volume mounted in a container.
-type mount struct {
-	Type     string `json:"Type"`
-	Source   string `json:"Source"`
-	Target   string `json:"Target"`
-	ReadOnly bool   `json:"ReadOnly,omitempty"`
-	// VolumeOptions.NoCopy keeps the daemon from filling an empty volume
-	// with what the image holds at its mount point.
-	VolumeOptions *struct {
-		NoCopy bool `json:"NoCopy"`
-	} `json:"VolumeOptions,omitempty"`
-}
-
-// volumeMount mounts the named volume at target, never filled from the
-// image.
-func volumeMount(name, target string, readOnly bool) mount {
-	m := mount{Type: "volume", Source: name, Target: target, ReadOnly: readOnly}
-	m.VolumeOptions = &struct {
-		NoCopy bool `json:"NoCopy"`
-	}{NoCopy: true}
-	return m
-}
-
-// bindMount mounts the daemon host's directory dir at target. The
-// directory must exist.
-func bindMount(dir, target string) mount {
-	return mount{Type: "bind", Source: dir, Target: target}
-}
-
-// portBinding is one host address a container port is published on. An empty
-// HostPort has the daemon pick a free one at every start.
 type portBinding struct {
 	HostIP   string `json:"HostIp"`
 	HostPort string `json:"HostPort"`
@@ -471,84 +438,6 @@ func (a *api) putArchive(ctx context.Context, id, dir string, tarball io.Reader)
 	}
 	resp.Body.Close()
 	return nil
-}
-
-// volumeInfo is a named volume, as the daemon lists it.
-type volumeInfo struct {
-	Name      string            `json:"Name"`
-	Labels    map[string]string `json:"Labels"`
-	CreatedAt string            `json:"CreatedAt"`
-}
-
-// volumes lists the named volumes carrying every label of labels.
-func (a *api) volumes(ctx context.Context, labels map[string]string) ([]volumeInfo, error) {
-	var filter []string
-	for _, key := range sortedKeys(labels) {
-		filter = append(filter, key+"="+labels[key])
-	}
-	q := url.Values{}
-	if len(filter) > 0 {
-		raw, err := json.Marshal(map[string][]string{"label": filter})
-		if err != nil {
-			return nil, err
-		}
-		q.Set("filters", string(raw))
-	}
-	var out struct {
-		Volumes []volumeInfo `json:"Volumes"`
-	}
-	return out.Volumes, a.call(ctx, http.MethodGet, "/volumes", q, nil, &out)
-}
-
-// removeVolume removes a named volume. One already gone is not an error; one
-// a container mounts is a conflict.
-func (a *api) removeVolume(ctx context.Context, name string) error {
-	err := a.call(ctx, http.MethodDelete, "/volumes/"+name, nil, nil, nil)
-	if isNotFound(err) {
-		return nil
-	}
-	return err
-}
-
-// rename renames a container.
-func (a *api) rename(ctx context.Context, id, name string) error {
-	return a.call(ctx, http.MethodPost, "/containers/"+id+"/rename", url.Values{"name": {name}}, nil, nil)
-}
-
-// output returns all of a stopped container's stdout and stderr, apart.
-func (a *api) output(ctx context.Context, id string) (string, string, error) {
-	resp, err := a.do(ctx, http.MethodGet, "/containers/"+id+"/logs", url.Values{"stdout": {"1"}, "stderr": {"1"}}, nil, "")
-	if err != nil {
-		return "", "", err
-	}
-	defer resp.Body.Close()
-	var stdout, stderr bytes.Buffer
-	err = demux(bufio.NewReader(resp.Body), &stdout, &stderr)
-	return stdout.String(), stderr.String(), err
-}
-
-// importImage makes the image repo:tag of a tar stream of its files,
-// following the progress stream to the end, as pull does.
-func (a *api) importImage(ctx context.Context, repo, tag string, tarball io.Reader) error {
-	resp, err := a.do(ctx, http.MethodPost, "/images/create", url.Values{"fromSrc": {"-"}, "repo": {repo}, "tag": {tag}}, tarball, "application/x-tar")
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	dec := json.NewDecoder(resp.Body)
-	for {
-		var msg struct {
-			Error string `json:"error"`
-		}
-		if err := dec.Decode(&msg); errors.Is(err, io.EOF) {
-			return nil
-		} else if err != nil {
-			return fmt.Errorf("docker: import %s:%s: %w", repo, tag, err)
-		}
-		if msg.Error != "" {
-			return fmt.Errorf("docker: import %s:%s: %s", repo, tag, msg.Error)
-		}
-	}
 }
 
 // logs returns the tail of a stopped container's output.

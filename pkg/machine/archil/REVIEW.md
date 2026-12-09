@@ -2,8 +2,7 @@
 
 - **Every Archil listing is read to its last page.** `GET /api/disks` pages
   by `nextCursor`, and a listing read short is a failed one that reads as
-  success: a VM's data disk on page two would be missed by Destroy and
-  Commit, and left billed. `GET /api/sandboxes` is followed the same way,
+  success: an inventory that ends early misses retained disks. `GET /api/sandboxes` is followed the same way,
   though Archil sends every sandbox at once today, and a cursor that comes
   back again fails the listing rather than end it. The fake API pages both
   two at a time under the conformance suite. A lookup of one name uses
@@ -60,23 +59,11 @@
   directories out and `copyin.Script` makes the missing ones itself; a
   change to either keeps `pkg/machine/copyin`'s kill test passing, with
   BusyBox too.
-- **A data disk with no sandbox is a leftover, never a VM.** An upgrade
-  makes its new sandbox before it deletes the old, so no VM is ever its disk
-  alone; a create that finds the disk of its name there (Archil's 200, not
-  201) deletes it and makes it again (`makeDataDisk`), so a new VM never
-  mounts a removed one's data. Make a data disk only once no sandbox but the
-  create's own is the VM, with one exception: a fresh VM asked to start
-  mounts a disk at its sandbox's create, so it makes the disk before it
-  holds the name, and it may use only a disk Archil made for it (201). A
-  200 there may be another create's disk, mounted and written, and is never
-  deleted from that path: the create falls back to sandbox first. A review
-  of this flagged the first version, which deleted it.
-- **A create with no data volume clears its name's disk too.** A VM has a
-  data disk if one of its name is there, so a create that asks for none,
-  which is every create with `dataDisk` off, deletes a disk of its name once
-  its sandbox holds the name: else a disk an `rm` failed to delete is the
-  new VM's, mounted at its next start and accepted by `Upgrade`. A review
-  of ADR 26-11-28-860's first version flagged it.
+- **A legacy disk is inventory only.** The driver never attaches or
+  deletes a disk during create, start or cleanup. Identify new root-only
+  sandboxes by their label, so a retained disk of the same name cannot
+  change their lifecycle. Keep destructive operations blocked for legacy
+  sandboxes until their data has been migrated.
 - **The gated tests build the driver too.** A change to how the fake's
   driver is made (`fakeAPI.driver`), or to what `Create` accepts, is run
   through `go tool task test:archil:container` as well: CI skips

@@ -3,7 +3,6 @@ package docker
 import (
 	"encoding/json"
 	"errors"
-	"path"
 	"path/filepath"
 	"strings"
 
@@ -25,9 +24,6 @@ type Config struct {
 	// Host is the Docker daemon (HostDaemon): unix://PATH or
 	// tcp://HOST:PORT without TLS. Empty is defaultHost.
 	Host string `json:"host,omitempty"`
-	// Root is where the driver keeps volumes and caches on the daemon's
-	// host (ADR 26-11-03-782). Empty is DefaultRoot.
-	Root string `json:"root,omitempty"`
 	// Agent is the disco-vm binary, built for linux and the daemon's CPU,
 	// that Create puts in a base's image, as an absolute path. The command
 	// line sets it to itself on a linux host, and to the one it carries on
@@ -46,8 +42,6 @@ func Definition() machine.Definition {
 		ConfigFields: []machine.ConfigField{
 			{Key: "host", Label: "Docker Host", Type: machine.ConfigString, Env: HostEnv, Default: defaultHost, Privileged: true,
 				Description: "The Docker daemon: unix://PATH, or tcp://HOST:PORT without TLS (the driver sends it no key). Docker contexts, ssh://, and TLS are not read."},
-			{Key: "root", Label: "Root", Type: machine.ConfigString, Env: RootEnv, Default: DefaultRoot, Advanced: true, Privileged: true,
-				Description: "The absolute directory on the daemon's host where the driver keeps VMs' data volumes and caches, which guests mount."},
 			{Key: "agent", Label: "Agent", Type: machine.ConfigString, Env: AgentEnv, Advanced: true, Privileged: true, AgentOS: machine.Linux,
 				Description: "The absolute path of the static linux disco-vm, for the daemon's CPU, that Create puts in a base's image; the command line sets it to itself on linux, and to the one it carries on another host."},
 		},
@@ -62,15 +56,8 @@ func decode(config json.RawMessage) (Config, error) {
 	if cfg.Host == "" {
 		cfg.Host = defaultHost
 	}
-	if cfg.Root == "" {
-		cfg.Root = DefaultRoot
-	}
 	if !strings.HasPrefix(cfg.Host, "unix://") && !strings.HasPrefix(cfg.Host, "tcp://") {
 		return cfg, errors.New("docker: configuration: host: only unix:// and tcp:// (without TLS) are supported")
-	}
-	// The daemon's host is linux, whatever this one is.
-	if !path.IsAbs(cfg.Root) {
-		return cfg, errors.New("docker: configuration: root: not an absolute path")
 	}
 	if cfg.Agent != "" && !filepath.IsAbs(cfg.Agent) {
 		return cfg, errors.New("docker: configuration: agent: not an absolute path")

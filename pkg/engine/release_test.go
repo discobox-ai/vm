@@ -45,7 +45,7 @@ func TestInstallRecordsItsRelease(t *testing.T) {
 	} else {
 		has("the install, found again", got, &want)
 	}
-	one, err := e.Create(ctx, engine.CreateOptions{From: "base", Name: "one", Data: &machine.DataVolume{}})
+	one, err := e.Create(ctx, engine.CreateOptions{From: "base", Name: "one"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,24 +60,4 @@ func TestInstallRecordsItsRelease(t *testing.T) {
 		t.Fatal(err)
 	}
 	has("a VM of the committed copy", two, &want)
-	fresh, err := e.Create(ctx, engine.CreateOptions{Name: "fresh", Data: &machine.DataVolume{}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	has("a fresh VM", fresh, nil)
-	upgraded, err := e.Upgrade(ctx, "fresh", engine.UpgradeOptions{From: "base"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	has("a fresh VM upgraded to the install", upgraded, &want)
-	if got, err := e.Get(ctx, "fresh"); err != nil {
-		t.Fatal(err)
-	} else {
-		has("the upgraded VM, found again", got, &want)
-	}
-	back, err := e.Upgrade(ctx, "fresh", engine.UpgradeOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	has("a VM upgraded to a fresh root", back, nil)
 }

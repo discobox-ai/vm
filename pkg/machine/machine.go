@@ -222,10 +222,6 @@ type Capabilities struct {
 	// list beyond them, and EgressCloseDNS, either with no resolver
 	// answering (Egress.CloseDNS). Empty is none at all.
 	Egress []EgressFence `json:"egress,omitempty"`
-	// Volumes is every volume the driver attaches to an instance
-	// (InstanceSpec.Data, InstanceSpec.Cache), mounted at VolumePath. Empty
-	// is none.
-	Volumes []Volume `json:"volumes,omitempty"`
 	// URLs is which of a service's URLs the driver gives an instance: never,
 	// when asked (it can give one and withhold one), or always
 	// (InstanceSpec.URLs).
@@ -394,9 +390,6 @@ func (r URLRequests) Check(caps URLCapabilities) error {
 	}
 	return nil
 }
-
-// Attaches reports whether the driver attaches the volume v.
-func (c Capabilities) Attaches(v Volume) bool { return slices.Contains(c.Volumes, v) }
 
 // EgressFence is a kind of fence a driver holds (Capabilities.Egress).
 type EgressFence string
@@ -760,12 +753,6 @@ type InstanceSpec struct {
 	// provider's default. It is the spec's, never a committed VM's. A driver that
 	// does not hold the fence asked for (Capabilities.Fences) refuses it.
 	Egress *Egress
-	// Data is the instance's data volume, and Cache its cache volume; nil is
-	// none. A driver that does not list the volume in
-	// Capabilities.Volumes refuses it. Neither is ever part of a committed
-	// VM.
-	Data  *DataVolume
-	Cache *CacheVolume
 	// Start asks Create to return the VM running, as Start with these
 	// options would, so a provider that runs what it makes is never
 	// stopped only to be started (ADR 26-11-23-458); nil returns it
@@ -849,10 +836,6 @@ type Instance struct {
 	// Egress is the fence the provider holds, as InstanceSpec's: nil is
 	// none.
 	Egress *Egress `json:"egress,omitempty"`
-	// Data and Cache are its volumes, as the provider reports them; Cache
-	// says which generation it was cloned from. A committed VM has neither.
-	Data  *DataVolume  `json:"data,omitempty"`
-	Cache *CacheVolume `json:"cache,omitempty"`
 	// Release is the guest OS release an install resolved its media to,
 	// carried by every VM created from it or upgraded to it, so an embedder
 	// can key a base on it (discobox ADR 26-10-09-106 §5): what `latest`
@@ -1107,21 +1090,16 @@ type Driver interface {
 	// driver that does not report Capabilities.Commit, a From or a Forward
 	// of another pool on a driver that does not list AcrossPools, and a
 	// fresh VM on a driver with no base, are ErrUnsupported, and make
-	// nothing. Its data
-	// volume is made empty, and its cache volume a clone of the key's
-	// current generation.
+	// nothing. Its workspace is on its root.
 	Create(ctx context.Context, spec InstanceSpec) (Instance, error)
 	// Instance is the pool's VM of a name, committed or not, or
 	// ErrNotFound.
 	Instance(ctx context.Context, name string) (Instance, error)
 	// Instances lists the pool's VMs, committed or not.
 	Instances(ctx context.Context) ([]Instance, error)
-	// Destroy removes a VM and everything made for it, its volumes
-	// included, stopping it first if it runs: nothing else removes a data
-	// volume but Commit (ADR 26-11-03-782). One already gone is not an
-	// error. A driver whose copies chain below the seam (hcs) refuses, with
-	// ErrInUse, a VM that a VM created from it still needs, and removes
-	// nothing; elsewhere a VM created from one outlives it.
+	// Destroy removes the VM, stopping it first if it runs. One already
+	// gone is not an error. A driver whose copies chain refuses a VM a
+	// copy still needs with ErrInUse. Legacy disks require migration.
 	Destroy(ctx context.Context, inst Instance) error
 
 	// Boot starts a stopped VM in this process and returns once its guest
@@ -1174,34 +1152,11 @@ type Driver interface {
 	// other does (Shutdown without reboot, Kill, Done); its other guest
 	// operations and Dial return ErrStale.
 	Attach(ctx context.Context, inst Instance) (Machine, error)
-	// Commit freezes a stopped VM under its name for copying, and returns it
-	// (ADR 26-11-03-606): its data volume and cache clone are removed, and
-	// its disk is what VMs are created from. A running VM is refused. The
-	// caller records that it is committed and never starts it again: a
-	// driver whose provider keeps a committed VM apart (docker's image,
-	// boxd's snapshot) refuses to, and one that cannot tell (Archil) does
-	// not. A driver that does not report Capabilities.Commit returns
-	// ErrUnsupported and leaves the VM as it was, running or stopped, with
-	// its volumes (ADR 26-11-03-868).
+	// Commit freezes a stopped VM under its name so its root can be copied.
+	// A driver without Capabilities.Commit refuses with ErrUnsupported.
+	// The caller records the commit and never starts that VM again.
 	Commit(ctx context.Context, inst Instance) (Instance, error)
-	// Upgrade gives stopped VM inst a new root disk: a copy of the committed
-	// VM from, or, where from is nil, a fresh one from the driver's base
-	// (ADR 26-11-03-782). The VM keeps its name, its data volume and its
-	// cache clone as they are, and what its spec set (CPUs, Memory,
-	// Forwards, Bare, Networks, Egress). Its old root is removed. It
-	// returns the VM as the provider now has it, whose ID, From, and
-	// Created may differ; an Instance from before still names it.
-	//
-	// It refuses, changing nothing, a running VM; a from whose guest OS is
-	// not the VM's, that the provider no longer has (ErrNotFound), or that
-	// is running; a fresh root on a driver with no base, a from on a driver
-	// that does not report Capabilities.Commit, a from of another pool on a
-	// driver that does not list AcrossPools, and any upgrade on a driver
-	// that does not list VolumeData (ErrUnsupported); and a from of another
-	// pool to a caller with a key the driver issued (ErrUnauthorized). An upgrade
-	// interrupted at any step leaves the VM listed under its name with its
-	// data volume: Upgrade again with the same from finishes it, Destroy
-	// removes it, and Boot and Start refuse it until one of them has.
+	// Upgrade refuses a root replacement that would discard the workspace.
 	Upgrade(ctx context.Context, inst Instance, from *Instance) (Instance, error)
 	// View opens a window in this process on running inst's desktop,
 	// titled title, and returns once someone closes it, ctx is done, or the
@@ -1232,22 +1187,6 @@ type Driver interface {
 	// URLCapabilities.Credential mints a credential at each call, so only a
 	// caller that means to reach the service calls it.
 	Service(ctx context.Context, inst Instance) (Service, error)
-
-	// Caches lists the pool's cache keys, each with its current
-	// generation. A driver that does not list VolumeCache lists none.
-	Caches(ctx context.Context) ([]Cache, error)
-	// SaveCache snapshots stopped inst's cache volume as a new generation
-	// and points save.Key at it, keeping the instance and its volume. A
-	// guarded save whose key does not hold the generation it expects is
-	// ErrCacheMoved, and saves nothing. The key's old generation is removed
-	// once nothing needs it. A driver that does not list VolumeCache returns
-	// ErrUnsupported.
-	SaveCache(ctx context.Context, inst Instance, save CacheSave) (Cache, error)
-	// DeleteCache drops a cache key and the generations nothing else needs.
-	// A key already gone is not an error. A driver that does not list
-	// VolumeCache returns ErrUnsupported.
-	DeleteCache(ctx context.Context, key string) error
-
 	// IssueKey makes the narrowest key the driver can for another host to
 	// run this pool's machines with. An issued key expires, and cannot
 	// itself issue keys: a key that could would let its holder make one

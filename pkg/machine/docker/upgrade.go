@@ -3,11 +3,9 @@ package docker
 import (
 	"context"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 
-	"github.com/discobox-ai/vm/internal/fsutil"
 	"github.com/discobox-ai/vm/pkg/machine"
 )
 
@@ -31,10 +29,6 @@ const (
 	// ran, removed once nothing needs it, by whichever Upgrade finishes it.
 	labelReplacedImage = "ai.discobox.vm.replaced-image"
 )
-
-// upgradeStep is called after each step of an upgrade, and fails it where
-// it returns an error. Tests set it to interrupt one.
-var upgradeStep = func(string) error { return nil }
 
 // upgradeName is the name of an upgrade's new container.
 func upgradeName(pool, name string) string { return containerName(pool, name) + upgradeSuffix }
@@ -107,154 +101,36 @@ func (d *Driver) whole(ctx context.Context, inst machine.Instance) (containerInf
 		return containerInfo{}, errNoContainer
 	}
 	if slices.ContainsFunc(cs, upgrading) {
-		return containerInfo{}, fmt.Errorf("docker: an upgrade of %s is unfinished; run upgrade again with the same --from, or remove the VM", inst.Name)
+		return containerInfo{}, fmt.Errorf("docker: an upgrade of %s is unfinished; export its workspace using the previous release", inst.Name)
+	}
+	if err := requireRoot(cs[0]); err != nil {
+		return containerInfo{}, err
 	}
 	return cs[0], nil
 }
 
-// Upgrade gives the stopped VM inst a new container of the committed VM
-// from's image, or of one readied from the base, mounting its same
-// directories, and removes its old one.
-func (d *Driver) Upgrade(ctx context.Context, inst machine.Instance, from *machine.Instance) (machine.Instance, error) {
-	if err := refuseCommitted(inst); err != nil {
-		return machine.Instance{}, err
-	}
-	if machine.ValidateName(inst.Name) != nil {
-		return machine.Instance{}, fmt.Errorf("instance %q: %w", inst.Name, machine.ErrNotFound)
-	}
-	cs, err := d.vmContainers(ctx, inst)
-	if err != nil {
-		return machine.Instance{}, err
-	}
-	if len(cs) == 0 {
-		return machine.Instance{}, fmt.Errorf("docker: VM %s: %w", inst.Name, machine.ErrNotFound)
-	}
-	var old, next *containerInfo
-	for i := range cs {
-		if upgrading(cs[i]) {
-			next = &cs[i]
-		} else {
-			old = &cs[i]
-		}
-	}
-	if old != nil && old.State.Running {
-		return machine.Instance{}, fmt.Errorf("docker: VM %s is running; stop it first", inst.Name)
-	}
-	fromName := ""
-	if from != nil {
-		if machine.OtherPool(from.Pool, d.pool) {
-			return machine.Instance{}, fmt.Errorf("docker: a root from another pool's VM (%s): %w", from.Pool, machine.ErrUnsupported)
-		}
-		if from.GuestOS != "" && from.GuestOS != machine.Linux {
-			return machine.Instance{}, fmt.Errorf("docker: VM %s is a linux guest, and %s a %s one", inst.Name, from.Name, from.GuestOS)
-		}
-		fromName = from.Name
-	}
-	if next != nil {
-		// A new container is whole once it is made, in one call, so an
-		// upgrade that made it is finished with it, whatever has become of
-		// the committed VM it was made from since.
-		if got := next.Config.Labels[labelFrom]; got != fromName {
-			return machine.Instance{}, fmt.Errorf("docker: an upgrade of %s from %q is unfinished; finish it with the same from, or remove the VM", inst.Name, got)
-		}
-		if old == nil {
-			return d.finishUpgrade(ctx, inst.Name, next.ID, "", next.Config.Labels[labelReplacedImage])
-		}
-		return d.finishUpgrade(ctx, inst.Name, next.ID, old.ID, old.Image)
-	}
-	img := ""
-	switch {
-	case from != nil:
-		src, found, err := d.committed(ctx, from.Name)
-		if err != nil {
-			return machine.Instance{}, err
-		}
-		if !found || (from.ID != "" && src.ID != from.ID && image(*from)) {
-			return machine.Instance{}, fmt.Errorf("docker: committed VM %s: %w", from.Name, machine.ErrNotFound)
-		}
-		img = src.ID
-	case d.base == "":
-		return machine.Instance{}, fmt.Errorf("docker: a fresh root needs a base image, which is the driver's configuration: set %s to one, such as debian:sid: %w", machine.BaseEnv, machine.ErrUnsupported)
-	}
-	if old == nil {
-		return machine.Instance{}, fmt.Errorf("docker: VM %s: %w", inst.Name, machine.ErrNotFound)
-	}
-	base := ""
-	if img == "" {
-		base = baseTag(d.pool, inst.Name) + fsutil.RandomHex(3)
-		if err := d.ready(ctx, d.base, inst.Name, base); err != nil {
-			return machine.Instance{}, err
-		}
-		readied, err := d.api.inspectImage(ctx, baseRepo+":"+base)
-		if err != nil {
-			d.removeImage(base)
-			return machine.Instance{}, fmt.Errorf("docker: %s:%s, readied for %s: %w", baseRepo, base, inst.Name, err)
-		}
-		img = readied.ID
-	}
-	labels := maps.Clone(old.Config.Labels)
-	labels[labelFrom] = fromName
-	labels[labelReplaces] = strings.TrimSuffix(old.ID+","+labels[labelReplaces], ",")
-	labels[labelReplacedImage] = old.Image
-	data, cache := labels[labelData] != "", labels[labelCache] != ""
-	// A VM from before ADR 26-11-03-782 keeps its volumes in named volumes,
-	// copied into its directories now, and removed once its old container
-	// is.
-	for v, has := range map[machine.Volume]bool{machine.VolumeData: data, machine.VolumeCache: cache} {
-		if vol := oldVolume(*old, v); has && vol != "" {
-			if _, err := d.runDirs(ctx, dirsRequest{Op: opMigrate, Name: inst.Name, Volume: string(v)}, vol); err != nil {
-				d.removeImage(base)
-				return machine.Instance{}, err
-			}
-		}
-	}
-	id, err := d.api.createContainer(ctx, upgradeName(d.pool, inst.Name), d.vmConfig(img, inst.Name, labels, d.dirMounts(inst.Name, data, cache)))
-	if err != nil {
-		d.removeImage(base)
-		return machine.Instance{}, fmt.Errorf("docker: create %s: %w", upgradeName(d.pool, inst.Name), err)
-	}
-	if err := upgradeStep("created"); err != nil {
-		return machine.Instance{}, err
-	}
-	// The VM was found stopped before a base was readied, which takes
-	// minutes; one started meanwhile is not removed under itself. From here
-	// on Boot refuses it (whole).
-	if c, err := d.api.inspectContainer(ctx, old.ID); err != nil || c.State.Running {
-		d.removeContainer(id)
-		d.removeImage(base)
-		if err == nil {
-			err = fmt.Errorf("docker: VM %s was started while it was upgraded; stop it and upgrade it again", inst.Name)
-		}
-		return machine.Instance{}, err
-	}
-	return d.finishUpgrade(ctx, inst.Name, id, old.ID, old.Image)
+var errNoContainer = &apiError{Status: 404, Message: "no such container"}
+
+// Upgrade refuses to replace the workspace root.
+func (*Driver) Upgrade(context.Context, machine.Instance, *machine.Instance) (machine.Instance, error) {
+	return machine.Instance{}, fmt.Errorf("docker: replacing the root would discard the workspace; rebuild it in place: %w", machine.ErrUnsupported)
 }
 
-// finishUpgrade removes the old container, where there is one, renames the
-// new one into place, and removes what the old one alone needed: its named
-// volumes from before ADR 26-11-03-782, and its image, where nothing else
-// needs it.
-func (d *Driver) finishUpgrade(ctx context.Context, name, next, old, oldImage string) (machine.Instance, error) {
-	if old != "" {
-		if err := d.api.removeContainer(ctx, old); err != nil {
-			return machine.Instance{}, fmt.Errorf("docker: remove %s: %w", containerName(d.pool, name), err)
-		}
+// These legacy labels and mount destinations identify VMs that need migration.
+const (
+	labelData       = "ai.discobox.vm.data"
+	labelCache      = "ai.discobox.vm.cache"
+	labelCacheBytes = "ai.discobox.vm.cache-bytes"
+	labelGeneration = "ai.discobox.vm.generation"
+)
+
+func requireRoot(c containerInfo) error {
+	legacy := upgrading(c) || c.Config.Labels[labelData] != "" || c.Config.Labels[labelCache] != ""
+	for _, m := range c.Mounts {
+		legacy = legacy || m.Destination == "/.discobox/data" || m.Destination == "/.discobox/cache"
 	}
-	if err := upgradeStep("removed"); err != nil {
-		return machine.Instance{}, err
+	if legacy {
+		return fmt.Errorf("docker: VM %s has legacy storage; export its workspace and migrate to a root-backed VM: %w", c.Name, machine.ErrUnsupported)
 	}
-	if err := d.api.rename(ctx, next, containerName(d.pool, name)); err != nil {
-		return machine.Instance{}, fmt.Errorf("docker: rename %s: %w", upgradeName(d.pool, name), err)
-	}
-	if err := d.removeOldVolumes(ctx, name); err != nil {
-		return machine.Instance{}, err
-	}
-	if err := d.removeImages(ctx, oldImage, name); err != nil {
-		return machine.Instance{}, err
-	}
-	c, err := d.api.inspectContainer(ctx, next)
-	if err != nil {
-		return machine.Instance{}, fmt.Errorf("docker: container %s: %w", containerName(d.pool, name), err)
-	}
-	return d.instance(c), nil
+	return nil
 }
