@@ -364,3 +364,37 @@ func (c *hungUpConn) Write(b []byte) (int, error) {
 	}
 	return c.Conn.Write(b)
 }
+
+// TestKillSessionAnswersFromItsReaping covers what Windows makes of a kill
+// of a reaped process, an error that is not os.ErrProcessDone, on every OS.
+func TestKillSessionAnswersFromItsReaping(t *testing.T) {
+	refused := errors.New("kill process 7: invalid argument")
+	reaped := func() chan struct{} { c := make(chan struct{}); close(c); return c }
+
+	t.Run("reaped before the kill", func(t *testing.T) {
+		if err := killSession(func() error { t.Error("a reaped process was killed"); return refused }, reaped()); err != nil {
+			t.Errorf("killSession = %v, want nil", err)
+		}
+	})
+	t.Run("reaped as the kill fails", func(t *testing.T) {
+		exited := make(chan struct{})
+		if err := killSession(func() error { close(exited); return refused }, exited); err != nil {
+			t.Errorf("killSession = %v, want nil", err)
+		}
+	})
+	t.Run("reaped a moment after the kill fails", func(t *testing.T) {
+		exited := make(chan struct{})
+		kill := func() error {
+			time.AfterFunc(killReap/10, func() { close(exited) })
+			return refused
+		}
+		if err := killSession(kill, exited); err != nil {
+			t.Errorf("killSession = %v, want nil", err)
+		}
+	})
+	t.Run("never reaped", func(t *testing.T) {
+		if err := killSession(func() error { return refused }, make(chan struct{})); !errors.Is(err, refused) {
+			t.Errorf("killSession = %v, want %v", err, refused)
+		}
+	})
+}
