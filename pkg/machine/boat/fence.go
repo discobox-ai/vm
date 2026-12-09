@@ -3,6 +3,9 @@ package boat
 import (
 	"context"
 	"fmt"
+	"net/netip"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/discobox-ai/vm/pkg/machine"
@@ -34,7 +37,9 @@ func policyOf(e *machine.Egress) *networkPolicy {
 
 // unfenced is the policy of a sandbox that holds no fence: its
 // environment's, which is open where the account sets none. A fork is sent
-// it where it must not keep its source's fence.
+// it only where its source holds a fence it must not keep: writing a
+// policy needs network.write and Boat's plan, so none is written where
+// none is needed.
 var unfenced = &networkPolicy{Mode: netEnvironment}
 
 // egressOf is the fence a policy Boat reports holds: nil for open, an empty
@@ -59,21 +64,62 @@ func checkFence(e *machine.Egress) error {
 	return nil
 }
 
-// enforced waits until a running sandbox's host enforces the policy Boat
-// has for it, so a guest is never reached unfenced: Boat saves a policy at
-// once and its host applies it after.
-func (d *Driver) enforced(ctx context.Context, id string) (sandboxNetwork, error) {
+// canonical is a fence's entries as Boat keeps them, to compare what was
+// asked with what Boat reports: hosts lowercase without a final dot,
+// addresses and ranges in their canonical form, sorted, each once.
+func canonical(entries []string) []string {
+	out := make([]string, 0, len(entries))
+	for _, e := range entries {
+		e = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(e)), ".")
+		if a, err := netip.ParseAddr(e); err == nil {
+			e = a.String()
+		} else if p, err := netip.ParsePrefix(e); err == nil {
+			e = p.Masked().String()
+		}
+		out = append(out, e)
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// holds is whether the policy Boat reports is the fence asked: open for
+// none, deny for an empty fence, allow with the same entries for any
+// other.
+func holds(n sandboxNetwork, want *machine.Egress) bool {
+	got := egressOf(n)
+	switch {
+	case want == nil || got == nil:
+		return want == nil && got == nil && n.Mode == netOpen
+	case len(want.Allow) == 0 || len(got.Allow) == 0:
+		return n.Mode == netDeny && len(want.Allow) == 0
+	}
+	return n.Mode == netAllow && slices.Equal(canonical(got.Allow), canonical(want.Allow))
+}
+
+// enforced waits until a running sandbox's host enforces the fence want,
+// so a guest is never reached unfenced: Boat saves a policy at once and
+// its host applies it after. It fails closed: a policy other than want is
+// refused at once, and only Boat's enforced counts for a fence, and its
+// none for no fence; any other status is waited out, then refused.
+func (d *Driver) enforced(ctx context.Context, id string, want *machine.Egress) (sandboxNetwork, error) {
 	ctx, cancel := context.WithTimeout(ctx, fenceLimit)
 	defer cancel()
+	ready := netEnforced
+	if want == nil {
+		ready = netNone
+	}
 	for {
 		n, err := d.api.network(ctx, id)
-		if err == nil && n.Status != netPending {
+		if err == nil && !holds(n, want) {
+			return n, fmt.Errorf("boat: sandbox %s holds the policy %s %v, not the fence asked", id, n.Mode, n.Allow)
+		}
+		if err == nil && n.Status == ready {
 			return n, nil
 		}
 		select {
 		case <-ctx.Done():
 			if err == nil {
-				err = fmt.Errorf("its policy still reads %s", n.Status)
+				err = fmt.Errorf("its policy reads %q", n.Status)
 			}
 			return n, fmt.Errorf("boat: the fence of sandbox %s was not enforced within %s: %w", id, fenceLimit, err)
 		case <-time.After(d.poll):
@@ -81,12 +127,23 @@ func (d *Driver) enforced(ctx context.Context, id string) (sandboxNetwork, error
 	}
 }
 
-// fenced is inst with the fence its sandbox holds, read from Boat where the
-// driver holds fences. Without them it holds none it could report.
-func (d *Driver) fenced(ctx context.Context, inst machine.Instance) (machine.Instance, error) {
-	if !d.fences {
-		return inst, nil
+// enforcedAsSaved waits until a sandbox just started enforces the policy
+// Boat has saved for it, whatever it is: one saved while it was stopped
+// is applied as it starts.
+func (d *Driver) enforcedAsSaved(ctx context.Context, id string) error {
+	n, err := d.api.network(ctx, id)
+	if err != nil {
+		return fmt.Errorf("boat: the fence of sandbox %s: %w", id, err)
 	}
+	_, err = d.enforced(ctx, id, egressOf(n))
+	return err
+}
+
+// fenced is inst with the fence its sandbox holds, as Boat reports it. It
+// is read with networkControls off too: a fence set before still holds,
+// since Boat keeps enforcing it, and a VM must not read unfenced while it
+// is fenced, nor fenced while it is not.
+func (d *Driver) fenced(ctx context.Context, inst machine.Instance) (machine.Instance, error) {
 	n, err := d.api.network(ctx, inst.ID)
 	if err != nil {
 		return inst, fmt.Errorf("boat: the fence of %s: %w", inst.Name, err)
@@ -96,10 +153,13 @@ func (d *Driver) fenced(ctx context.Context, inst machine.Instance) (machine.Ins
 }
 
 // SetEgress replaces the fence of a VM's sandbox in place, running or
-// stopped, and returns the fence Boat reports. A running VM's is enforced
-// before it returns; a stopped one's is applied before its next start, as
-// Boat does, and Start waits for it. Without Config.NetworkControls it is
-// ErrUnsupported.
+// stopped, and returns the fence Boat reports, once it is the one asked. A
+// running VM's is enforced before it returns, and one starting is let
+// start first; a stopped one's is applied before its next start, as Boat
+// does, and Start waits for it. inst must be this pool's VM as it is now:
+// another pool's, or one whose sandbox has since changed, is ErrNotFound,
+// so a stale handle never fences another sandbox. Without
+// Config.NetworkControls it is ErrUnsupported.
 func (d *Driver) SetEgress(ctx context.Context, inst machine.Instance, egress machine.Egress) (machine.Egress, error) {
 	if !d.fences {
 		return machine.Egress{}, fmt.Errorf("boat: a fence needs networkControls: %w", machine.ErrUnsupported)
@@ -110,22 +170,30 @@ func (d *Driver) SetEgress(ctx context.Context, inst machine.Instance, egress ma
 	if err := checkFence(&egress); err != nil {
 		return machine.Egress{}, err
 	}
+	if inst.Pool != d.pool || machine.ValidateName(inst.Name) != nil {
+		return machine.Egress{}, fmt.Errorf("boat: VM %s: %w", inst.Name, machine.ErrNotFound)
+	}
 	sb, err := d.sandboxOf(ctx, inst)
-	if err != nil {
+	if err == nil {
+		sb, err = d.settled(ctx, sb)
+	}
+	switch {
+	case err != nil:
 		return machine.Egress{}, err
+	case sb.ID != inst.ID:
+		return machine.Egress{}, fmt.Errorf("boat: VM %s is no longer sandbox %s: %w", inst.Name, inst.ID, machine.ErrNotFound)
 	}
 	n, err := d.api.setNetwork(ctx, sb.ID, *policyOf(&egress))
 	if err != nil {
 		return machine.Egress{}, fmt.Errorf("boat: fence %s: %w", inst.Name, err)
 	}
 	if up(sb.State) {
-		if n, err = d.enforced(ctx, sb.ID); err != nil {
-			return machine.Egress{}, err
-		}
+		n, err = d.enforced(ctx, sb.ID, &egress)
+	} else if !holds(n, &egress) {
+		err = fmt.Errorf("boat: fence %s: Boat saved the policy %s %v, not the fence asked", inst.Name, n.Mode, n.Allow)
 	}
-	got := egressOf(n)
-	if got == nil {
-		return machine.Egress{}, fmt.Errorf("boat: fence %s: Boat reports its policy %s", inst.Name, n.Mode)
+	if err != nil {
+		return machine.Egress{}, err
 	}
-	return *got, nil
+	return *egressOf(n), nil
 }

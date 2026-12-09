@@ -63,3 +63,18 @@
   and exits 0. `envScript` puts `/bin/sh -c 'exec "$@"'` between env and
   the argv (TestACommandLineRunsInARealShell runs `./a=b/t`). (A review of
   #368 found envScript ending in `env -- "$@"`; boxd's has the same shape.)
+- **A sandbox that can become the VM keeps the VM's fence for good.** A
+  commit writes no policy: its fork keeps the VM's from its source, and
+  the committed VM keeps it after. A commit cut short after the old
+  sandbox is deleted leaves the fork the VM, and a VM must never come
+  back open. A copy, not the commit, sends the policy the new VM needs.
+  (PR #304 review: dropping the fork's fence before the delete left a VM
+  unfenced; `TestACommitCutShortLeavesTheVMFenced`.)
+- **A fence counts only once Boat reports it, as asked.** `enforced`
+  waits for Boat's `enforced` (or `none` for no fence) and refuses any
+  other status once its wait ends, and every read-back is compared with
+  the fence asked, entries in canonical form; a create that gets another
+  removes its sandbox. A Boat that drops or rewrites the field must not
+  leave a VM unfenced that reads as made.
+  (PR #304 review; `TestOnlyEnforcedCountsForAFence`,
+  `TestAPolicyNotTheFenceAskedIsRefused`.)

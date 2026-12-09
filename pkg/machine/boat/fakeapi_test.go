@@ -86,6 +86,15 @@ type fakeAPI struct {
 	// goneOnNetworkRead is a VM whose sandbox is deleted as its policy is
 	// read, as one removed between a listing and that read.
 	goneOnNetworkRead string
+	// netStatus, set, is the status every read of a policy answers, as a
+	// Boat that reports one the driver must not take for enforced.
+	netStatus string
+	// ignoreNetwork takes a policy on create, fork and PUT and keeps the
+	// sandbox's as it was, as a Boat that dropped the field would.
+	ignoreNetwork bool
+	// netSends counts creates and forks sent a policy; netGets, reads of
+	// one.
+	netSends, netGets int
 	// netPuts counts policy changes (PUT .../network).
 	netPuts int
 	// readsFailAfterDelete is how many reads of a sandbox just deleted
@@ -230,12 +239,17 @@ func (f *fakeAPI) getNetwork(w http.ResponseWriter, r *http.Request) {
 	if s == nil {
 		return
 	}
+	f.netGets++
 	if f.goneOnNetworkRead != "" && s.labels[labelInstance] == f.goneOnNetworkRead {
 		s.deleted = time.Now()
 		fail(w, http.StatusNotFound, "not_found", "Sandbox not found.")
 		return
 	}
-	reply(w, http.StatusOK, map[string]any{"ok": true, "type": "network.info", "network": s.net.view(up(s.state))})
+	view := s.net.view(up(s.state))
+	if f.netStatus != "" {
+		view["status"] = f.netStatus
+	}
+	reply(w, http.StatusOK, map[string]any{"ok": true, "type": "network.info", "network": view})
 }
 
 func (f *fakeAPI) putNetwork(w http.ResponseWriter, r *http.Request) {
@@ -254,7 +268,9 @@ func (f *fakeAPI) putNetwork(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	f.netPuts++
-	s.net.set(&p, up(s.state))
+	if !f.ignoreNetwork {
+		s.net.set(&p, up(s.state))
+	}
 	reply(w, http.StatusOK, map[string]any{"ok": true, "type": "network.updated", "network": s.net.view(up(s.state))})
 }
 
@@ -492,7 +508,10 @@ func (f *fakeAPI) createSandbox(w http.ResponseWriter, r *http.Request) {
 		s.labels = map[string]string{}
 	}
 	if req.Network != nil {
-		s.net.set(req.Network, true)
+		f.netSends++
+		if !f.ignoreNetwork {
+			s.net.set(req.Network, true)
+		}
 	}
 	f.sandboxes = append(f.sandboxes, s)
 	if f.loseAnswer {
@@ -784,6 +803,9 @@ func (f *fakeAPI) forkSandbox(w http.ResponseWriter, r *http.Request) {
 	}
 	// A fork sent no policy keeps its source's, as on Boat.
 	if req.Network != nil {
+		f.netSends++
+	}
+	if req.Network != nil && !f.ignoreNetwork {
 		s.net.set(req.Network, true)
 	} else if src.net.mode != "" && src.net.mode != netOpen {
 		s.net.set(&networkPolicy{Mode: src.net.mode, Allow: src.net.allow}, true)

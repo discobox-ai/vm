@@ -278,10 +278,19 @@ func (d *Driver) create(ctx context.Context, spec machine.InstanceSpec, size str
 		token := fsutil.RandomHex(16)
 		body := forkSandbox{Labels: d.labels(spec), Type: size}
 		body.Labels[labelMadeBy] = token
-		// A new VM holds the spec's fence, never the committed VM's.
-		if d.fences {
-			body.Network = policyOf(spec.Egress)
-			if body.Network == nil {
+		// A new VM holds the spec's fence, never the committed VM's, which
+		// a fork sent no policy keeps. A policy is written only where one
+		// must be: it needs network.write and Boat's plan.
+		body.Network = policyOf(spec.Egress)
+		if body.Network == nil {
+			srcNet, err := d.api.network(ctx, src.ID)
+			if err != nil {
+				return machine.Instance{}, fmt.Errorf("boat: the fence of %s: %w", spec.From.Name, err)
+			}
+			if egressOf(srcNet) != nil {
+				if !d.fences {
+					return machine.Instance{}, fmt.Errorf("boat: %s holds a fence (Boat's network policy), which a copy would keep, and networkControls is off to remove it: %w", spec.From.Name, machine.ErrUnsupported)
+				}
 				body.Network = unfenced
 			}
 		}
@@ -326,10 +335,11 @@ func (d *Driver) create(ctx context.Context, spec machine.InstanceSpec, size str
 	if sb, err = waitFor(ctx, d.api, sb.ID, d.poll, up); err != nil {
 		return machine.Instance{}, err
 	}
-	// Boat runs what it makes: the fence is in place before the guest is
-	// reached, and before Create returns.
-	if spec.Egress != nil {
-		if _, err := d.enforced(ctx, sb.ID); err != nil {
+	// Boat runs what it makes: the fence is in place, and is the one
+	// asked, before the guest is reached and before Create returns. A
+	// sandbox that holds another is removed (Create).
+	if spec.Egress != nil || spec.From != nil {
+		if _, err := d.enforced(ctx, sb.ID, spec.Egress); err != nil {
 			return machine.Instance{}, err
 		}
 	}
@@ -748,11 +758,10 @@ func (d *Driver) Start(ctx context.Context, inst machine.Instance, opts machine.
 	if sb, err = waitFor(ctx, d.api, id, d.poll, up); err != nil {
 		return fail(err)
 	}
-	// A fence saved while the VM was stopped is applied as it starts.
-	if d.fences {
-		if _, err := d.enforced(ctx, id); err != nil {
-			return fail(err)
-		}
+	// A fence saved while the VM was stopped is applied as it starts, with
+	// networkControls off too: Boat enforces a fence set before.
+	if err := d.enforcedAsSaved(ctx, id); err != nil {
+		return fail(err)
 	}
 	m := newMachine(d, sb, inst.Name)
 	if err := m.ready(ctx); err != nil {
@@ -882,14 +891,12 @@ func (d *Driver) Commit(ctx context.Context, inst machine.Instance) (machine.Ins
 	if err := d.stopAndWait(ctx, id, false); err != nil {
 		return undo(err)
 	}
-	// The fork ran with the VM's fence, which it keeps from its source, so
-	// it was never reached unfenced. A committed VM holds none (a VM made
-	// from it holds its own spec's), so the stopped fork's is dropped.
-	if d.fences {
-		if _, err := d.api.setNetwork(ctx, id, *unfenced); err != nil {
-			return undo(fmt.Errorf("drop the fork's fence: %w", err))
-		}
-	}
+	// The fork keeps the VM's fence from its source, so it runs fenced, and
+	// keeps it for good: a commit cut short may leave the fork the VM, which
+	// must not then be open. No policy is written, so a commit needs neither
+	// network.write nor Boat's plan. A VM made from the committed VM is sent
+	// its own spec's fence, or, where it has none, its environment's
+	// (create).
 	if err := d.waitListed(ctx, inst.Name, id, true); err != nil {
 		return undo(err)
 	}
