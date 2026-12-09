@@ -13,6 +13,7 @@ import (
 	"text/tabwriter"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 
 	"github.com/discobox-ai/vm/internal/version"
 	"github.com/discobox-ai/vm/pkg/engine"
@@ -138,13 +139,27 @@ variables, and --driver-config keys are shown by --help=DRIVER, such as
 		guestCommand(), displayHostCommand(), pipeCommand(), passwordIsNameCommand(), shimCommand(g), dialHostCommand(), dockerInitCommand(),
 	)
 	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
-		switch err.Error() {
-		case "unknown flag: --data", "unknown flag: --cache", "unknown flag: --cache-size",
-			"unknown flag: --archil-data-disk", "unknown flag: --docker-root":
-			return fmt.Errorf("%w; separate disks were removed. Migrate legacy workspaces to root-backed VMs before dropping this option", err)
-		default:
+		var missing *pflag.NotExistError
+		if !errors.As(err, &missing) || missing.GetSpecifiedShortnames() != "" {
 			return err
 		}
+		name := missing.GetSpecifiedName()
+		switch name {
+		case "data", "cache", "cache-size":
+			return fmt.Errorf("%w (separate disks were removed, migrate legacy workspaces to root-backed VMs)", err)
+		}
+		for _, driver := range machine.Names() {
+			def, errDef := machine.DefinitionOf(driver)
+			if errDef != nil {
+				continue
+			}
+			for _, field := range def.ConfigFields {
+				if field.Removed != "" && name == driverFlagName(driver, field.Key) {
+					return fmt.Errorf("%w (%s)", err, field.Removed)
+				}
+			}
+		}
+		return err
 	})
 	root.SetArgs(args)
 	err := root.ExecuteContext(ctx)

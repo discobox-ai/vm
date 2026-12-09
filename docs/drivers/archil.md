@@ -78,6 +78,16 @@ nothing.
 | bare | always (`Capabilities.Bare`): the guest holds nothing of the account, and no data disk's mount token is visible in the namespaces it runs in: Archil's client mounts the disk from outside them (seen on client version 1006, 2026-11; another base or older image may differ). |
 | keys | none: an Archil token never expires and reaches the whole account (`ErrCannotIssue`). |
 
+## Legacy storage
+
+Use the configured Archil account and region to inventory sandboxes by
+`ai.discobox.vm.pool` and `ai.discobox.vm.instance`. Legacy provider
+disks have names `dvm-<pool>--<vm>--data` and carry no labels. Inspect
+the sandbox's mounts to confirm its disk ID, and export the workspace
+before switching the placement to the root-backed lifecycle. A retained
+disk whose sandbox is gone needs operator recovery. Remove the old
+`dataDisk` setting after migration.
+
 ## Try it
 
 ```bash

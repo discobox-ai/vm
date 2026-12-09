@@ -261,7 +261,7 @@ func (d *Driver) readFrom(from machine.Instance) (instanceRecord, error) {
 		err = fmt.Errorf("instance %s: %w", from.Name, machine.ErrNotFound)
 	}
 	if err == nil {
-		err = rec.whole()
+		err = d.whole(rec)
 	}
 	return rec, err
 }
@@ -295,7 +295,7 @@ func (d *Driver) readInstance(id string) (machine.Instance, error) {
 func (d *Driver) runnable(inst machine.Instance) (instanceRecord, error) {
 	rec, err := d.readPool(inst.ID)
 	if err == nil {
-		err = rec.whole()
+		err = d.whole(rec)
 	}
 	if err == nil && d.hv.Chains() {
 		err = d.inUse(rec)
@@ -659,7 +659,7 @@ func (d *Driver) Destroy(ctx context.Context, inst machine.Instance) error {
 	} else if err != nil {
 		return err
 	}
-	if err := rec.requireRoot(); err != nil {
+	if err := d.requireRoot(rec); err != nil {
 		return err
 	}
 	if d.hv.Chains() {
@@ -668,13 +668,6 @@ func (d *Driver) Destroy(ctx context.Context, inst machine.Instance) error {
 		}
 	}
 	dir := d.instanceDir(inst.ID)
-	for _, name := range []string{"machine.next", "machine.old", "next.ready"} {
-		if _, err := os.Lstat(filepath.Join(dir, name)); err == nil {
-			return fmt.Errorf("instance %s has unfinished legacy root replacement files; export its workspace before removing it: %w", inst.Name, machine.ErrUnsupported)
-		} else if !errors.Is(err, fs.ErrNotExist) {
-			return err
-		}
-	}
 	if shim, err := d.openShim(inst.ID); err == nil {
 		_ = shim.kill(ctx)
 	}
@@ -867,7 +860,7 @@ func (d *Driver) Commit(ctx context.Context, inst machine.Instance) (machine.Ins
 	}
 	rec, err := d.readPool(inst.ID)
 	if err == nil {
-		err = rec.whole()
+		err = d.whole(rec)
 	}
 	if err != nil {
 		return machine.Instance{}, err

@@ -279,3 +279,58 @@ func TestDestroyChecksLegacyMountsOnContainerReadByID(t *testing.T) {
 		})
 	}
 }
+
+func TestLegacyStorageBlocksDockerLifecycle(t *testing.T) {
+	for _, signal := range []struct {
+		name        string
+		label       string
+		destination string
+	}{
+		{name: "data label", label: labelData},
+		{name: "cache label", label: labelCache},
+		{name: "data mount", destination: "/.discobox/data"},
+		{name: "cache mount", destination: "/.discobox/cache"},
+	} {
+		t.Run(signal.name, func(t *testing.T) {
+			labels := map[string]string{labelPool: machine.DefaultPool, labelInstance: "legacy"}
+			if signal.label != "" {
+				labels[signal.label] = "legacy"
+			}
+			raw := map[string]any{"Id": "legacy-id", "Name": "/" + containerName(machine.DefaultPool, "legacy"), "Config": map[string]any{"Labels": labels}}
+			if signal.destination != "" {
+				raw["Mounts"] = []map[string]string{{"Destination": signal.destination}}
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet {
+					t.Errorf("legacy VM received mutation %s %s", r.Method, r.URL.Path)
+					http.Error(w, "unexpected mutation", http.StatusInternalServerError)
+					return
+				}
+				if !strings.HasSuffix(r.URL.Path, "/containers/"+containerName(machine.DefaultPool, "legacy")+"/json") {
+					http.Error(w, "missing", http.StatusNotFound)
+					return
+				}
+				if err := json.NewEncoder(w).Encode(raw); err != nil {
+					t.Error(err)
+				}
+			}))
+			defer server.Close()
+			cfg := machine.Config{}
+			d := newDriver(cfg, Config{}, HostDaemon("tcp://"+strings.TrimPrefix(server.URL, "http://"), cfg.Dialer()))
+			ctx := t.Context()
+			inst := machine.Instance{Name: "legacy", ID: "legacy-id"}
+			_, startErr := d.Start(ctx, inst, machine.BootOptions{})
+			_, bootErr := d.Boot(ctx, inst, machine.BootOptions{})
+			_, commitErr := d.Commit(ctx, inst)
+			destroyErr := d.Destroy(ctx, inst)
+			for name, err := range map[string]error{"start": startErr, "boot": bootErr, "commit": commitErr, "destroy": destroyErr} {
+				if !errors.Is(err, machine.ErrUnsupported) {
+					t.Errorf("%s: %v, want ErrUnsupported", name, err)
+				}
+			}
+			if got, err := d.Instance(ctx, inst.Name); err != nil || got.ID != inst.ID {
+				t.Fatalf("legacy VM changed: %+v, %v", got, err)
+			}
+		})
+	}
+}

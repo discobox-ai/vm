@@ -94,16 +94,6 @@ func (g *globals) driverConfig(name string) (json.RawMessage, error) {
 		}
 		return g.withAgents(name, config)
 	}
-	var removedEnv string
-	switch name {
-	case "archil":
-		removedEnv = "ARCHIL_DATA_DISK"
-	case "docker":
-		removedEnv = "DISCO_VM_DOCKER_ROOT"
-	}
-	if removedEnv != "" && os.Getenv(removedEnv) != "" {
-		return nil, fmt.Errorf("%s was removed; migrate any legacy workspace to a root-backed VM before unsetting it", removedEnv)
-	}
 	values := machine.ConfigFromEnv(name)
 	for _, f := range set {
 		values[f.field.Key] = f.flag.Value.String()

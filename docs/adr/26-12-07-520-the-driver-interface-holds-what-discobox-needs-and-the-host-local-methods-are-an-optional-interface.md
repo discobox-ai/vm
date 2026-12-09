@@ -49,7 +49,7 @@ At `344f541`:
   `SharedDirectories` and `MaxRunning` sit with `Commit`, `Pause` and
   `Members`.
 - **discobox, at its pin `7fddeeda143a`**, calls none of `Install`, `Boot`,
-  `View`, `ViewInstall`, `Machine.Dial`, the forwards,
+  `View`, `ViewInstall`, `Machine.Dial`, the forwards or the cache methods,
   and reads none of those capability fields (worked out from the type
   checker's record of every disco-vm object its non-test code uses). It
   links boxd and archil, and hcs on Windows, whose every pool it refuses.

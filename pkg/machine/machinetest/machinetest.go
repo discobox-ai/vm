@@ -1456,11 +1456,8 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 		}
 	})
 
-	// A fresh VM created started, fenced and with a workspace on the root, returns
-	// running with the volume mounted (asked of a linux guest), and reports the fence as asked once
-	// created, once stopped, and booted again, when the write to the volume
-	// is still there: a provider that mounts the volume at the create or a
-	// boot may add to the fence for it, and that is not the fence's.
+	// A fenced VM created started keeps its fence and root workspace
+	// through a stop and subsequent start.
 	t.Run("created-started-fenced", func(t *testing.T) {
 		spec := machine.InstanceSpec{
 			CPUs: cfg.CPUs, Memory: cfg.Memory, Start: &machine.BootOptions{},

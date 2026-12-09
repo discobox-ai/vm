@@ -140,7 +140,7 @@ func (a *api) waitFor(ctx context.Context, id string, states ...string) (sandbox
 
 // stopAndWait stops a sandbox that runs and waits until it has. A running
 // one has systemd killed and its writes flushed first (haltScript), the
-// data volume's where it is mounted, so Archil's stop waits for nothing in
+// legacy workspace's where the sandbox still reports that mount, so Archil's stop waits for nothing in
 // the guest; a guest that does not answer, or whose flush fails, is
 // stopped all the same.
 func (d *Driver) stopAndWait(ctx context.Context, id string) error {
@@ -519,12 +519,8 @@ func (d *Driver) dataDisk(ctx context.Context, name string) (string, error) {
 	return "", nil
 }
 
-// Start starts the sandbox with its data volume mounted, or resumes one
-// Archil paused, and waits until systemd, which
-// Archil's supervisor starts, runs in it (waitLaunched), not for its boot
-// to finish. Archil runs the
-// sandbox, so Boot is Start. A committed VM is not refused: Archil can't
-// tell it from any stopped one, and the caller never starts one.
+// Start boots a root-backed sandbox or resumes it from pause. It waits
+// for systemd to launch.
 func (d *Driver) Start(ctx context.Context, inst machine.Instance, opts machine.BootOptions) (machine.Machine, error) {
 	if opts.GUI {
 		return nil, fmt.Errorf("archil: a window on the guest's display: %w", machine.ErrUnsupported)
