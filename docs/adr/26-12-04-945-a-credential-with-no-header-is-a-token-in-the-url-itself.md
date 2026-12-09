@@ -1,7 +1,10 @@
 # 26-12-04-945 — A credential with no header is a token in the URL itself
 
-- **Status**: Proposed
+- **Status**: Accepted (supersedes in part 26-11-17-311, its §3 credential
+  always in a header)
 - **Date**: 2026-12-04
+
+Accepted by the owner by merging #270, 2026-12-07.
 
 ## Context
 

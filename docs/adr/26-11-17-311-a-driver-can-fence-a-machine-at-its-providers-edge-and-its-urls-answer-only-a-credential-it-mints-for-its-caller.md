@@ -1,6 +1,8 @@
 # 26-11-17-311 — A driver can fence a machine at its provider's edge, and its URLs answer only a credential it mints for its caller
 
-- **Status**: Accepted (by the owner, merging #188, 2026-11-18)
+- **Status**: Accepted (by the owner, merging #188, 2026-11-18; §3's token
+  always in a header superseded by
+  [26-12-04-945](26-12-04-945-a-credential-with-no-header-is-a-token-in-the-url-itself.md))
 - **Date**: 2026-11-17
 - **Issue**: #186 (for discobox-ai/discobox's ADR 26-11-16-619 §§1–2)
 - **Supersedes in part** (both shipped, so superseded, not amended):
