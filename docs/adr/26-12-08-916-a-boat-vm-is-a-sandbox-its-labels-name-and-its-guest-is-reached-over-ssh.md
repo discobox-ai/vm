@@ -1,7 +1,19 @@
 # 26-12-08-916 — A Boat VM is a sandbox its labels name, and its guest is reached over SSH
 
-- **Status**: Proposed
+- **Status**: Accepted
 - **Date**: 2026-12-08
+- Accepted by the owner on #290, 2026-12-09, with Boat's shared,
+  unrevocable port token for URLs (§8)
+- **Supersedes in part**, for Boat alone (each shipped, so superseded, not
+  amended):
+  - [26-11-17-311](26-11-17-311-a-driver-can-fence-a-machine-at-its-providers-edge-and-its-urls-answer-only-a-credential-it-mints-for-its-caller.md)
+    §4's new credential per `Service` call, its finite life, and its
+    revocation by a destroy, upgrade or commit beyond the sandbox's own
+    deletion;
+  - [26-12-08-286](26-12-08-286-revoke-listener-credentials-by-handle.md)'s
+    credential revocable alone by its handle;
+  - [26-12-04-945](26-12-04-945-a-credential-with-no-header-is-a-token-in-the-url-itself.md)
+    §3, which holds 311 §4 unchanged for a token in the URL.
 
 ## Context
 
@@ -28,7 +40,25 @@ pin and the address to reach it at (`machineIp` port 22, or `sshEndpoint`
 when the machine has no public IPv4).
 
 Boat's public port URLs (`POST /sandboxes/{id}/host`) are gated by an
-access token in the URL. Nothing revokes one token by itself.
+access token in the URL's `_token` query parameter, or the `_port_auth`
+cookie Boat sets; a bearer header was refused (Dec 8, 2026). Hosting a
+port is idempotent: every call for a sandbox and port answers the same URL
+and token, to every caller. The token has no expiry Boat documents, and
+nothing revokes it by itself: there is no route to unhost a port or rotate
+its token, and revoking an API key leaves hosted port tokens as they are.
+With `localhost: true` Boat relays the URL to a service that listens on
+the guest's loopback alone. The URL's host is the sandbox's own subdomain,
+so a fork's URL is not its source's.
+
+discobox's credential rules ask more of a driver's URLs: a new credential
+per `Service` call, with a finite life, revoked at a destroy, upgrade or
+commit (26-11-17-311 §4, held for a token in the URL by 26-12-04-945 §3),
+and revocable alone by its handle (26-12-08-286). Boat's token meets none
+of them but the last's fallback, `ErrUnsupported`, which daytona already
+takes. On Dec 9, 2026 the owner accepted the shared, unrevocable token for
+Boat, so URLs and `internal/e2e` work on Boat now, superseding those rules
+for Boat (#290); and accepted 26-12-04-945 (#270), so the token goes in
+the URL, with no `Cookie` header in its place.
 
 ## Decision
 
@@ -70,7 +100,26 @@ access token in the URL. Nothing revokes one token by itself.
    it, or Boat's default where none is asked. Any other size
    is refused, not rounded up, since the driver declares that it holds a VM
    to its size (`Definition.Sizes`). `Install` is not offered at first.
-7. **No egress fence and no URLs at first** (Deferred).
+7. **No egress fence at first** (Deferred).
+8. **A VM's service is at its port's hosted URL, and the credential is
+   Boat's port token, shared.** `Service` hosts port 7302 with `localhost:
+   true` and gives its URL as the ingress URL and the pool URL both, since
+   sandboxes have no path to each other; the service listens on the
+   guest's loopback (`Listen`), so nothing on the sandbox's public address
+   reaches it, and the token is the only way in. The credential is the
+   token in the URL (26-12-04-945: no header), and the driver reports it
+   shared, a new `URLCapabilities.Shared`: every `Service` call gives the
+   same token, with no `Credential.ID` (`RevokeCredential` is
+   `ErrUnsupported`) and no expiry (`Credential.Expires` is zero, which
+   `disco-vm url --credential` prints as `never`). Only the sandbox's
+   deletion retires it, at a destroy and at a commit. A fork's URL has a
+   host of its own; that its token is its own too is not yet seen on Boat,
+   and the acceptance rests on it, since a token carried to a fork would
+   open every copy of a committed VM to whoever held the original's URL.
+   `machinetest` checks that shape for a driver that reports `Shared`, in
+   place of a new, finite credential per call: the same token at each
+   call, every refusal, the old URL refused after a commit, and a token of
+   its own on the committed VM and on a copy of it.
 
 ## Alternatives rejected
 
@@ -85,6 +134,20 @@ access token in the URL. Nothing revokes one token by itself.
   Boat's guest already boots systemd.
 - **Webhooks for state.** They need Boat's $250 plan and a reachable
   endpoint; polling `GET /sandboxes/{id}` works on every plan.
+- **No URLs until Boat mints a token per caller.** Rejected by the owner
+  (#290, Dec 9, 2026): URLs and `internal/e2e` on Boat are worth the shared
+  token, documented.
+- **The token in a `Cookie` header (`_port_auth=<token>`)**, so the
+  credential has a header and needs no 26-12-04-945. The token is the same
+  secret either way; the cookie is Boat's browser mechanism, and the owner
+  accepted 26-12-04-945 for a token in the URL.
+- **An expiry the driver makes up** (a day, say) to meet `Expires`'s
+  finite life, with `Service` handing out the same token again. The token
+  would go on opening connections after it, so `Expires` would be false;
+  a zero `Expires` says what Boat does.
+- **The service on every address of the guest's**, as daytona's. A
+  sandbox has a public address, so the port would be open there with no
+  token; Boat's loopback relay keeps it off.
 
 ## Consequences
 
@@ -99,6 +162,12 @@ access token in the URL. Nothing revokes one token by itself.
   egress fencing touches only the outbound policy.
 - A sandbox is in Germany, Finland or France (vendor claim, Dec 8, 2026);
   there is no region field.
+- A Boat VM's URL is a long-lived secret every holder shares: anyone who
+  has it reaches the service until the VM is destroyed or committed, and
+  it can't be taken back from one holder alone. A holder keeps it out of
+  logs, as any URL with its token. discobox must hold a credential with no
+  header (26-12-04-945) and one with no expiry before it serves a boat
+  pool's URLs.
 - Plan limits apply: a trial runs two sandboxes at once and 5 starts a
   minute; a create, a resume and a fork each count as a start. A start past
   the running cap is `ErrCapacity`. The cap is not
@@ -113,13 +182,9 @@ access token in the URL. Nothing revokes one token by itself.
   key the driver was given is refused `network.write` (403
   `api_key_action_forbidden`, Dec 8, 2026). Revisit with a key that has
   it.
-- **URLs.** Boat's port URL (`POST .../host`) answers a token in its query
-  or the `_port_auth` cookie it sets, and nothing else (a bearer header was
-  refused, Dec 8, 2026). The token is the port's, one for every caller:
-  Boat mints none per caller and revokes none alone, so it meets neither
-  `Service`'s new credential per call nor `RevokeCredential` on main.
-  Revisit when the owner decides whether an unrevocable per-port token is
-  acceptable, or Boat offers per-caller tokens.
+- **A credential per caller**, revocable alone: revisit if Boat mints
+  port tokens per caller, or lets one be rotated or revoked, and then
+  drop `Shared` for Boat.
 
 - `Install` (a base made by a setup script and a saved snapshot): when a
   caller needs a base other than Boat's Ubuntu.
