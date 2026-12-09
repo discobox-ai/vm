@@ -681,6 +681,13 @@ const (
 // enforce yet: a stopped sandbox's until its next start.
 const netPending = "pending"
 
+// netEnforced is a policy the sandbox's host confirmed, and netNone the
+// status of a sandbox with no policy to enforce (open).
+const (
+	netEnforced = "enforced"
+	netNone     = "none"
+)
+
 // networkPolicy is a sandbox's outbound policy as the driver sends it
 // (NetworkPolicyRequest): the inbound side is never named, so it stays as
 // Boat has it, and the driver's SSH keeps working (Boat stops SSH only for
