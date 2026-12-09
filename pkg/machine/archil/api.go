@@ -270,9 +270,14 @@ func (a *api) sandboxes(ctx context.Context, filter url.Values) ([]sandbox, erro
 	}
 }
 
-// start cold-starts a root-backed sandbox.
-func (a *api) start(ctx context.Context, id string) error {
-	return a.call(ctx, http.MethodPost, "/api/sandboxes/"+url.PathEscape(id)+"/start", nil, nil, nil)
+// start cold-starts a stopped sandbox, with mounts in place of its own when
+// mounts is not nil.
+func (a *api) start(ctx context.Context, id string, mounts []mount) error {
+	var body any
+	if mounts != nil {
+		body = map[string]any{"mounts": mounts}
+	}
+	return a.call(ctx, http.MethodPost, "/api/sandboxes/"+url.PathEscape(id)+"/start", nil, body, nil)
 }
 
 func (a *api) stop(ctx context.Context, id string) error {
@@ -437,4 +442,13 @@ func (a *api) disks(ctx context.Context, name string) ([]disk, error) {
 		}
 		query.Set("cursor", next)
 	}
+}
+
+// deleteDisk removes a disk; one already gone is nothing to do.
+func (a *api) deleteDisk(ctx context.Context, id string) error {
+	err := a.call(ctx, http.MethodDelete, "/api/disks/"+url.PathEscape(id), nil, nil, nil)
+	if isNotFound(err) {
+		return nil
+	}
+	return err
 }

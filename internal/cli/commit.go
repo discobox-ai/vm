@@ -96,9 +96,10 @@ func upgradeCommand(g *globals) *cobra.Command {
 	var from string
 	cmd := &cobra.Command{
 		Use:   "upgrade VM [--from COMMITTED]",
-		Short: "Check whether a VM can be given a new root",
-		Long:  "Root-backed VMs keep their workspace on the root. Rebuild an existing VM in place.",
-		Args:  cobra.ExactArgs(1),
+		Short: "Give a VM a new root, where its workspace is not on it",
+		Long: "A VM that keeps its workspace on its root is refused: rebuild it in place. " +
+			"One that has a data disk gets a new root and keeps the disk.",
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			e, err := g.engine()
 			if err != nil {

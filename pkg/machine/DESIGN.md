@@ -356,7 +356,9 @@ sandbox, which an old URL does not name. Token life stays fixed.
 
 Every driver creates VMs and copies without separate data and cache disks
 (ADR 26-12-09-169). `Upgrade` refuses root replacement with
-`ErrUnsupported`; rebuild on the existing root. Legacy disk-backed VMs must
+`ErrUnsupported`; rebuild on the existing root. An archil VM made with a data
+disk is the exception: it keeps working, `Upgrade` keeps its disk, and
+`Destroy` deletes it (ADR 26-12-09-454). Other legacy disk-backed VMs must
 be exported and migrated before automated lifecycle changes. A disk of a
 reused name is neither attached nor removed by fresh create.
 

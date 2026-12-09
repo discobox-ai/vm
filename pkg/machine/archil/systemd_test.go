@@ -532,7 +532,7 @@ func TestLegacyWorkspaceFlushUsesGuestMount(t *testing.T) {
 	delete(labels, labelRootOnly)
 	sb, err := d.api.createSandbox(ctx, createSandbox{
 		Name: d.sandboxName("workspace"), Labels: labels,
-		Mounts: []mount{{DiskID: id, Path: legacyWorkspaceMount}},
+		Mounts: []mount{{DiskID: id, Path: dataDiskPath}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -552,7 +552,7 @@ func TestLegacyWorkspaceFlushUsesGuestMount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := m.Shutdown(ctx, false); err == nil || !strings.Contains(err.Error(), "archil sync "+legacyWorkspaceMount) {
+	if err := m.Shutdown(ctx, false); err == nil || !strings.Contains(err.Error(), "archil sync "+dataDiskPath) {
 		t.Fatalf("failed flush: %v", err)
 	}
 	if status, err := d.api.sandbox(ctx, sb.ID); err != nil || status.Status != "running" {
@@ -568,7 +568,7 @@ func TestLegacyWorkspaceFlushUsesGuestMount(t *testing.T) {
 	if err := m.Shutdown(ctx, false); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := os.ReadFile(logPath); err != nil || string(got) != "halt "+legacyWorkspaceMount+"\nstop\n" {
+	if got, err := os.ReadFile(logPath); err != nil || string(got) != "halt "+dataDiskPath+"\nstop\n" {
 		t.Fatalf("flush must precede stop: %q, %v", got, err)
 	}
 }

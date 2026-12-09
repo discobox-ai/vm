@@ -75,6 +75,12 @@ type fakeAPI struct {
 	// injected, standing for a stop Archil was seen to take and not carry
 	// out for minutes, where a stop asked later was (vm#295).
 	hangStops int
+	// hangMountedStops is hangStops for sandboxes with mounts alone.
+	hangMountedStops int
+	// refuseMounts answers a start that names mounts 500, a fault injected.
+	refuseMounts bool
+	// refuseCreate answers a create 500, a fault injected.
+	refuseCreate bool
 	// tokens are every port token minted, revoked or not. A sandbox's
 	// outlive it, and a fork is given its source's, since Archil says
 	// neither that a delete revokes them nor that a fork does not copy
@@ -233,7 +239,7 @@ func (f *fakeAPI) gatewayClient() *http.Client {
 }
 
 // driver is an archil driver of pool whose fresh VMs run base, calling the
-// fake, and configured to give new VMs a data disk where dataDisk is set.
+// fake.
 func (f *fakeAPI) driver(t *testing.T, pool, base string) *Driver {
 	t.Helper()
 	d, err := New(machine.Config{
@@ -408,6 +414,10 @@ func (f *fakeAPI) createSandbox(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.creates = append(f.creates, fields)
+	if f.refuseCreate {
+		fail(w, http.StatusInternalServerError, "", "refused")
+		return
+	}
 	if err := checkLabels(body.Labels); err != nil {
 		fail(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
@@ -535,6 +545,9 @@ func (f *fakeAPI) startSandbox(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case s == nil:
 		return
+	case body.Mounts != nil && f.refuseMounts:
+		fail(w, http.StatusInternalServerError, "", "refused")
+		return
 	case s.status == "running" && body.Mounts == nil:
 		reply(w, http.StatusOK, s.view(), "")
 		return
@@ -564,9 +577,12 @@ func (f *fakeAPI) stopSandbox(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusConflict, "sandbox_invalid_state", "sandbox is "+s.status)
 		return
 	}
-	if f.hangStops > 0 {
+	switch {
+	case f.hangStops > 0:
 		f.hangStops--
-	} else {
+	case f.hangMountedStops > 0 && len(s.mounts) > 0:
+		f.hangMountedStops--
+	default:
 		f.halt(s)
 	}
 	reply(w, http.StatusOK, s.view(), "")

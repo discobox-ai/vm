@@ -33,12 +33,25 @@ nothing on the host, and the guest runs systemd (ADR 26-11-20-447):
   that finds an older sandbox of the VM once its own is made removes its own
   and is `ErrExists`. A sandbox's name is at most 63 characters, so a pool
   and a name are at most 57 together.
-- **Every VM keeps its workspace on its root** (ADR 26-12-09-169). A fresh
+- **A new VM keeps its workspace on its root** (ADR 26-12-09-169). A fresh
   create or fork labels its sandbox root-only. No create mounts or deletes
-  a disk found by name. Start, cloning, Commit, Destroy and member reach
-  refuse a legacy sandbox bearing a mount or, for a sandbox without the
-  root-only label, a matching legacy disk. Migrate its workspace first.
-  Upgrade refuses to replace the root.
+  a disk found by name.
+- **A VM that has a data disk keeps it** (ADR 26-12-09-454): the VM's
+  sandbox lacks the root-only label and the disk
+  `dvm-<pool>--<name>--data` exists. Each cold start mounts it at
+  `/.discobox/data`, and Service, SetEgress and the guest's operations are as
+  any VM's; it can be a pool's host. Destroy deletes it after the sandboxes,
+  so a destroy refused for forks keeps it, and with no sandbox left it is
+  kept. Upgrade makes the new sandbox, without the root-only label, deletes
+  the old one, and only then starts the new one once with the disk mounted (a
+  fork takes no mounts, and a request that wakes a sandbox finds those of its
+  last start). A sandbox an interrupted upgrade left behind so never holds the
+  disk beside the VM. A mount that fails there is an Upgrade that errors with
+  the root already replaced: the disk is kept, and until a cold start or
+  another Upgrade mounts it, a request that wakes the sandbox finds none.
+  Commit, being the source of a VM or a root, and being a pool's member are
+  refused. A sandbox that records a mount and has lost its disk is not cold
+  started.
 - **A fresh VM** is a sandbox of `Config.Base`, an OCI image, or of
   Archil's default image. **A VM created from another** is a fork of its
   sandbox, which must be stopped and have no mounts, since a fork boots with
@@ -138,7 +151,7 @@ nothing on the host, and the guest runs systemd (ADR 26-11-20-447):
   mounted (Archil's client sends writes about once a second and loses those
   unsent when the machine stops). A flush that fails fails `Shutdown` and
   asks no stop, and the engine's fallback is `Kill`, which flushes no data
-  volume; the driver's own stops (Create's, Destroy's, a start's
+  volume; the driver's own stops (Create's, Upgrade's, Destroy's, a start's
   whose systemd was not launched) flush it where it is mounted and stop the sandbox
   whether or not the guest answered, within `haltLimit`. A VM registered
   before this keeps its service's old argv, since only Create registers:
@@ -153,7 +166,7 @@ nothing on the host, and the guest runs systemd (ADR 26-11-20-447):
   been seen; the fake injects one (`refuseStop`). Every wait has a limit, `waitLimit` (10 min):
   the driver's own through `waitFor`, and `Kill`'s on its watcher, since the
   engine may kill with no deadline of its own. The driver's own stops
-  (`stopAndWait`: Create's, Destroy's, a start's, an undo's) are
+  (`stopAndWait`: Create's, Upgrade's, Destroy's, a start's, an undo's) are
   bounded by `stopLimit` (1 min) instead, twice: Archil's stop mostly ends
   in seconds, but was seen to take a minute (2026-12-09), and once to be
   taken and not carried out for minutes, where a stop asked later was
@@ -205,7 +218,7 @@ nothing on the host, and the guest runs systemd (ADR 26-11-20-447):
   off. Archil gives that hostname only with a minted token, so a member's
   create, once its refusals are behind it, mints one for a minute, reads
   the hostname, and revokes it at once. Members use their root disk.
-  Legacy mounted sandboxes cannot join the member boundary because Archil
+  VMs with a data disk cannot join the member boundary because Archil
   allows its own storage hosts to a sandbox with a mount. `Reach` is the
   host's `Service`, a token minted for the member, with `Address`, the
   hostname as the process's own resolver has it (the member resolves

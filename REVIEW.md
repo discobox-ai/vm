@@ -109,7 +109,8 @@
   (ADR 26-10-24-562.)
 - **A legacy disk needs an explicit migration.** New VMs keep the
   workspace on the root. Refuse root replacement and protect old
-  disk-backed instances from automated cleanup (ADR 26-12-09-169).
+  disk-backed instances from automated cleanup (ADR 26-12-09-169), but for
+  an archil VM's data disk, which is its VM's (ADR 26-12-09-454).
 - **What a pool asks of its engine never reaches another pool.**
   `CreateOptions` and `UpgradeOptions` take no forward, pool, or
   `Instance`, and a served driver's server refuses a forward that names a

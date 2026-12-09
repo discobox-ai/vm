@@ -61,10 +61,10 @@ nothing.
 | `Create`, fresh | Makes the sandbox at the requested size and fence, with an independent root and no separate disk. With `Start`, leaves it running. |
 | `Create`, `From` | Forks a stopped root-backed sandbox and applies the requested fence. With `Start`, leaves it running. |
 | `Commit` | Revokes the stopped sandbox’s tokens and keeps its root. |
-| `Destroy` | Stops and deletes the sandbox and revokes its tokens. Legacy disks are retained. A sandbox with forks returns `ErrInUse`. |
-| `Upgrade` | Refused with `ErrUnsupported`, since a root replacement would discard the workspace. |
+| `Destroy` | Stops and deletes the sandbox, revokes its tokens, and deletes the data disk of a VM that has one. A sandbox with forks returns `ErrInUse`, and keeps the disk. |
+| `Upgrade` | Refused with `ErrUnsupported` for a root-only VM, since a root replacement would discard the workspace. A VM with a data disk is given a new root and keeps the disk (below). |
 | systemd | every VM's, with no option (ADR 26-11-20-447): while Create's sandbox runs, under its fence, systemd, systemd-sysv, dbus, and util-linux are installed with apt where the base lacks `/lib/systemd/systemd` (or `nsenter`, `unshare`, `setpriv`, `runuser`, `mount`), and `disco-vm-systemd` is registered with Archil's supervisor (`/opt/archil/archil-client services create`), which runs `unshare --pid --fork --mount-proc --propagation slave --kill-child /lib/systemd/systemd` at every boot, the root made shared first, and kills `unshare`, so systemd, at TERM, Archil's stop's signal (a VM registered before keeps the old script: only the driver's stops of it, which kill systemd first, are prompt). A base with no `apt-get`, or a VM that can't reach its mirror (`--egress none`), fails Create naming `/lib/systemd/systemd`; Create returns once systemd's process runs (launched, not settled: its boot may still be going). A fork carries both: Create registers only where `services get` says there is none (exit 1), and fails on any other answer. |
-| `Boot`, `Start` | start the root-backed sandbox, or resume a paused one, then wait until a process runs and until systemd's process runs, for up to a minute, not for its boot to finish: a guest operation can enter its namespaces, and a unit may still be starting (a start installs and registers nothing; one whose systemd is not launched is stopped). Archil runs it, so `Start` is `Boot`. A committed VM is not refused: Archil can't tell it. `Boot` of a paused (or pausing) sandbox is `ErrPaused`. |
+| `Boot`, `Start` | start the sandbox, with its data disk mounted where the VM has one, or resume a paused one, then wait until a process runs and until systemd's process runs, for up to a minute, not for its boot to finish: a guest operation can enter its namespaces, and a unit may still be starting (a start installs and registers nothing; one whose systemd is not launched is stopped). Archil runs it, so `Start` is `Boot`. A committed VM is not refused: Archil can't tell it. `Boot` of a paused (or pausing) sandbox is `ErrPaused`. |
 | `State` | `running` is running; `paused` or `pausing` is paused, read without resuming it; anything else is stopped. |
 | `Pause` | Archil's caller pause (`POST .../pause`), waited out to `paused`; one paused is left so, one `pausing` waited out, one `pending` paused once it runs, and one stopped is `ErrNotRunning`. Archil keeps the sandbox's memory and processes, and `Start` resumes it (`Capabilities.Pause`). |
 | `Attach` | running is a machine; paused or pausing is `ErrPaused`, left paused; anything else is `ErrNotRunning`. |
@@ -73,20 +73,25 @@ nothing.
 | guest operations | a process each, entering systemd's namespaces (`nsenter --all` of the process whose PID in its namespace is 1, in the killed process's group, which Archil SIGKILLs whole, and under `setpriv --pdeathsig TERM`, again under `runuser -u` for another account), failing while systemd does not run: exec with the request's directory, variables, and terminal, `runuser -u` for another account; `cp` as tar, GNU's or BusyBox's, a copy out tarring to `/var/tmp` (so it needs that much free space in the guest, and streams nothing until tar is done) and writing `R` once that worked, then the tar in 512 KiB chunks the host asks for, read with `dd`, since Archil drops output that outruns its connection (an exec that loses output fails); `info` as `uname -m; hostname`. |
 | `Listen` | `tcp:0.0.0.0:7302`. |
 | `Service` | mints a port token for 7302 (`POST .../port-tokens`, a day's `ttl`) and gives `https://<the hostname Archil returns with it>` as the pool URL, and as the ingress URL unless asked off (`Capabilities.URLs`: ingress optional, pool always, `Credential`), with the token as `Credential` in `X-Archil-Token`. The hostname is the same across stop and start. A request without the token is refused with `401` before the guest, and leaves a stopped VM stopped; Archil speaks only HTTP/1.1 there. Each call mints a new token, which the driver does not keep. |
-| volumes | The workspace is part of the root. Legacy volumes must be migrated. |
+| volumes | The workspace of a new VM is part of its root. A VM that has a data disk keeps it (below). |
 | egress | `network.egress` `{default: deny, allow: [...]}`, with `deny: ["8.8.8.8", "1.1.1.1"]` where it closes DNS (`Egress.CloseDNS`, and `none`, an empty `allow`), set at create (fresh) or right after the fork (`From`), and read back. The policy also carries the ingress mark, a `deny` of `192.0.2.86`, on a VM whose ingress URL is asked off. Archil adds `mount.*.archil.com` and `data.*.archil.com` to a fenced sandbox's `allow` while it has a mount, from its create or its start, and drops them at a start with none: they are Archil's, read back as no part of the fence and kept by every policy set, and a fence may not name them. |
 | bare | always (`Capabilities.Bare`): the guest holds nothing of the account, and no data disk's mount token is visible in the namespaces it runs in: Archil's client mounts the disk from outside them (seen on client version 1006, 2026-11; another base or older image may differ). |
 | keys | none: an Archil token never expires and reaches the whole account (`ErrCannotIssue`). |
 
-## Legacy storage
+## VMs with a data disk
 
-Use the configured Archil account and region to inventory sandboxes by
-`ai.discobox.vm.pool` and `ai.discobox.vm.instance`. Legacy provider
-disks have names `dvm-<pool>--<vm>--data` and carry no labels. Inspect
-the sandbox's mounts to confirm its disk ID, and export the workspace
-before switching the placement to the root-backed lifecycle. A retained
-disk whose sandbox is gone needs operator recovery. Remove the old
-`dataDisk` setting after migration.
+A new VM has no data disk. One made with one, before data disks were
+removed, keeps it: a sandbox without the `ai.discobox.vm.root-only` label
+whose disk `dvm-<pool>--<vm>--data` exists. It starts, stops, and runs with
+the disk at `/.discobox/data`, `Upgrade` gives it a new root and keeps the
+disk, and `Destroy` deletes both. A VM that records a mount and has lost its
+disk is not started. It can't be committed, copied, or made a
+pool's member. Nothing has to be migrated; remove the `dataDisk` setting,
+which is refused.
+
+A disk whose sandbox is gone is left alone, as is one a destroy failed to
+delete (the error names it): find it in the pool's resources and delete it,
+or recover it, by hand.
 
 ## Try it
 
