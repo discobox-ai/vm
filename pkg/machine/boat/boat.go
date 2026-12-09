@@ -644,7 +644,15 @@ func (d *Driver) Start(ctx context.Context, inst machine.Instance, opts machine.
 	}
 	if resume {
 		if err := d.api.resume(ctx, id); err != nil {
-			return fail(fmt.Errorf("boat: resume %s: %w", inst.Name, err))
+			err = fmt.Errorf("boat: resume %s: %w", inst.Name, err)
+			// A resume Boat refused (409 when another caller started the
+			// VM, 429 at the cap) did nothing to take back, and a stop then
+			// would stop the other caller's VM: only a resume whose outcome
+			// is unknown (no answer, or a 5xx) is taken back.
+			if refused(err) {
+				return nil, err
+			}
+			return fail(err)
 		}
 	}
 	if sb, err = waitFor(ctx, d.api, id, d.poll, up); err != nil {

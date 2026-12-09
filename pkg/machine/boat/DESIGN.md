@@ -101,12 +101,16 @@ copy-of-a-copy ones included, and nothing left behind.
   so a VM whose SSH server does not answer can still be stopped. The cost
   is a dial per operation: from a host far from Boat, a dial took 3.3 s
   and a session on an open connection 0.8 s (Dec 8, 2026); closing a
-  process takes a dial too, for its kill.
+  process takes a dial too, for its kill. Many operations at once each open a
+  connection, so they can meet the SSH server's `MaxStartups` (OpenSSH
+  starts refusing past 10 handshakes under way).
 - **Every operation runs as root** through `sudo -n`, as Boat's account
   (`user`) is not root: `execScript` runs the argv in its directory, as
   root or as `ExecRequest.User` (`sudo -u`), with its variables set by
   `env`, in a session of its own (`setsid`) whose ID it keeps in a pidfile
-  under `/run/disco-vm` while it runs. Copies are `copyin.Script` and a
+  under `/run/disco-vm`, kept after it ends (a child left holding its
+  output is killed by its session too) and removed by a later run once
+  its session is gone. The argv is exec'd, never a shell builtin. Copies are `copyin.Script` and a
   `tar -c` in a session.
 - **Closing a process kills it as root.** A signal over SSH reaches only
   `sudo`, which forwards no `SIGKILL` (Ubuntu 24.04), so `Close` runs

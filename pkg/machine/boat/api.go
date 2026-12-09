@@ -134,6 +134,16 @@ func isNotFound(err error) bool { s, _ := statusOf(err); return s == http.Status
 
 func isConflict(err error) bool { s, _ := statusOf(err); return s == http.StatusConflict }
 
+// refused is whether Boat answered err with a 4xx, a call it did not take
+// (ErrCapacity's 429 included), rather than leave its outcome unknown.
+func refused(err error) bool {
+	if errors.Is(err, machine.ErrCapacity) {
+		return true
+	}
+	s, _ := statusOf(err)
+	return s >= 400 && s < 500
+}
+
 // unavailable reports an HTTP status that says Boat, or its gateway, could
 // not serve the request for now: machine.ErrUnavailable.
 func unavailable(status int) bool {

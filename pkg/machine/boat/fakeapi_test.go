@@ -71,6 +71,9 @@ type fakeAPI struct {
 	readsFailAfterDelete int
 	// failReads answers the next reads of a sandbox, by ID, 503.
 	failReads map[string]int
+	// refuseResume starts a stopped sandbox at the next resume, as another
+	// caller's resume would, and answers that one 409 sandbox_not_stopped.
+	refuseResume bool
 	// limitCode, when set, answers the next create 429 with it and no
 	// Retry-After wait to speak of.
 	limitCode string
@@ -489,6 +492,12 @@ func (f *fakeAPI) resumeSandbox(w http.ResponseWriter, r *http.Request) {
 	s := f.sandbox(w, r)
 	if s == nil {
 		return
+	}
+	if f.refuseResume && s.state == stateArchived {
+		// Another caller's resume won: the sandbox starts, and this one
+		// is refused.
+		f.refuseResume = false
+		s.state, s.next, s.staleNext = "provisioning", stateReady, f.staleStarts
 	}
 	if s.state != stateArchived && s.state != stateError {
 		fail(w, http.StatusConflict, "sandbox_not_stopped", "The sandbox is "+s.state)

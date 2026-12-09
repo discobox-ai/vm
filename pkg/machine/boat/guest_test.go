@@ -175,8 +175,8 @@ func TestAListingCutShortFails(t *testing.T) {
 
 // TestTheGuestScriptsRunInAShell runs execScript and killScript with this
 // host's sh, as the guest's root (no sudo): a command's input, output and
-// exit code pass through, its pidfile goes once it ends, and killScript
-// ends it and what it started.
+// exit code pass through, its pidfile is removed by the next run once it
+// has ended, and killScript ends it and what it started.
 func TestTheGuestScriptsRunInAShell(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("no sh")
@@ -188,10 +188,10 @@ func TestTheGuestScriptsRunInAShell(t *testing.T) {
 	}
 	dir := t.TempDir()
 	pid := filepath.Join(dir, "run", "p1")
-	run := func(argv ...string) *exec.Cmd {
+	run := func(pid string, argv ...string) *exec.Cmd {
 		return exec.CommandContext(t.Context(), "sh", append([]string{"-c", execScript, "sh", dir, "", pid}, argv...)...) //nolint:gosec // G204: the test's own command
 	}
-	cmd := run("sh", "-c", `read x; echo "$x in $PWD"; exit 7`)
+	cmd := run(pid, "sh", "-c", `read x; echo "$x in $PWD"; exit 7`)
 	cmd.Stdin = strings.NewReader("hi\n")
 	var out bytes.Buffer
 	cmd.Stdout = &out
@@ -201,13 +201,13 @@ func TestTheGuestScriptsRunInAShell(t *testing.T) {
 	if got := strings.TrimSpace(out.String()); got != "hi in "+dir {
 		t.Fatalf("output %q", got)
 	}
-	if _, err := os.Stat(pid); !os.IsNotExist(err) {
-		t.Fatalf("the pidfile is left after the command ended: %v", err)
-	}
-	if code := run("true").Run(); code != nil {
+	if code := run(filepath.Join(dir, "run", "p2"), "true").Run(); code != nil {
 		t.Fatalf("true: %v", code)
 	}
-	cmd = run("sh", "-c", "sleep 300 & sleep 300")
+	if _, err := os.Stat(pid); !os.IsNotExist(err) {
+		t.Fatalf("the pidfile of a command that ended is left after the next run: %v", err)
+	}
+	cmd = run(pid, "sh", "-c", "sleep 300 & sleep 300")
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -225,5 +225,78 @@ func TestTheGuestScriptsRunInAShell(t *testing.T) {
 	}
 	if _, err := os.Stat(pid); !os.IsNotExist(err) {
 		t.Fatalf("the pidfile is left after the kill: %v", err)
+	}
+}
+
+// TestARefusedResumeIsNotTakenBack: a resume Boat refused (another caller
+// started the VM first) did nothing, so Start sends no stop, which would
+// stop the other caller's VM.
+func TestARefusedResumeIsNotTakenBack(t *testing.T) {
+	if testing.Short() {
+		t.Skip("boots the fake's guests")
+	}
+	f := newFakeAPI(t, t.TempDir())
+	d := f.driver(t, "p")
+	inst, err := d.Create(t.Context(), machine.InstanceSpec{Name: "vm"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.Destroy(context.Background(), inst) })
+	stops := len(f.requestsTo(http.MethodPost, "/stop"))
+	f.mu.Lock()
+	f.refuseResume = true
+	f.mu.Unlock()
+	if _, err := d.Start(t.Context(), inst, machine.BootOptions{}); err == nil {
+		t.Fatal("a refused resume started")
+	}
+	if n := len(f.requestsTo(http.MethodPost, "/stop")); n != stops {
+		t.Fatalf("%d stops after a refused resume, want none", n-stops)
+	}
+	if st, err := d.State(t.Context(), inst); err != nil || st != machine.StateRunning {
+		t.Fatalf("the other caller's VM is %v, %v; want running", st, err)
+	}
+}
+
+// TestACommandLineRunsInARealShell passes command's line to this host's
+// sh, as the guest's SSH server does, as root and, through a stand-in sudo
+// that runs its command as is, as another account: a backslash reaches the
+// program, which is exec'd, not read as a shell builtin.
+func TestACommandLineRunsInARealShell(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no sh")
+	}
+	for _, tool := range []string{"sh", "setsid", "pkill", "printf"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("no %s, which Boat's Ubuntu has", tool)
+		}
+	}
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "bin")
+	if err := os.Mkdir(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// sudo -n [-H -u USER --] ARGV: drop the options, run ARGV.
+	stub := "#!/bin/sh\nshift\nif [ \"$1\" = -H ]; then shift 4; fi\nexec \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "sudo"), []byte(stub), 0o755); err != nil { //nolint:gosec // G306: an executable stand-in
+		t.Fatal(err)
+	}
+	printf, _ := exec.LookPath("printf")
+	for _, c := range []struct{ sshUser, user string }{{"root", ""}, {"user", ""}, {"user", "someone"}} {
+		for _, run := range []struct {
+			argv []string
+			want string
+		}{
+			{[]string{"printf", `%s|%q`, `a\nb`, "c d"}, `a\nb|'c d'`},
+			{[]string{"echo", `a\nb`}, "a\\nb\n"},
+		} {
+			req := machine.ExecRequest{Argv: run.argv, Dir: dir, User: c.user}
+			line := commandLine(command(c.sshUser, filepath.Join(dir, "run", "p"), req))
+			cmd := exec.CommandContext(t.Context(), "sh", "-c", line) //nolint:gosec // G204: the test's own command
+			cmd.Env = append(os.Environ(), "PATH="+bin+":"+filepath.Dir(printf)+":/usr/bin:/bin")
+			out, err := cmd.CombinedOutput()
+			if err != nil || string(out) != run.want {
+				t.Errorf("%q as %s (user %q): %q, %v; want %q from the program", run.argv, c.sshUser, c.user, out, err, run.want)
+			}
+		}
 	}
 }

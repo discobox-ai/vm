@@ -35,19 +35,26 @@ const (
 	// execScript runs its argv after $1 (the directory), $2 (the account,
 	// empty for root) and $3 (the process's pidfile), in that directory,
 	// as that account with its HOME, in a session of its own whose ID it
-	// writes to the pidfile while it runs, for killScript. A directory that
-	// is not there, or a pidfile's that can't be made, exits 125.
+	// writes to the pidfile, for killScript. The argv is exec'd, never
+	// read as a shell builtin (echo, printf). The pidfile outlives the
+	// command, so a child it left holding its output is killed too; each
+	// run removes the pidfiles of sessions that have ended. A directory
+	// that is not there, or a pidfile's that can't be made, exits 125.
 	execScript = `dir=$1 user=$2 pid=$3
 shift 3
 cd -- "$dir" || exit 125
 if [ -n "$user" ]; then set -- sudo -n -H -u "$user" -- "$@"; fi
 mkdir -p -- "${pid%/*}" || exit 125
-exec setsid -w sh -c 'echo "$$ $(cut -d" " -f22 /proc/$$/stat)" >"$0"; "$@"; s=$?; rm -f -- "$0"; exit $s' "$pid" "$@"`
+for f in "${pid%/*}"/*; do
+	[ -f "$f" ] || continue
+	read -r sid started <"$f" || continue
+	[ "$(cut -d" " -f22 "/proc/$sid/stat" 2>/dev/null)" = "$started" ] || rm -f -- "$f"
+done
+exec setsid -w sh -c 'echo "$$ $(cut -d" " -f22 /proc/$$/stat)" >"$0"; (exec "$@")' "$pid" "$@"`
 	// killScript kills, as root, every process in the session whose ID the
 	// pidfile $1 holds (execScript), with the leader's start time, so a
-	// pidfile left by a leader killed some other way kills no session that
-	// took its ID since. It waits a moment for a process just started to
-	// write it; one that has ended has removed it.
+	// pidfile left by a session that ended kills no session that took its
+	// ID since. It waits a moment for a process just started to write it.
 	killScript = `f=$1 i=0
 while [ ! -s "$f" ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i+1)); done
 [ -s "$f" ] || exit 0
@@ -180,33 +187,52 @@ const processKillLimit = 15 * time.Second
 func (m *guestMachine) killProcess(pid string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), processKillLimit)
 	defer cancel()
-	client, user, err := m.dialFor(ctx, m.lost.Load() != nil)
-	if errors.Is(err, machine.ErrNotRunning) {
-		return nil
+	var err error
+	for range 2 {
+		if err = m.killOnce(ctx, pid); err == nil || errors.Is(err, machine.ErrNotRunning) {
+			return nil
+		}
 	}
-	if err != nil {
-		return fmt.Errorf("boat: kill a process on %s: %w", m.name, err)
-	}
-	defer client.Close()
-	session, err := client.NewSession()
-	if err != nil {
-		return fmt.Errorf("boat: kill a process on %s: %w", m.name, err)
-	}
-	defer session.Close()
-	var argv []string
-	if user != "root" {
-		argv = []string{"sudo", "-n"}
-	}
+	return fmt.Errorf("boat: kill a process on %s: %w", m.name, err)
+}
+
+// killOnce is one try of killProcess, bounded by ctx in every step.
+func (m *guestMachine) killOnce(ctx context.Context, pid string) error {
 	done := make(chan error, 1)
-	go func() { done <- session.Run(commandLine(append(argv, "sh", "-c", killScript, "sh", pid))) }()
+	var client *ssh.Client
+	var mu sync.Mutex
+	go func() {
+		c, user, err := m.dialFor(ctx, m.lost.Load() != nil)
+		if err != nil {
+			done <- err
+			return
+		}
+		mu.Lock()
+		client = c
+		mu.Unlock()
+		session, err := c.NewSession()
+		if err != nil {
+			done <- err
+			return
+		}
+		var argv []string
+		if user != "root" {
+			argv = []string{"sudo", "-n"}
+		}
+		done <- session.Run(commandLine(append(argv, "sh", "-c", killScript, "sh", pid)))
+	}()
+	defer func() {
+		mu.Lock()
+		if client != nil {
+			_ = client.Close()
+		}
+		mu.Unlock()
+	}()
 	select {
 	case err := <-done:
-		if err != nil {
-			return fmt.Errorf("boat: kill a process on %s: %w", m.name, err)
-		}
-		return nil
+		return err
 	case <-ctx.Done():
-		return fmt.Errorf("boat: kill a process on %s: %w", m.name, ctx.Err())
+		return ctx.Err()
 	}
 }
 

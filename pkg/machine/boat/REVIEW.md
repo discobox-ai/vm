@@ -1,0 +1,25 @@
+# pkg/machine/boat review notes
+
+- **Once the old sandbox's delete is sent, a commit never removes its
+  fork.** Boat can't take a delete back, and one whose answer was lost may
+  still be taken, so the fork may be the VM's only disk. Before that, a
+  commit that fails removes its fork only while a read shows the old
+  sandbox still there, since another commit of the VM may have deleted it.
+  (PR #289 review: a 503 after the delete, and two commits at once, each
+  lost the VM.)
+- **Only a resume whose outcome is unknown is taken back.** A resume Boat
+  refused (409 because another caller started the VM, 429 at the cap) did
+  nothing, and a stop then stops the other caller's VM. No answer, a
+  canceled call or a 5xx may have resumed it, and is undone.
+  (`TestARefusedResumeIsNotTakenBack`.)
+- **The guest's argv is exec'd, never run as a shell builtin.**
+  `execScript` keeps a shell alive for the pidfile, and a bare `"$@"` there
+  ran `echo` and `printf` as dash's builtins (`echo 'a\nb'` printed a
+  newline). It runs `(exec "$@")`. `TestACommandLineRunsInARealShell`
+  passes the quoted line to this host's `sh`, as root and through a
+  stand-in `sudo -u`, with a backslash argument.
+- **A process is killed as root, not by an SSH signal.** The signal reaches
+  only `sudo`, which forwards no `SIGKILL`; the fake ignores signals for
+  that reason, so a Close that only signals fails `TestClosingAProcessKillsIt`.
+- **A handed-out machine holds no connection between calls** (root
+  `REVIEW.md`): every operation dials, and `Attach` reads Boat alone.

@@ -6,7 +6,7 @@ can (ADR 26-11-03-868). It runs
 Windows guests on Windows (Host Compute Service), macOS and Linux guests on
 macOS (Virtualization.framework; Linux from a base, ADR 26-10-31-990), Linux
 guests on Linux (libkrun on KVM, ADR 26-11-03-530), and Linux guests in the
-cloud on boxd or Archil from any host, or as Docker containers that
+cloud on boxd, Archil or Boat from any host, or as Docker containers that
 boot systemd in a user namespace of their own. There is one codebase, one binary per host OS, and one command line.
 It is used two ways:
 
@@ -41,9 +41,9 @@ its own: the agent over a private channel, or boxd's API. Everything below it
 is one package per hypervisor, selected by build tags, so each binary
 contains only the drivers its OS can run (`pkg/machine/drivers`). hcs, vz, and
 fake keep their state on this host's disk, through `pkg/machine/local`, which
-they share. boxd's and Archil's hypervisors are in the cloud, behind an API, and a Docker
+they share. boxd's, Archil's and Boat's hypervisors are in the cloud, behind an API, and a Docker
 daemon may be on another host or in Docker Desktop's VM, so every binary
-contains both.
+contains them all (`machine/boat` beside `machine/archil`, below).
 
 ## Where the design lives
 
@@ -118,8 +118,10 @@ linux one as a Linux guest's `agent`, and the darwin/arm64 one as vz's
 `macosAgent`. Versions published before the index held darwin/arm64 have
 the linux agents alone.
 
-A driver that reaches its guest without the agent (boxd, archil) does not
-list `Capabilities.Agent`, and puts no agent of disco-vm's in the guest.
+A driver that reaches its guest without the agent (boxd, archil, boat)
+does not list `Capabilities.Agent`, and puts no agent of disco-vm's in the
+guest; boat's guest is reached over SSH, and is Boat's own Ubuntu with
+systemd as PID 1.
 Every Linux guest runs systemd: an archil guest, whose PID 1 is Archil's
 own init, has it installed where its base has none and started by Archil's
 supervisor, and its operations enter systemd's namespaces (ADR
