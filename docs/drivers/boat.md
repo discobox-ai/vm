@@ -56,8 +56,11 @@ sandbox is deleted. A VM created from it is a fork of that.
 Boat stops a sandbox on its own after `ttlSeconds`. The driver sends none
 (never), except on a free trial, which refuses that: there a VM stops two
 hours after each start, the longest a trial allows. A trial also runs two
-sandboxes at once and makes 25 an hour; a create past the cap is
+sandboxes at once and makes 25 an hour; a create past the running cap is
 `ErrCapacity`.
+
+Every VM is made with `noEnv`, so it holds none of the account's secrets
+and can't act on the account or other sandboxes.
 
 These facts are from Boat's documents and from Boat itself, read and seen on
 2026-12-08.

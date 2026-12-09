@@ -110,16 +110,18 @@ func newMachine(d *Driver, sb sandbox, name string) *guestMachine {
 // connect opens the machine's SSH connection where it has none, or has one
 // that broke.
 func (m *guestMachine) connect(ctx context.Context) error {
-	_, _, err := m.conn(ctx, false)
+	_, _, err := m.conn(ctx, nil)
 	return err
 }
 
 // conn is the machine's SSH connection, a new one where it has none, or
-// fresh is asked (the last one failed).
-func (m *guestMachine) conn(ctx context.Context, fresh bool) (*ssh.Client, string, error) {
+// where it is broken, the one a caller found broken: another caller may
+// have replaced it already, and that one is kept, so no caller closes a
+// connection another's sessions use.
+func (m *guestMachine) conn(ctx context.Context, broken *ssh.Client) (*ssh.Client, string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.client != nil && !fresh {
+	if m.client != nil && m.client != broken {
 		return m.client, m.user, nil
 	}
 	if m.client != nil {
@@ -196,7 +198,7 @@ func (m *guestMachine) start(ctx context.Context, req machine.ExecRequest) (*ssh
 		return nil, fmt.Errorf("boat: %s is stopped: %w", m.name, machine.ErrNotRunning)
 	default:
 	}
-	client, user, err := m.conn(ctx, false)
+	client, user, err := m.conn(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -204,7 +206,13 @@ func (m *guestMachine) start(ctx context.Context, req machine.ExecRequest) (*ssh
 	if err == nil {
 		return p, nil
 	}
-	if client, user, err = m.conn(ctx, true); err != nil {
+	// A refused session (past the server's MaxSessions) or command is no
+	// broken connection, and the sessions on it still run: the connection
+	// is replaced only if it no longer answers a keepalive in time.
+	if alive(ctx, client) {
+		return nil, fmt.Errorf("boat: a session on %s: %w", m.name, err)
+	}
+	if client, user, err = m.conn(ctx, client); err != nil {
 		return nil, err
 	}
 	p, err = startProcess(client, commandLine(command(user, req)))
@@ -413,7 +421,9 @@ func (m *guestMachine) Kill(ctx context.Context) error {
 	m.watched()
 	m.killed.Store(true)
 	m.close()
-	if sb, err := m.d.api.sandbox(ctx, m.id); err == nil && sb.State != stateArchived && sb.State != stateArchiving {
+	// A sandbox not read (a transient failure) is stopped anyway: one left
+	// running would hold Kill until killLimit.
+	if sb, err := m.d.api.sandbox(ctx, m.id); err != nil || sb.State != stateArchived && sb.State != stateArchiving {
 		if err := m.d.api.stop(ctx, m.id, true); err != nil && !isNotFound(err) {
 			return fmt.Errorf("boat: stop %s: %w", m.name, err)
 		}
@@ -451,4 +461,29 @@ func (m *guestMachine) Err() error {
 // Dial is unsupported: the driver reaches no guest port yet.
 func (m *guestMachine) Dial(context.Context, uint32) (net.Conn, error) {
 	return nil, fmt.Errorf("boat: a guest port: %w", machine.ErrUnsupported)
+}
+
+// keepaliveLimit bounds the wait for a keepalive's answer: a connection
+// whose peer vanished without a reset would hold it until TCP gives up.
+const keepaliveLimit = 5 * time.Second
+
+// alive is whether client's connection answers a keepalive within
+// keepaliveLimit, or before ctx ends. Any answer, a refusal included, is
+// a connection that works.
+func alive(ctx context.Context, client *ssh.Client) bool {
+	answered := make(chan error, 1)
+	go func() {
+		_, _, err := client.SendRequest("keepalive@openssh.com", true, nil)
+		answered <- err
+	}()
+	limit := time.NewTimer(keepaliveLimit)
+	defer limit.Stop()
+	select {
+	case err := <-answered:
+		return err == nil
+	case <-limit.C:
+		return false
+	case <-ctx.Done():
+		return false
+	}
 }

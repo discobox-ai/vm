@@ -62,8 +62,11 @@ func (a *api) ttl() *int {
 // The call is told whether it is the second, so it sends a new
 // idempotency key: Boat may answer the first's key with its refusal again.
 func (a *api) expiring(call func(ttl *int, again bool) error) error {
-	err := call(a.ttl(), false)
-	if _, code := statusOf(err); code == codeAutoStopRequired && a.autoStop.Load() == 0 {
+	ttl := a.ttl()
+	err := call(ttl, false)
+	// Decided by what this call sent, not by autoStop now: another call may
+	// have learned the trial's rule in the meantime.
+	if _, code := statusOf(err); code == codeAutoStopRequired && ttl == nil {
 		a.autoStop.Store(trialAutoStop)
 		err = call(a.ttl(), true)
 	}
@@ -144,10 +147,18 @@ func unavailable(status int) bool {
 // and a refused start does not count against the limit.
 func (a *api) call(ctx context.Context, method, path string, query url.Values, header http.Header, in, out any) error {
 	deadline := time.Now().Add(a.retryLimit)
-	for {
+	key := header.Get("Idempotency-Key")
+	for try := 1; ; try++ {
 		wait, err := a.once(ctx, method, path, query, header, in, out)
 		if wait == 0 {
 			return err
+		}
+		// A 429 made nothing, so a retry takes an idempotency key of its
+		// own: Boat may hold the refused call's key for a while
+		// (idempotency_in_progress).
+		if key != "" {
+			header = header.Clone()
+			header.Set("Idempotency-Key", fmt.Sprintf("%s-%d", key, try))
 		}
 		if time.Now().Add(wait).After(deadline) {
 			return fmt.Errorf("%w (Boat asks to wait %s more)", err, wait)
@@ -206,7 +217,7 @@ func (a *api) once(ctx context.Context, method, path string, query url.Values, h
 		// A concurrency cap frees only when a sandbox stops, which may
 		// never happen while the caller waits: it is machine.ErrCapacity
 		// at once. A rate is waited out.
-		if ae.Code == codeLimitReached {
+		if ae.Code == codeLimitReached || ae.Code == codeMemberLimitReached {
 			return 0, fmt.Errorf("%w: %w", machine.ErrCapacity, ae)
 		}
 		return retryAfter(resp.Header.Get("Retry-After")), ae
@@ -218,6 +229,11 @@ func (a *api) once(ctx context.Context, method, path string, query url.Values, h
 // runs as many sandboxes as its plan allows (its API overview, read Dec 8,
 // 2026); a rate limit is rate_limited, or IP_RATE_LIMIT_EXCEEDED.
 const codeLimitReached = "limit_reached"
+
+// codeMemberLimitReached is the code of a 429 Boat answers when an
+// organization's owner caps how many sandboxes a member runs: a
+// concurrency cap too (RateLimited, read Dec 8, 2026).
+const codeMemberLimitReached = "member_limit_reached"
 
 // retryAfter reads a Retry-After of seconds; one missing or unread is a
 // second.
@@ -376,6 +392,11 @@ type createSandbox struct {
 	Name   string            `json:"name"`
 	Type   string            `json:"type"`
 	Labels map[string]string `json:"labels"`
+	// NoEnv is always true: a VM gets none of the account's secrets,
+	// variables or credentials, and can't act on the account or other
+	// sandboxes, as Boat offers for sandboxes given to others. Without it a
+	// guest would hold what the account's default environment passes in.
+	NoEnv bool `json:"noEnv"`
 	// TTLSeconds is null where Boat takes it: Boat stops a sandbox after
 	// ttlSeconds, 3600 by default, and null is never, so discobox decides
 	// when a VM stops. On a free trial it is trialAutoStop (api.expiring).
@@ -386,6 +407,7 @@ func (a *api) createSandbox(ctx context.Context, body createSandbox, idempotency
 	var answer struct {
 		Sandbox sandbox `json:"sandbox"`
 	}
+	body.NoEnv = true
 	err := a.expiring(func(ttl *int, again bool) error {
 		body.TTLSeconds = ttl
 		return a.call(ctx, http.MethodPost, "/sandboxes", nil, http.Header{"Idempotency-Key": {keyFor(idempotency, again)}}, body, &answer)
@@ -469,8 +491,16 @@ type noExpiry struct {
 type forkSandbox struct {
 	Labels map[string]string `json:"labels"`
 	// Type is the fork's size, empty for its source's.
-	Type       string `json:"type,omitempty"`
-	TTLSeconds *int   `json:"ttlSeconds"`
+	Type string `json:"type,omitempty"`
+	// NoEnv is always true, as at a create (createSandbox.NoEnv), so a
+	// sandbox made before the driver sent it becomes no-env at its first
+	// fork. KeepFiles goes with it: without it Boat removes credential
+	// files from the fork's disk (~/.aws/credentials, ~/.netrc, Docker
+	// logins), which in a VM are the guest's own writes that a commit and
+	// a copy must carry.
+	NoEnv      bool `json:"noEnv"`
+	KeepFiles  bool `json:"keepFiles"`
+	TTLSeconds *int `json:"ttlSeconds"`
 }
 
 // fork makes a new sandbox of the newest snapshot of a sandbox's disk
@@ -483,6 +513,7 @@ func (a *api) fork(ctx context.Context, id string, body forkSandbox, idempotency
 		ID      string  `json:"id"`
 		Sandbox sandbox `json:"sandbox"`
 	}
+	body.NoEnv, body.KeepFiles = true, true
 	err := a.expiring(func(ttl *int, again bool) error {
 		body.TTLSeconds = ttl
 		return a.call(ctx, http.MethodPost, "/sandboxes/"+url.PathEscape(id)+"/fork", nil, http.Header{"Idempotency-Key": {keyFor(idempotency, again)}}, body, &answer)

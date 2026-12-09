@@ -259,3 +259,166 @@ func TestAFreeTrialGetsAnAutoStop(t *testing.T) {
 		t.Fatalf("%d resumes, want one, taken with the auto-stop learned at the create", len(resumes))
 	}
 }
+
+// TestACommitKeepsItsForkOnceTheOldSandboxsDeleteMayHaveBeenTaken: Boat
+// took the delete of the old sandbox, but the wait for it failed. The fork
+// may be the VM's only disk, so the commit keeps it, and the VM is it.
+func TestACommitKeepsItsForkOnceTheOldSandboxsDeleteMayHaveBeenTaken(t *testing.T) {
+	if testing.Short() {
+		t.Skip("boots the fake's guests")
+	}
+	f := newFakeAPI(t, t.TempDir())
+	d := f.driver(t, "p")
+	ctx := context.Background()
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "vm"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := inst.ID
+	f.mu.Lock()
+	f.readsFailAfterDelete = 2
+	f.mu.Unlock()
+	if _, err := d.Commit(ctx, inst); err == nil || !strings.Contains(err.Error(), "is kept") {
+		t.Fatalf("a commit whose delete wait failed: %v, want an error that keeps the fork", err)
+	}
+	f.mu.Lock()
+	f.readsFailAfterDelete = 0
+	f.mu.Unlock()
+	vm, err := d.Instance(ctx, "vm")
+	if err != nil || vm.ID == old {
+		t.Fatalf("after the commit the VM is %+v, %v; want its fork, not %s", vm, err, old)
+	}
+	if err := d.Destroy(ctx, vm); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestACopyWithNoSizeKeepsTheCommittedVMsSize: a VM made from a committed
+// VM with no size asked is forked at the committed VM's size, not Boat's
+// default.
+func TestACopyWithNoSizeKeepsTheCommittedVMsSize(t *testing.T) {
+	if testing.Short() {
+		t.Skip("boots the fake's guests")
+	}
+	f := newFakeAPI(t, t.TempDir())
+	d := f.driver(t, "p")
+	ctx := context.Background()
+	src, err := d.Create(ctx, machine.InstanceSpec{Name: "src", CPUs: 2, Memory: 4 << 30})
+	if err != nil {
+		t.Fatal(err)
+	}
+	committed, err := d.Commit(ctx, src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp, err := d.Create(ctx, machine.InstanceSpec{Name: "cp", From: &committed})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cp.CPUs != 2 || cp.Memory != 4<<30 {
+		t.Fatalf("a copy with no size asked has %d CPUs and %d bytes, want the committed VM's 2 and 4 GiB", cp.CPUs, cp.Memory)
+	}
+	for _, i := range []machine.Instance{cp, committed} {
+		if err := d.Destroy(ctx, i); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// TestAMembersCapIsCapacity: an organization's cap on a member's sandboxes
+// is a concurrency cap, machine.ErrCapacity at once, as the account's is.
+func TestAMembersCapIsCapacity(t *testing.T) {
+	f := newFakeAPI(t, t.TempDir())
+	d := f.driver(t, "p")
+	f.mu.Lock()
+	f.limitCode = codeMemberLimitReached
+	f.mu.Unlock()
+	if _, err := d.Create(context.Background(), machine.InstanceSpec{Name: "vm"}); !errors.Is(err, machine.ErrCapacity) {
+		t.Fatalf("a create past a member's cap: %v, want ErrCapacity", err)
+	}
+}
+
+// TestARateLimitedCreateRetriesUnderANewKey: a 429 made nothing, so its
+// retry takes an idempotency key of its own.
+func TestARateLimitedCreateRetriesUnderANewKey(t *testing.T) {
+	if testing.Short() {
+		t.Skip("boots the fake's guests")
+	}
+	f := newFakeAPI(t, t.TempDir())
+	d := f.driver(t, "p")
+	f.mu.Lock()
+	f.limitCode = "rate_limited"
+	f.mu.Unlock()
+	inst, err := d.Create(context.Background(), machine.InstanceSpec{Name: "vm"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.Destroy(context.Background(), inst) })
+	creates := f.requestsTo(http.MethodPost, "/api/v1/sandboxes")
+	if len(creates) != 2 || creates[0].Header.Get("Idempotency-Key") == creates[1].Header.Get("Idempotency-Key") {
+		t.Fatalf("%d creates, want the limited one and a retry under a key of its own", len(creates))
+	}
+}
+
+// TestKillStopsASandboxItCouldNotRead: a read that fails is no reason to
+// leave the sandbox running.
+func TestKillStopsASandboxItCouldNotRead(t *testing.T) {
+	if testing.Short() {
+		t.Skip("boots the fake's guests")
+	}
+	f := newFakeAPI(t, t.TempDir())
+	d := f.driver(t, "p")
+	ctx := context.Background()
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "vm", Start: &machine.BootOptions{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.Destroy(context.Background(), inst) })
+	m, err := d.Attach(ctx, inst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	f.failReads[inst.ID] = 1
+	f.mu.Unlock()
+	killCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	if err := m.Kill(killCtx); err != nil {
+		t.Fatalf("kill after a failed read: %v", err)
+	}
+	if st, err := d.State(ctx, inst); err != nil || st != machine.StateStopped {
+		t.Fatalf("after kill the VM is %v, %v; want stopped", st, err)
+	}
+}
+
+// TestACommitWhoseForkWentLeavesTheVM: the fork was removed before the old
+// sandbox's delete (by another commit's clearLeftovers, or a person), so
+// the commit fails and deletes nothing: the VM is as it was.
+func TestACommitWhoseForkWentLeavesTheVM(t *testing.T) {
+	if testing.Short() {
+		t.Skip("boots the fake's guests")
+	}
+	f := newFakeAPI(t, t.TempDir())
+	d := f.driver(t, "p")
+	ctx := context.Background()
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "vm"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.Destroy(context.Background(), inst) })
+	commitStep = func(step, id string) {
+		if step == "before-delete" {
+			if err := d.removeSandbox(ctx, id); err != nil {
+				t.Errorf("remove the fork: %v", err)
+			}
+		}
+	}
+	t.Cleanup(func() { commitStep = func(_, _ string) {} })
+	if _, err := d.Commit(ctx, inst); err == nil {
+		t.Fatal("a commit whose fork went succeeded")
+	}
+	vm, err := d.Instance(ctx, "vm")
+	if err != nil || vm.ID != inst.ID {
+		t.Fatalf("after the failed commit the VM is %+v, %v; want sandbox %s, as it was", vm, err, inst.ID)
+	}
+}

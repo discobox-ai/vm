@@ -35,7 +35,10 @@ access token in the URL. Nothing revokes one token by itself.
 1. **A VM is a sandbox labeled for it**, `ai.discobox.vm.pool` and
    `ai.discobox.vm.instance`, named `dvm-<pool>--<name>` for a reader of
    the dashboard, and listed by label (`GET /sandboxes?label=`), as on
-   archil and daytona. Its `ttlSeconds` is `null`: discobox decides when a
+   archil and daytona. Every create and fork sends `noEnv: true`, so a
+   guest holds none of the account's secrets and can't act on the account
+   or other sandboxes; a fork also sends `keepFiles: true`, so the
+   credential files a guest wrote are carried, not removed. Its `ttlSeconds` is `null`: discobox decides when a
    VM stops. A free trial refuses that (400 `trial_auto_stop_required`,
    seen Dec 8, 2026), so there the driver asks again with two hours, the
    most a trial takes, and a VM stops on its own two hours after each

@@ -34,8 +34,8 @@ type Config struct {
 func Definition() machine.Definition {
 	return machine.Definition{
 		Description: "Linux VMs as Boat's persistent Ubuntu sandboxes, in the cloud, from any host.",
-		// Create picks the smallest Boat size that holds the size asked
-		// for (sizeFor), and reports the size Boat gives.
+		// Create takes only a size that is exactly one of Boat's, and
+		// refuses any other (sizeFor), so a VM runs at the size asked.
 		Sizes: true,
 		ConfigFields: []machine.ConfigField{
 			{Key: "baseUrl", Label: "Base URL", Type: machine.ConfigString, Env: BaseURLEnv, Advanced: true, Privileged: true,

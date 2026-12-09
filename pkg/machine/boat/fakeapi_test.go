@@ -65,6 +65,15 @@ type fakeAPI struct {
 	maxActive int
 	// limitOnce answers the next call 429 with a Retry-After of a second.
 	limitOnce bool
+	// readsFailAfterDelete is how many reads of a sandbox just deleted
+	// answer 503 before they answer 404: a delete Boat took whose wait
+	// failed.
+	readsFailAfterDelete int
+	// failReads answers the next reads of a sandbox, by ID, 503.
+	failReads map[string]int
+	// limitCode, when set, answers the next create 429 with it and no
+	// Retry-After wait to speak of.
+	limitCode string
 	// trial refuses a sandbox that never stops (ttlSeconds null) or one
 	// that stops after more than two hours, 400 trial_auto_stop_required,
 	// as a free trial does.
@@ -96,7 +105,7 @@ type fakeSandbox struct {
 
 func newFakeAPI(t *testing.T, dir string) *fakeAPI {
 	t.Helper()
-	f := &fakeAPI{t: t, dir: dir, deletions: map[string]string{}, pageSize: 2}
+	f := &fakeAPI{t: t, dir: dir, deletions: map[string]string{}, pageSize: 2, failReads: map[string]int{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/sandboxes", f.listSandboxes)
 	mux.HandleFunc("POST /api/v1/sandboxes", f.createSandbox)
@@ -249,13 +258,25 @@ func (f *fakeAPI) createSandbox(w http.ResponseWriter, r *http.Request) {
 		Name       string            `json:"name"`
 		Type       string            `json:"type"`
 		Labels     map[string]string `json:"labels"`
+		NoEnv      bool              `json:"noEnv"`
 		TTLSeconds json.RawMessage   `json:"ttlSeconds"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		fail(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
+	f.mu.Lock()
+	code := f.limitCode
+	f.limitCode = ""
+	f.mu.Unlock()
 	switch {
+	case code != "":
+		w.Header().Set("Retry-After", "1")
+		fail(w, http.StatusTooManyRequests, code, "The fake's injected limit.")
+		return
+	case !req.NoEnv:
+		fail(w, http.StatusBadRequest, "invalid_request", "the fake wants noEnv, as the driver sends: a VM holds none of the account's secrets")
+		return
 	case !f.ttlTaken(w, req.TTLSeconds):
 		return
 	case req.Type == "":
@@ -310,6 +331,11 @@ func (f *fakeAPI) step(s *fakeSandbox) {
 func (f *fakeAPI) getSandbox(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if id := r.PathValue("id"); f.failReads[id] > 0 {
+		f.failReads[id]--
+		fail(w, http.StatusServiceUnavailable, "unavailable", "the fake's injected outage")
+		return
+	}
 	s := f.sandbox(w, r)
 	if s == nil {
 		return
@@ -396,6 +422,7 @@ func (f *fakeAPI) deleteSandbox(w http.ResponseWriter, r *http.Request) {
 		s.ssh = nil
 	}
 	s.deleted = time.Now()
+	f.failReads[s.id] = f.readsFailAfterDelete
 	op := randomHex32()
 	f.deletions[op] = s.id
 	reply(w, http.StatusAccepted, map[string]any{"ok": true, "type": "sandbox.deleting", "operation": map[string]any{
@@ -503,10 +530,16 @@ func (f *fakeAPI) forkSandbox(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Labels     map[string]string `json:"labels"`
 		Type       string            `json:"type"`
+		NoEnv      bool              `json:"noEnv"`
+		KeepFiles  bool              `json:"keepFiles"`
 		TTLSeconds json.RawMessage   `json:"ttlSeconds"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		fail(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	if !req.NoEnv || !req.KeepFiles {
+		fail(w, http.StatusBadRequest, "invalid_request", "the fake wants noEnv and keepFiles on a fork, as the driver sends: a fork keeps the guest's own files")
 		return
 	}
 	if !f.ttlTaken(w, req.TTLSeconds) {

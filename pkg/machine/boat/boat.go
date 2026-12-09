@@ -244,7 +244,12 @@ func (d *Driver) create(ctx context.Context, spec machine.InstanceSpec, size str
 		if err != nil {
 			return machine.Instance{}, err
 		}
-		id, err := d.api.fork(ctx, src.ID, forkSandbox{Labels: d.labels(spec), Type: size}, fsutil.RandomHex(16))
+		// No size asked is the committed VM's own, not Boat's default.
+		body := forkSandbox{Labels: d.labels(spec), Type: size}
+		if spec.CPUs == 0 && spec.Memory == 0 {
+			body.Type = ""
+		}
+		id, err := d.api.fork(ctx, src.ID, body, fsutil.RandomHex(16))
 		if err != nil {
 			return machine.Instance{}, fmt.Errorf("boat: fork %s for %s: %w", spec.From.Name, spec.Name, err)
 		}
@@ -284,6 +289,7 @@ func (d *Driver) create(ctx context.Context, spec machine.InstanceSpec, size str
 	}
 	m := newMachine(d, sb, spec.Name)
 	if err := m.ready(ctx); err != nil {
+		m.close()
 		return machine.Instance{}, err
 	}
 	m.close()
@@ -455,7 +461,7 @@ func (d *Driver) Destroy(ctx context.Context, inst machine.Instance) error {
 	vm, isVM := d.vms(all)[inst.Name]
 	var order []sandbox
 	for _, sb := range all {
-		if live(sb) && sb.Labels[labelPool] == d.pool && (!isVM || sb.ID != vm.ID) {
+		if live(sb) && sb.Labels[labelPool] == d.pool && sb.Labels[labelInstance] == inst.Name && (!isVM || sb.ID != vm.ID) {
 			order = append(order, sb)
 		}
 	}
@@ -610,6 +616,7 @@ func (d *Driver) Start(ctx context.Context, inst machine.Instance, opts machine.
 	}
 	m := newMachine(d, sb, inst.Name)
 	if err := m.ready(ctx); err != nil {
+		m.close()
 		return fail(err)
 	}
 	if opts.Console != nil {
@@ -698,7 +705,7 @@ func (d *Driver) Commit(ctx context.Context, inst machine.Instance) (machine.Ins
 	if old.State != stateArchived {
 		return machine.Instance{}, fmt.Errorf("boat: commit needs a stopped VM; %s is %s", inst.Name, old.State)
 	}
-	if err := d.clearLeftovers(ctx, inst.Name, old.ID); err != nil {
+	if err := d.clearLeftovers(ctx, inst.Name, old); err != nil {
 		return machine.Instance{}, fmt.Errorf("boat: commit %s: %w", inst.Name, err)
 	}
 	labels := maps.Clone(old.Labels)
@@ -723,8 +730,22 @@ func (d *Driver) Commit(ctx context.Context, inst machine.Instance) (machine.Ins
 	if err := d.waitListed(ctx, inst.Name, id, true); err != nil {
 		return undo(err)
 	}
+	commitStep("before-delete", id)
+	// The fork must still be there when the old sandbox goes, or the VM
+	// would have no disk (another commit's clearLeftovers, or a person).
+	if f, err := d.api.sandbox(ctx, id); err != nil || !live(f) || f.State != stateArchived {
+		if err == nil {
+			err = fmt.Errorf("its fork %s is %s", id, f.State)
+		}
+		return undo(fmt.Errorf("before deleting the old sandbox: %w", err))
+	}
 	if err := d.removeSandbox(ctx, old.ID); err != nil {
-		return undo(fmt.Errorf("delete the old sandbox %s: %w", old.ID, err))
+		// A delete Boat took can't be taken back, and one whose answer was
+		// lost may still be taken after a read finds the old sandbox there,
+		// so once it is sent the fork is never removed: it may be the VM's
+		// only disk. Where the old sandbox stays, it is still the VM, being
+		// older, and the next commit or Destroy removes the fork.
+		return machine.Instance{}, fmt.Errorf("boat: commit %s: delete the old sandbox %s: %w; its fork %s is kept, as it may be the VM's only disk", inst.Name, old.ID, err, id)
 	}
 	if err := d.waitListed(ctx, inst.Name, old.ID, false); err != nil {
 		return machine.Instance{}, fmt.Errorf("boat: commit %s: %w", inst.Name, err)
@@ -743,17 +764,31 @@ func (d *Driver) Commit(ctx context.Context, inst machine.Instance) (machine.Ins
 	return d.instance(inst.Name, vm), nil
 }
 
+// commitStep is called at a step of a commit with its fork's ID; a test
+// sets it to act there, as another commit or a person might.
+var commitStep = func(_, _ string) {}
+
 // clearLeftovers removes the sandboxes labeled for a VM other than its own
-// (vm), which a commit or a create cut short left: each is newer than the
-// VM, so none is the VM.
-func (d *Driver) clearLeftovers(ctx context.Context, name, vm string) error {
+// (vm) that a commit or a create cut short left: each is newer than the
+// VM, so none is the VM, and one may hold an older disk than the VM's (it
+// was forked before the VM last ran), so none may become it. A fork of
+// another commit still in flight is removed too, and that commit then
+// fails with the VM as it was (Commit reads its fork before it deletes the
+// old sandbox). The VM is read before each removal, and once it is gone
+// nothing more is removed: another commit has published its fork, which
+// may be among these.
+func (d *Driver) clearLeftovers(ctx context.Context, name string, vm sandbox) error {
 	all, err := d.listed(ctx, d.poolLabels(name))
 	if err != nil {
 		return err
 	}
 	for _, sb := range all {
-		if sb.ID == vm || sb.Labels[labelPool] != d.pool {
+		if sb.ID == vm.ID || sb.Labels[labelPool] != d.pool || sb.Labels[labelInstance] != name ||
+			!older(vm, sb) {
 			continue
+		}
+		if _, err := d.api.sandbox(ctx, vm.ID); err != nil {
+			return fmt.Errorf("read the VM's sandbox %s before removing what an earlier commit left: %w", vm.ID, err)
 		}
 		if err := d.removeSandbox(ctx, sb.ID); err != nil {
 			return fmt.Errorf("remove sandbox %s left by an earlier commit: %w", sb.ID, err)
