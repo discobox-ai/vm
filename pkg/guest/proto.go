@@ -21,6 +21,12 @@
 //	POST /v1/shutdown  ?reboot=1 → 202, then the guest powers off or reboots
 //	GET  /v1/info      → machine.GuestInfo
 //	GET  /v1/health    → 200 once the agent can serve
+//
+// An exec's Close is a FrameKill, which the guest answers with FrameKilled,
+// so the host learns whether the process is gone (machine.Process.Close).
+// The frames are new to protocol 1, not a new protocol: an agent or a shim
+// from before them sends no KillHeader, and a Close to it reports at once
+// that the kill was not confirmed (ADR 26-12-09-731).
 package guest
 
 import (
@@ -64,6 +70,15 @@ func DialablePort(port uint32) bool { return port == AgentPort || port == Servic
 // UpgradeExec is the Upgrade token of an exec connection.
 const UpgradeExec = "disco-vm-exec"
 
+// KillHeader, set to "1" on an exec's 101, says the guest answers FrameKill.
+// An agent or a shim from before FrameKill sets none, and a Client then
+// answers Close at once that the kill is not confirmed, rather than wait
+// killWait for an answer that cannot come.
+const KillHeader = "Disco-Vm-Exec-Kill"
+
+// upgradedExec is the 101 an agent or a relay answers an exec with.
+const upgradedExec = "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: " + UpgradeExec + "\r\n" + KillHeader + ": 1\r\n\r\n"
+
 // Frame types. Host-to-guest types are below 10 and guest-to-host types are
 // 10 and above, so a frame read in the wrong direction is caught as a
 // protocol error rather than misread.
@@ -73,10 +88,18 @@ const (
 	// 2 was FrameResize, a terminal's size: exec has no terminal now, and
 	// the agent ignores a frame type it does not know.
 
+	FrameKill byte = 3 // no payload: kill the process, and answer FrameKilled
+
 	FrameStdout byte = 10 // payload: bytes
 	FrameStderr byte = 11 // payload: bytes
-	FrameExit   byte = 12 // payload: exit code int32, big-endian; always last
-	FrameError  byte = 13 // payload: message, then optionally NUL and a machine sentinel's code (errorPayload); the process could not be run or waited for
+	FrameExit   byte = 12 // payload: exit code int32, big-endian; ends the session, the process gone
+	FrameError  byte = 13 // payload: message, then optionally NUL and a machine sentinel's code (errorPayload); the process could not be run or waited for; ends the session, the process gone unless a FrameKilled with an error came before it
+	// FrameKilled answers FrameKill, or comes unasked before a FrameError
+	// whose process could not be killed: an empty payload is the process
+	// gone, killed or already exited, and any other is why it may still run
+	// (errorPayload). It may come before or after the session's last frame,
+	// FrameExit or FrameError, and only the first one counts.
+	FrameKilled byte = 14
 )
 
 // maxFrame bounds a frame so a corrupt length cannot allocate gigabytes.
@@ -115,6 +138,18 @@ func ReadFrame(r io.Reader) (byte, []byte, error) {
 		return 0, nil, err
 	}
 	return header[0], payload, nil
+}
+
+// killedPayload is FrameKilled's payload for a kill's error: empty for the
+// process gone.
+func killedPayload(err error) []byte {
+	if err == nil {
+		return nil
+	}
+	if payload := errorPayload(err); len(payload) > 0 && payload[0] != 0 {
+		return payload
+	}
+	return []byte("the kill failed")
 }
 
 func exitPayload(code int) []byte {

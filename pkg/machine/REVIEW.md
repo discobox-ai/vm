@@ -178,3 +178,9 @@
   no reason (`Config.SkipSize`). A case that only skips when its hook is
   missing lets a driver declare what no test checks; the first review of
   `Sizes` found three drivers so.
+- **A `Process.Close` is nil only for a process the driver knows is gone.**
+  Closing the driver's own stream or connection proves nothing about the
+  guest's process: Close kills it and waits for the guest, or its provider,
+  to say so, and a second Close returns the first's answer (ADR
+  26-12-09-731). A kill that cannot reach the guest is tested in the
+  driver's own fake, since `machinetest` cannot make one.

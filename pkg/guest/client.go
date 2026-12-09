@@ -152,12 +152,41 @@ func (c *Client) CopyFrom(ctx context.Context, path string) (io.ReadCloser, erro
 	return resp.Body, nil
 }
 
-// process is a running exec.
+// process is a running exec. One reader at a time reads its frames: Wait,
+// or the drain a Close starts while nothing waits; what they read settles
+// the process (settle) for Close.
 type process struct {
 	conn net.Conn
 	in   *bufio.Reader
-	mu   sync.Mutex
+	mu   sync.Mutex // sending
+	// kills is the guest answering FrameKill (KillHeader).
+	kills bool
+
+	readMu sync.Mutex
+
+	stateMu sync.Mutex
+	// ended is the session's last frame read: exit set by FrameExit, or
+	// waitErr by FrameError. broken is the stream failing before it.
+	ended   bool
+	exit    int
+	waitErr error
+	broken  error
+	// answered is a FrameKilled read, and killErr its error.
+	answered bool
+	killErr  error
+	// settled is closed once Close has its answer: a FrameKilled, the
+	// session's last frame, or the stream broken.
+	settled    chan struct{}
+	settleOnce sync.Once
+
+	closeOnce sync.Once
+	closeErr  error
 }
+
+// killWait bounds how long Close waits for the guest to answer its kill. It
+// is longer than a driver's own kill call (archil's and daytona's are 30
+// seconds), so a shim's relayed answer comes inside it.
+var killWait = 45 * time.Second
 
 // Exec starts a process. The connection is the process: closing it kills the
 // process in the guest.
@@ -198,7 +227,7 @@ func (c *Client) Exec(ctx context.Context, req machine.ExecRequest) (machine.Pro
 		return nil, responseError(resp, fmt.Sprintf("guest: exec: %s: %s", resp.Status, strings.TrimSpace(string(msg))))
 	}
 	_ = conn.SetDeadline(time.Time{})
-	return &process{conn: conn, in: in}, nil
+	return &process{conn: conn, in: in, kills: resp.Header.Get(KillHeader) == "1", settled: make(chan struct{})}, nil
 }
 
 func (p *process) send(typ byte, payload []byte) error {
@@ -225,16 +254,40 @@ func (p *process) CloseStdin() error { return p.send(FrameStdinEOF, nil) }
 
 // Wait copies the process's output until it exits and returns its exit code.
 func (p *process) Wait(stdout, stderr io.Writer) (int, error) {
+	p.readMu.Lock()
+	defer p.readMu.Unlock()
+	return p.read(stdout, stderr, false)
+}
+
+// read reads frames until the session's last, or, with untilAnswer, until
+// Close has its answer, and returns how the process ended. It is called with
+// readMu held.
+func (p *process) read(stdout, stderr io.Writer, untilAnswer bool) (int, error) {
 	for {
-		typ, payload, err := ReadFrame(p.in)
-		if errors.Is(err, net.ErrClosed) {
-			return -1, fmt.Errorf("guest: exec stream: %w", err)
+		p.stateMu.Lock()
+		ended, exit, waitErr, broken, answered := p.ended, p.exit, p.waitErr, p.broken, p.answered
+		p.stateMu.Unlock()
+		switch {
+		case ended:
+			return exit, waitErr
+		case broken != nil:
+			return -1, broken
+		case untilAnswer && answered:
+			return -1, nil
 		}
+		typ, payload, err := ReadFrame(p.in)
 		if err != nil {
-			// The agent always ends with an exit code or an error; a stream
-			// cut before either is the guest, or the way to it, going away:
-			// a restart or a shutdown under the process, most often.
-			return -1, fmt.Errorf("guest: the guest went away before the process exited (did it restart or shut down?): %w", err)
+			if errors.Is(err, net.ErrClosed) {
+				err = fmt.Errorf("guest: exec stream: %w", err)
+			} else {
+				// The agent always ends with an exit code or an error; a
+				// stream cut before either is the guest, or the way to it,
+				// going away: a restart or a shutdown under the process,
+				// most often.
+				err = fmt.Errorf("guest: the guest went away before the process exited (did it restart or shut down?): %w", err)
+			}
+			p.settle(func() { p.broken = err })
+			continue
 		}
 		switch typ {
 		case FrameStdout:
@@ -245,18 +298,101 @@ func (p *process) Wait(stdout, stderr io.Writer) (int, error) {
 			if stderr != nil {
 				_, _ = stderr.Write(payload)
 			}
+		case FrameKilled:
+			p.settle(func() {
+				if !p.answered {
+					p.answered = true
+					if len(payload) > 0 {
+						p.killErr = frameError(payload)
+					}
+				}
+			})
 		case FrameExit:
 			if len(payload) != 4 {
-				return -1, errors.New("guest: malformed exit frame")
+				p.settle(func() { p.broken = errors.New("guest: malformed exit frame") })
+				continue
 			}
-			return int(int32(uint32(payload[0])<<24 | uint32(payload[1])<<16 | uint32(payload[2])<<8 | uint32(payload[3]))), nil
+			code := int(int32(uint32(payload[0])<<24 | uint32(payload[1])<<16 | uint32(payload[2])<<8 | uint32(payload[3])))
+			p.settle(func() { p.ended, p.exit = true, code })
 		case FrameError:
-			return -1, frameError(payload)
+			p.settle(func() { p.ended, p.exit, p.waitErr = true, -1, frameError(payload) })
 		default:
-			return -1, fmt.Errorf("guest: unexpected frame type %d", typ)
+			p.settle(func() { p.broken = fmt.Errorf("guest: unexpected frame type %d", typ) })
 		}
 	}
 }
 
-// Close ends the session; a running process is killed.
-func (p *process) Close() error { return p.conn.Close() }
+// settle changes the process's state with change, and tells a Close that
+// waits.
+func (p *process) settle(change func()) {
+	p.stateMu.Lock()
+	change()
+	p.stateMu.Unlock()
+	p.settleOnce.Do(func() { close(p.settled) })
+}
+
+// Close ends the session, killing the process if it still runs, and says
+// whether it is gone (machine.Process.Close): it asks the guest to kill it
+// (FrameKill) and waits, killWait at most, for the answer.
+func (p *process) Close() error {
+	p.closeOnce.Do(func() {
+		p.closeErr = p.kill()
+		_ = p.conn.Close()
+	})
+	return p.closeErr
+}
+
+func (p *process) kill() error {
+	select {
+	case <-p.settled:
+		return p.verdict()
+	default:
+	}
+	if !p.kills {
+		return errors.New("guest: the agent cannot confirm a kill (it is from before disco-vm asked for one): it ends the process when the session closes, but the process may still be running")
+	}
+	limit := time.NewTimer(killWait)
+	defer limit.Stop()
+	// The kill waits its turn behind a Write, which a guest that stopped
+	// reading stdin holds up for good: killWait bounds that too, and the
+	// connection closing then ends the Write.
+	sent := make(chan error, 1)
+	go func() { sent <- p.send(FrameKill, nil) }()
+	select {
+	case err := <-sent:
+		if err != nil {
+			return fmt.Errorf("guest: kill: %w; the process may still be running", err)
+		}
+	case <-p.settled:
+		return p.verdict()
+	case <-limit.C:
+		return fmt.Errorf("guest: the guest took no kill within %s (is it reading the process's stdin?); the process may still be running", killWait)
+	}
+	// Nothing may be reading the frames the answer comes in: if Wait is,
+	// this waits for it to end and reads only what is left.
+	go func() {
+		p.readMu.Lock()
+		defer p.readMu.Unlock()
+		_, _ = p.read(nil, nil, true)
+	}()
+	select {
+	case <-p.settled:
+		return p.verdict()
+	case <-limit.C:
+		return fmt.Errorf("guest: the guest did not answer the kill within %s; the process may still be running", killWait)
+	}
+}
+
+// verdict is Close's answer once the process is settled: a FrameKilled's,
+// nil for a session that ended, or an error for a stream that broke first.
+func (p *process) verdict() error {
+	p.stateMu.Lock()
+	defer p.stateMu.Unlock()
+	switch {
+	case p.answered:
+		return p.killErr
+	case p.ended:
+		return nil
+	}
+	return fmt.Errorf("guest: kill: %w; the process may still be running", p.broken)
+}

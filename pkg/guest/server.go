@@ -158,7 +158,7 @@ func (s *Server) exec(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer conn.Close()
-	_, _ = rw.WriteString("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: " + UpgradeExec + "\r\n\r\n")
+	_, _ = rw.WriteString(upgradedExec)
 	if err := rw.Flush(); err != nil {
 		return
 	}
@@ -266,6 +266,8 @@ func (s *Server) runSession(conn net.Conn, in *bufio.Reader, req machine.ExecReq
 				_, _ = stdin.Write(payload)
 			case FrameStdinEOF:
 				_ = stdin.Close()
+			case FrameKill:
+				_ = out.send(FrameKilled, killedPayload(kill(cmd.Process)))
 			}
 		}
 	}()
@@ -274,6 +276,16 @@ func (s *Server) runSession(conn net.Conn, in *bufio.Reader, req machine.ExecReq
 	err = cmd.Wait()
 	close(exited)
 	_ = out.send(FrameExit, exitPayload(exitCode(err)))
+}
+
+// kill kills the process. One that already exited, reaped or not, is gone,
+// not an error.
+func kill(p *os.Process) error {
+	err := p.Kill()
+	if err == nil || errors.Is(err, os.ErrProcessDone) || exited(p) {
+		return nil
+	}
+	return fmt.Errorf("kill process %d: %w", p.Pid, err)
 }
 
 func exitCode(err error) int {

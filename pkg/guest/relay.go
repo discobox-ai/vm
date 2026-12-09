@@ -82,7 +82,7 @@ func Relay(g machine.Guest) http.Handler {
 			return
 		}
 		defer conn.Close()
-		_, _ = rw.WriteString("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: " + UpgradeExec + "\r\n\r\n")
+		_, _ = rw.WriteString(upgradedExec)
 		if err := rw.Flush(); err != nil {
 			return
 		}
@@ -92,7 +92,8 @@ func Relay(g machine.Guest) http.Handler {
 }
 
 // relayExec carries one exec session's frames between a Client and a
-// machine's process. The client going away closes the process.
+// machine's process. The client going away closes the process, and its
+// FrameKill closes it and answers with the machine's Close.
 func relayExec(conn net.Conn, in *bufio.Reader, p machine.Process) {
 	out := &session{conn: conn}
 	var reading sync.WaitGroup
@@ -108,11 +109,19 @@ func relayExec(conn net.Conn, in *bufio.Reader, p machine.Process) {
 				_, _ = p.Write(payload)
 			case FrameStdinEOF:
 				_ = p.CloseStdin()
+			case FrameKill:
+				_ = out.send(FrameKilled, killedPayload(p.Close()))
 			}
 		}
 	})
 	code, err := p.Wait(frameWriter{out, FrameStdout}, frameWriter{out, FrameStderr})
 	if err != nil {
+		// A process whose Wait failed may still run, and FrameError says
+		// it does not: it is killed first, and a kill that fails is said
+		// before it.
+		if err := p.Close(); err != nil {
+			_ = out.send(FrameKilled, killedPayload(err))
+		}
 		_ = out.send(FrameError, errorPayload(err))
 	} else {
 		_ = out.send(FrameExit, exitPayload(code))

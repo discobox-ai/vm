@@ -58,7 +58,12 @@ type Process interface {
 	// Wait copies the process's output until it exits and returns its exit
 	// code.
 	Wait(stdout, stderr io.Writer) (int, error)
-	// Close ends the session; a running process is killed.
+	// Close ends the session, killing the process if it still runs. Its
+	// error says whether the process is gone: nil means it was killed, or
+	// had already exited, in the guest; an error means it may still be
+	// running there. Every Close after the first returns the first's
+	// answer. The answer is of the process Exec started; one it started
+	// and left in the background is not part of it (ADR 26-12-09-731).
 	Close() error
 }
 

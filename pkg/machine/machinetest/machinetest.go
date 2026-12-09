@@ -40,6 +40,7 @@ package machinetest
 
 import (
 	"archive/tar"
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -380,6 +381,7 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 			t.Fatalf("write marker: %v", err)
 		}
 		checkExec(t, m, guestOS, marker)
+		checkClose(t, m, guestOS)
 		if !caps.Commit {
 			if _, err := driver.Commit(ctx, inst); !errors.Is(err, machine.ErrUnsupported) {
 				t.Fatalf("a driver that does not commit committed a running VM: %v, want ErrUnsupported", err)
@@ -2139,6 +2141,76 @@ func checkExec(t *testing.T, g machine.Guest, guestOS machine.OS, dir string) {
 	lines := strings.Fields(strings.ReplaceAll(stdout.String(), "\r", ""))
 	if code != 3 || !slices.Equal(lines, []string{"hello", "committed", "piped"}) || strings.TrimSpace(stderr.String()) != "oops" {
 		t.Fatalf("exec: exit %d, stdout %q, stderr %q; want exit 3, hello, committed, and piped, and oops", code, stdout.String(), stderr.String())
+	}
+}
+
+// checkClose checks Close's answer (machine.Process.Close): nil for a
+// running process, which is then gone from the guest, and nil for one that
+// exited, every time. A kill that does not reach the guest cannot be made
+// here; each driver's own tests make one and want an error.
+func checkClose(t *testing.T, g machine.Guest, guestOS machine.OS) {
+	t.Helper()
+	argv := []string{"/bin/sh", "-c", `echo $$; exec sleep 3600`}
+	if guestOS == machine.Windows {
+		argv = []string{"powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "[Console]::Out.WriteLine($PID); [Console]::Out.Flush(); Start-Sleep -Seconds 3600"}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	p, err := g.Exec(ctx, machine.ExecRequest{Argv: argv})
+	if err != nil {
+		t.Fatalf("exec a sleeper: %v", err)
+	}
+	_ = p.CloseStdin()
+	out, w := io.Pipe()
+	waited := make(chan struct{})
+	go func() {
+		defer close(waited)
+		_, err := p.Wait(w, io.Discard)
+		w.CloseWithError(err)
+	}()
+	line, err := bufio.NewReader(out).ReadString('\n')
+	go func() { _, _ = io.Copy(io.Discard, out) }()
+	pid := strings.TrimSpace(line)
+	if _, perr := strconv.Atoi(pid); perr != nil {
+		_ = p.Close()
+		t.Fatalf("a sleeper printed %q, %v, not its PID", line, err)
+	}
+	if err := p.Close(); err != nil {
+		t.Fatalf("Close of a running process: %v", err)
+	}
+	select {
+	case <-waited:
+	case <-ctx.Done():
+		t.Fatal("Wait did not return once its process was closed")
+	}
+	if err := p.Close(); err != nil {
+		t.Fatalf("a second Close of a killed process: %v", err)
+	}
+	// A kill that returned is the process gone or going: a guest may take
+	// a moment to reap it.
+	for i := 0; sleeperRuns(t, g, guestOS, pid); i++ {
+		if i == 50 {
+			t.Fatalf("process %s still runs after Close returned nil", pid)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+
+	exit := []string{"/bin/sh", "-c", "exit 0"}
+	if guestOS == machine.Windows {
+		exit = []string{"cmd", "/c", "exit 0"}
+	}
+	p, err = g.Exec(ctx, machine.ExecRequest{Argv: exit})
+	if err != nil {
+		t.Fatalf("exec: %v", err)
+	}
+	_ = p.CloseStdin()
+	if code, err := p.Wait(io.Discard, io.Discard); err != nil || code != 0 {
+		t.Fatalf("exec exit 0: %d, %v", code, err)
+	}
+	for range 2 {
+		if err := p.Close(); err != nil {
+			t.Fatalf("Close of an exited process: %v", err)
+		}
 	}
 }
 
