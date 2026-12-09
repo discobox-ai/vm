@@ -33,9 +33,10 @@ access token in the URL. Nothing revokes one token by itself.
 ## Decision
 
 1. **A VM is a sandbox labeled for it**, `ai.discobox.vm.pool` and
-   `ai.discobox.vm.instance`, named `dvm-<pool>--<name>` for a reader of
+   `ai.discobox.vm.instance`, a fresh one named `dvm-<pool>--<name>` (a
+   fork takes no name, so Boat names it) for a reader of
    the dashboard, and listed by label (`GET /sandboxes?label=`), as on
-   archil and daytona. Every create and fork sends `noEnv: true`, so a
+   archil. Every create and fork sends `noEnv: true`, so a
    guest holds none of the account's secrets and can't act on the account
    or other sandboxes; a fork also sends `keepFiles: true`, so the
    credential files a guest wrote are carried, not removed. Its `ttlSeconds` is `null`: discobox decides when a
@@ -43,26 +44,30 @@ access token in the URL. Nothing revokes one token by itself.
    seen Dec 8, 2026), so there the driver asks again with two hours, the
    most a trial takes, and a VM stops on its own two hours after each
    start.
-2. **The guest is reached over SSH.** On every Start and Attach the driver
-   installs its own key (a per-driver Ed25519 key, derived from nothing a
-   user gives) with `POST .../sshkey`, pins the host key that call returns,
-   and runs `Exec` as an SSH session, `CopyTo` and `CopyFrom` as `tar` in
-   one, and `Shutdown` as a `sync` and Boat's stop. The host key changes
-   on every resume and fork, so it is never cached across a start.
+2. **The guest is reached over SSH.** At a machine's first operation the
+   driver installs its own key (a per-driver Ed25519 key, derived from
+   nothing a user gives) with `POST .../sshkey`, pins the host key that
+   call returns, and runs `Exec` as an SSH session, `CopyTo` and
+   `CopyFrom` as `tar` in one, and `Shutdown` as a `sync` and Boat's stop,
+   each on a connection of its own that closes when it ends. The host key
+   changes on every resume and fork, so it is never cached across a start.
+   A process is killed as root by its session's ID, as `sudo` forwards no
+   `SIGKILL`.
 3. **Boat's own systemd is the guest's.** Boat boots a full Ubuntu with
    systemd as PID 1, so the driver runs nothing to supervise the guest, as
-   archil and daytona must.
+   archil must.
 4. **Stop is `POST .../stop`, Start is `POST .../resume`,** and both wait on
    the sandbox's state, never a sleep, per the Start contract in
    `pkg/machine/machine.go`. `Capabilities.Pause` is false.
-5. **Commit forks the stopped sandbox and deletes it**, as daytona does, so
+5. **Commit forks the stopped sandbox and deletes it**, so
    the committed VM has an identity of its own and a VM made from it is a
    fork that stands alone. Boat starts a fork, so Commit stops it before it
    deletes the old sandbox. A fork kept its source's files once the source
    was deleted (Dec 8, 2026).
 6. **A fresh VM is Boat's Ubuntu**, at the Boat size that is exactly the
    size asked (small 2 vCPUs and 4 GiB, default 4 and 8, large 8 and 16,
-   xlarge 16 and 32), or Boat's default where none is asked. Any other size
+   xlarge 16 and 32), vCPUs or memory alone naming the one size that has
+   it, or Boat's default where none is asked. Any other size
    is refused, not rounded up, since the driver declares that it holds a VM
    to its size (`Definition.Sizes`). `Install` is not offered at first.
 7. **No egress fence and no URLs at first** (Deferred).
@@ -75,8 +80,8 @@ access token in the URL. Nothing revokes one token by itself.
 - **Boat's Python or TypeScript SDK, or a client generated from the
   OpenAPI.** There is no Go SDK; a generated client is large for the
   twenty or so calls the driver makes, which a hand-written `api.go` keeps
-  readable, as archil's and daytona's do.
-- **Running systemd in a namespace of its own**, as archil and daytona do.
+  readable, as archil's does.
+- **Running systemd in a namespace of its own**, as archil does.
   Boat's guest already boots systemd.
 - **Webhooks for state.** They need Boat's $250 plan and a reachable
   endpoint; polling `GET /sandboxes/{id}` works on every plan.

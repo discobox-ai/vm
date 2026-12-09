@@ -5,8 +5,9 @@ brief is [docs/drivers/hcs.md](docs/drivers/hcs.md),
 [docs/drivers/vz.md](docs/drivers/vz.md),
 [docs/drivers/libkrun.md](docs/drivers/libkrun.md),
 [docs/drivers/boxd.md](docs/drivers/boxd.md),
-[docs/drivers/docker.md](docs/drivers/docker.md), or
-[docs/drivers/archil.md](docs/drivers/archil.md). What the remote drivers
+[docs/drivers/docker.md](docs/drivers/docker.md),
+[docs/drivers/archil.md](docs/drivers/archil.md), or
+[docs/drivers/boat.md](docs/drivers/boat.md). What the remote drivers
 share, their configuration, keys, and runs against the real provider, is in
 [docs/drivers/remote.md](docs/drivers/remote.md).
 
@@ -32,7 +33,7 @@ share, their configuration, keys, and runs against the real provider, is in
 
 - Root module `github.com/discobox-ai/vm`: disco-vm, which runs VMs on Host
   Compute Service (hcs), Virtualization.framework (vz), libkrun on KVM
-  (libkrun), boxd, or Archil (archil), or as Docker containers that boot
+  (libkrun), boxd, Archil (archil), or Boat (boat), or as Docker containers that boot
   systemd (docker), and commits them for copying.
 - The root holds only top-level containers (`cmd`, `pkg`, `internal`, `docs`,
   `test`, `scripts`), never packages.
@@ -43,8 +44,8 @@ share, their configuration, keys, and runs against the real provider, is in
   hypervisor, `pkg/machine/local` the store and shim that hcs, vz, libkrun,
   and fake share, `pkg/machine/linuximage` the Linux guest image vz and
   libkrun boot, `pkg/machine/agent` the published agent and the check every
-  hypervisor makes of one, `pkg/machine/copyin` the copy in that boxd and
-  archil, with no agent, run as a script, and `machinetest` the
+  hypervisor makes of one, `pkg/machine/copyin` the copy in that boxd,
+  archil and boat, with no agent, run as a script, and `machinetest` the
   conformance suite.
 - `pkg/guest`: the guest agent.
 - `internal/cli`: the command line. `internal/e2e`: the CLI lifecycle test.
@@ -87,6 +88,7 @@ go tool task test:libkrun  # libkrun conformance and e2e on Linux amd64 with KVM
 go tool task test:boxd     # boxd conformance and e2e against boxd itself (BOXD_API_KEY, BOXD_REGION)
 go tool task test:archil   # archil conformance and e2e against Archil itself (ARCHIL_API_KEY, ARCHIL_REGION, DISCO_VM_ARCHIL_IMAGE with systemd)
 go tool task test:archil:container  # archil's systemd guest against its fake, in Docker containers
+go tool task test:boat     # boat conformance against Boat itself (BOAT_API_KEY)
 go tool task test:e2e:vz
 RELEASE_TAG=v0.0.0-alpha.0 go tool task release:build  # this platform's release binaries
 ```

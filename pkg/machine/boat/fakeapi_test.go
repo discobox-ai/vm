@@ -625,6 +625,10 @@ type fakeSSH struct {
 	conns []net.Conn
 	cmds  []*exec.Cmd
 	done  bool
+	// procs kills a running command by its pidfile, as killScript does.
+	procs map[string]context.CancelFunc
+	// sessions counts the sessions served, and open the connections open.
+	sessions, open int
 }
 
 func newFakeSSH(f *fakeAPI, s *fakeSandbox) (*fakeSSH, error) {
@@ -641,7 +645,7 @@ func newFakeSSH(f *fakeAPI, s *fakeSandbox) (*fakeSSH, error) {
 	if err != nil {
 		return nil, err
 	}
-	srv := &fakeSSH{f: f, s: s, ln: ln, hostKey: hostKey}
+	srv := &fakeSSH{f: f, s: s, ln: ln, hostKey: hostKey, procs: map[string]context.CancelFunc{}}
 	go srv.serve()
 	return srv, nil
 }
@@ -709,6 +713,14 @@ func (srv *fakeSSH) handle(conn net.Conn, config *ssh.ServerConfig) {
 		_ = conn.Close()
 		return
 	}
+	srv.mu.Lock()
+	srv.open++
+	srv.mu.Unlock()
+	defer func() {
+		srv.mu.Lock()
+		srv.open--
+		srv.mu.Unlock()
+	}()
 	go ssh.DiscardRequests(reqs)
 	for nc := range chans {
 		if nc.ChannelType() != "session" {
@@ -723,12 +735,14 @@ func (srv *fakeSSH) handle(conn net.Conn, config *ssh.ServerConfig) {
 	}
 }
 
-// session serves one session: its exec request runs, and a signal kills
-// what it runs.
+// session serves one session: its exec request runs. A signal is ignored,
+// as sudo, which runs every command, forwards no SIGKILL: a command is
+// killed by killScript.
 func (srv *fakeSSH) session(ch ssh.Channel, requests <-chan *ssh.Request) {
 	defer ch.Close()
-	kill := make(chan struct{})
-	var killOnce sync.Once
+	srv.mu.Lock()
+	srv.sessions++
+	srv.mu.Unlock()
 	for req := range requests {
 		switch req.Type {
 		case "exec":
@@ -740,15 +754,12 @@ func (srv *fakeSSH) session(ch ssh.Channel, requests <-chan *ssh.Request) {
 			_ = req.Reply(true, nil)
 			go func() {
 				for r := range requests {
-					if r.Type == "signal" {
-						killOnce.Do(func() { close(kill) })
-					}
 					if r.WantReply {
 						_ = r.Reply(false, nil)
 					}
 				}
 			}()
-			code := srv.exec(payload.Command, ch, kill)
+			code := srv.exec(payload.Command, ch)
 			_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{uint32(code)})) //nolint:gosec // G115: an exit code
 			return
 		default:
@@ -796,7 +807,7 @@ func isScript(argv []string, text string) bool {
 
 // exec plays one command in the sandbox's root and returns its exit code.
 // The command must be execScript's under sudo, as the driver sends it.
-func (srv *fakeSSH) exec(line string, ch ssh.Channel, kill <-chan struct{}) int {
+func (srv *fakeSSH) exec(line string, ch ssh.Channel) int {
 	stderr := ch.Stderr()
 	argv, err := unquote(line)
 	if err != nil {
@@ -808,11 +819,20 @@ func (srv *fakeSSH) exec(line string, ch ssh.Channel, kill <-chan struct{}) int 
 		return 127
 	}
 	argv = argv[2:]
-	if !isScript(argv, execScript) || len(argv) < 7 {
-		_, _ = fmt.Fprintf(stderr, "the fake runs execScript alone: %q", argv)
+	if isScript(argv, killScript) && len(argv) == 5 {
+		srv.mu.Lock()
+		kill := srv.procs[argv[4]]
+		srv.mu.Unlock()
+		if kill != nil {
+			kill()
+		}
+		return 0
+	}
+	if !isScript(argv, execScript) || len(argv) < 8 {
+		_, _ = fmt.Fprintf(stderr, "the fake runs execScript and killScript alone: %q", argv)
 		return 127
 	}
-	dir, argv := argv[4], argv[6:]
+	dir, pid, argv := argv[4], argv[6], argv[7:]
 	var env []string
 	if argv[0] == "env" {
 		argv = argv[1:]
@@ -859,12 +879,13 @@ func (srv *fakeSSH) exec(line string, ch ssh.Channel, kill <-chan struct{}) int 
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go func() {
-		select {
-		case <-kill:
-			cancel()
-		case <-ctx.Done():
-		}
+	srv.mu.Lock()
+	srv.procs[pid] = cancel
+	srv.mu.Unlock()
+	defer func() {
+		srv.mu.Lock()
+		delete(srv.procs, pid)
+		srv.mu.Unlock()
 	}()
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...) //nolint:gosec // G204: the test's own commands
 	cmd.Dir = guest.Resolve(root, dir)

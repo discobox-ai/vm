@@ -14,11 +14,13 @@ copy-of-a-copy ones included, and nothing left behind.
 ## How a VM is kept
 
 - **A VM is a sandbox** labeled `ai.discobox.vm.pool` and
-  `ai.discobox.vm.instance`, named `dvm-<pool>--<name>` (`names.go`), and
+  `ai.discobox.vm.instance`, a fresh one named `dvm-<pool>--<name>`
+  (`names.go`; Boat takes no name for a fork, so a committed VM has
+  Boat's), and
   found by label (`GET /sandboxes?label=k=v`, oldest first). Of two
   sandboxes labeled for one VM, the oldest is the VM, and a create that
   finds an older one gives way (`ErrExists`) and removes its own, as on
-  archil and daytona.
+  archil.
 - **`ttlSeconds` is null**, so Boat never stops a VM on its own. A free
   trial refuses that (400 `trial_auto_stop_required`, seen on Boat), so
   the driver asks again with two hours, the most a trial takes, and sends
@@ -57,7 +59,11 @@ copy-of-a-copy ones included, and nothing left behind.
   is sent it never removes the fork, even if the delete fails: Boat can't
   take a delete back, and one whose answer was lost may still be taken, so
   the fork may be the VM's only disk. Where the old sandbox stays, it is
-  still the VM, being older. A VM
+  still the VM, being older. Before its delete, a commit that fails
+  removes its fork only while the old sandbox is read still there, as
+  another commit of the VM may have deleted it; and a commit whose fork
+  another's outlived removes its own only once that one reads stopped. A
+  VM
   made from a committed VM is a fork of its sandbox, labeled
   `ai.discobox.vm.from`, at the committed VM's size unless one is asked. A
   fork kept its source's files once the source was deleted (seen on Boat).
@@ -66,7 +72,8 @@ copy-of-a-copy ones included, and nothing left behind.
   of it and its delete of the old sandbox, and the first has not forked yet.
   The VM's disk is then lost. discobox commits a VM once, and Boat has no
   compare-and-set to close it.
-- **Every driver process installs its own key** on each start and attach,
+- **Every driver process installs its own key** on each machine's first
+  operation,
   and Boat keeps adding them to the guest's authorized keys, which a commit
   and a copy carry along. The private keys are only ever in memory.
 - **In an organization**, Boat's listing holds every sandbox the
@@ -80,17 +87,42 @@ copy-of-a-copy ones included, and nothing left behind.
 
 ## The guest
 
-- **SSH**, with an Ed25519 key the driver makes in memory at `New`. Every
-  start and attach installs it (`POST .../sshkey`) and pins the host key
-  Boat answers with, which changes at every resume. The address is
-  `sshEndpoint`, or else `machineIp` at port 22.
+- **SSH**, with an Ed25519 key the driver makes in memory at `New`. A
+  machine installs it (`POST .../sshkey`) at its first operation and pins
+  the host key Boat answers with, which changes at every resume; a dial
+  that then fails installs it again. The address is `sshEndpoint`, or else
+  `machineIp` at port 22, dialed through the embedder's dialer
+  (`Config.Dialer()`), with the pinned key's host key algorithms.
+- **A connection per operation.** Each `Exec`, copy or `Info` opens its
+  own SSH connection, which closes when it ends, so a handed-out machine
+  holds none between calls (root `REVIEW.md`), and one refused session
+  can't end another's. A session that fails to start is not tried again,
+  as its command may have reached the server. `Attach` reads Boat alone,
+  so a VM whose SSH server does not answer can still be stopped. The cost
+  is a dial per operation: from a host far from Boat, a dial took 3.3 s
+  and a session on an open connection 0.8 s (Dec 8, 2026); closing a
+  process takes a dial too, for its kill.
 - **Every operation runs as root** through `sudo -n`, as Boat's account
   (`user`) is not root: `execScript` runs the argv in its directory, as
   root or as `ExecRequest.User` (`sudo -u`), with its variables set by
-  `env`. Copies are `copyin.Script` and a `tar -c` in a session.
+  `env`, in a session of its own (`setsid`) whose ID it keeps in a pidfile
+  under `/run/disco-vm` while it runs. Copies are `copyin.Script` and a
+  `tar -c` in a session.
+- **Closing a process kills it as root.** A signal over SSH reaches only
+  `sudo`, which forwards no `SIGKILL` (Ubuntu 24.04), so `Close` runs
+  `killScript` in a session of its own, which kills every process in the
+  pidfile's session. The fake, like sudo, ignores the signal, and a test
+  runs both scripts in this host's `sh`. Seen on Boat (Dec 8, 2026): a
+  process and its children, as root and as `user`, all ended at `Close`.
 - **Boat's own systemd** is the guest's; the driver starts nothing.
 - **A shutdown** is a `sync`, then Boat's stop; a kill is Boat's forced
-  stop. A reboot is refused.
+  stop, sent to a sandbox still archiving too, and again while Boat
+  answers that one starting can't take it yet (409). A kill whose wait
+  lost the sandbox's state is an error, as it may still run. A reboot is
+  refused.
+- **A service listens on the guest's loopback** (`Listen`,
+  `127.0.0.1:7302`): no URL reaches it yet, and Boat gives a sandbox a
+  public address.
 
 ## Limits
 

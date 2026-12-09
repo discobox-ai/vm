@@ -24,12 +24,14 @@ func TestSizeForTakesOnlyBoatsSizes(t *testing.T) {
 		{4, 8 << 30, "default"},
 		{8, 16 << 30, "large"},
 		{16, 32 << 30, "xlarge"},
+		{2, 0, "small"},
+		{0, 16 << 30, "large"},
 	} {
 		if got, err := sizeFor(c.cpus, c.memory); err != nil || got != c.want {
 			t.Errorf("sizeFor(%d, %d) = %q, %v; want %q", c.cpus, c.memory, got, err, c.want)
 		}
 	}
-	for _, c := range [][2]uint64{{2, 2 << 30}, {3, 4 << 30}, {32, 64 << 30}, {2, 0}} {
+	for _, c := range [][2]uint64{{2, 2 << 30}, {3, 4 << 30}, {32, 64 << 30}, {3, 0}, {0, 2 << 30}} {
 		if got, err := sizeFor(int(c[0]), c[1]); !errors.Is(err, machine.ErrUnsupported) {
 			t.Errorf("sizeFor(%d, %d) = %q, %v; want ErrUnsupported", c[0], c[1], got, err)
 		}
@@ -147,15 +149,15 @@ func TestNoRedirectIsFollowed(t *testing.T) {
 
 func TestCommandLineRoundTrips(t *testing.T) {
 	req := machine.ExecRequest{Argv: []string{"sh", "-c", `echo "it's $X"`}, Env: []string{"X=a b"}, Dir: "/tmp", User: "ubuntu"}
-	words, err := unquote(commandLine(command("user", req)))
+	words, err := unquote(commandLine(command("user", "/run/disco-vm/p", req)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := append([]string{"sudo", "-n", "sh", "-c", execScript, "sh", "/tmp", "ubuntu", "env", "X=a b"}, req.Argv...)
+	want := append([]string{"sudo", "-n", "sh", "-c", execScript, "sh", "/tmp", "ubuntu", "/run/disco-vm/p", "env", "X=a b"}, req.Argv...)
 	if strings.Join(words, "\x00") != strings.Join(want, "\x00") {
 		t.Fatalf("command line %q, want %q", words, want)
 	}
-	if words, _ := unquote(commandLine(command("root", machine.ExecRequest{Argv: []string{"true"}}))); words[0] != "sh" {
+	if words, _ := unquote(commandLine(command("root", "/run/disco-vm/p", machine.ExecRequest{Argv: []string{"true"}}))); words[0] != "sh" {
 		t.Fatalf("as root: %q, want no sudo", words)
 	}
 }
@@ -421,4 +423,40 @@ func TestACommitWhoseForkWentLeavesTheVM(t *testing.T) {
 	if err != nil || vm.ID != inst.ID {
 		t.Fatalf("after the failed commit the VM is %+v, %v; want sandbox %s, as it was", vm, err, inst.ID)
 	}
+}
+
+// TestACommitKeepsItsForkOnceAnotherDeletedTheOldSandbox: another commit
+// of the VM deleted the old sandbox, then this one failed before its own
+// delete; its undo keeps the fork, which is now the VM's only disk.
+func TestACommitKeepsItsForkOnceAnotherDeletedTheOldSandbox(t *testing.T) {
+	if testing.Short() {
+		t.Skip("boots the fake's guests")
+	}
+	f := newFakeAPI(t, t.TempDir())
+	d := f.driver(t, "p")
+	ctx := context.Background()
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "vm"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.Destroy(context.Background(), inst) })
+	commitStep = func(step, id string) {
+		if step == "before-delete" {
+			if err := d.removeSandbox(ctx, inst.ID); err != nil {
+				t.Errorf("remove the old sandbox: %v", err)
+			}
+			f.mu.Lock()
+			f.failReads[id] = 1
+			f.mu.Unlock()
+		}
+	}
+	t.Cleanup(func() { commitStep = func(_, _ string) {} })
+	if _, err := d.Commit(ctx, inst); err == nil || !strings.Contains(err.Error(), "is kept") {
+		t.Fatalf("commit: %v, want its fork kept", err)
+	}
+	vm, err := d.Instance(ctx, "vm")
+	if err != nil || vm.ID == inst.ID {
+		t.Fatalf("after the failed commit the VM is %+v, %v; want its fork", vm, err)
+	}
+	t.Cleanup(func() { _ = d.Destroy(context.Background(), vm) })
 }

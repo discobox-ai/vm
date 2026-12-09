@@ -15,27 +15,45 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/discobox-ai/vm/internal/fsutil"
 	"github.com/discobox-ai/vm/pkg/machine"
 	"github.com/discobox-ai/vm/pkg/machine/copyin"
 )
 
 // A boat guest's operations are SSH sessions, with no agent of disco-vm's
-// in the guest (ADR 26-11-03-676). Boat's account is not root, so each runs
-// execScript under sudo: as root, in the request's directory, with its
-// variables; another account is sudo's -u. Copies are tar over a session,
-// and a shutdown is a flush and Boat's stop.
+// in the guest (ADR 26-11-03-676), each on a connection of its own that
+// ends with it: a handed-out machine holds no connection between calls
+// (REVIEW.md). Boat's account is not root, so each runs execScript under
+// sudo: as root, in the request's directory, with its variables; another
+// account is sudo's -u. A process is killed as root, by its session's ID
+// (killScript), since sudo forwards no SIGKILL. Copies are tar over a
+// session, and a shutdown is a flush and Boat's stop.
 
 // The scripts the driver runs, with sh, each taking its arguments as $1 on.
 // A copy in runs copyin.Script (ADR 26-12-03-849).
 const (
-	// execScript runs its argv after $1 (the directory) and $2 (the
-	// account, empty for root), in that directory, as that account with
-	// its HOME. A directory that is not there exits 125.
-	execScript = `dir=$1 user=$2
-shift 2
+	// execScript runs its argv after $1 (the directory), $2 (the account,
+	// empty for root) and $3 (the process's pidfile), in that directory,
+	// as that account with its HOME, in a session of its own whose ID it
+	// writes to the pidfile while it runs, for killScript. A directory that
+	// is not there, or a pidfile's that can't be made, exits 125.
+	execScript = `dir=$1 user=$2 pid=$3
+shift 3
 cd -- "$dir" || exit 125
-if [ -z "$user" ]; then exec "$@"; fi
-exec sudo -n -H -u "$user" -- "$@"`
+if [ -n "$user" ]; then set -- sudo -n -H -u "$user" -- "$@"; fi
+mkdir -p -- "${pid%/*}" || exit 125
+exec setsid -w sh -c 'echo "$$ $(cut -d" " -f22 /proc/$$/stat)" >"$0"; "$@"; s=$?; rm -f -- "$0"; exit $s' "$pid" "$@"`
+	// killScript kills, as root, every process in the session whose ID the
+	// pidfile $1 holds (execScript), with the leader's start time, so a
+	// pidfile left by a leader killed some other way kills no session that
+	// took its ID since. It waits a moment for a process just started to
+	// write it; one that has ended has removed it.
+	killScript = `f=$1 i=0
+while [ ! -s "$f" ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i+1)); done
+[ -s "$f" ] || exit 0
+read -r sid started <"$f"
+if [ "$(cut -d" " -f22 "/proc/$sid/stat" 2>/dev/null)" = "$started" ]; then pkill -KILL -s "$sid"; fi
+rm -f -- "$f"`
 	// copyOutScript writes copyOutReady once the path is there, then tars
 	// it to stdout, so a missing path is an error before any stream.
 	copyOutScript = `if [ ! -e "$1" ] && [ ! -L "$1" ]; then echo "$1: no such file or directory" >&2; exit 1; fi
@@ -47,11 +65,15 @@ exec tar -c -f - -C "$(dirname -- "$1")" -- "$(basename -- "$1")"`
 	syncScript = `sync`
 )
 
+// pidDir holds the guest's pidfiles (execScript), on a tmpfs that a stop
+// clears.
+const pidDir = "/run/disco-vm"
+
 // command is the argv a session runs for req, as the account Boat lets in:
 // execScript's under sudo, where that account is not root, which runs
 // req's argv in its directory ("/" when empty), as root or as req.User,
-// with req.Env set by env.
-func command(sshUser string, req machine.ExecRequest) []string {
+// with req.Env set by env, its session's ID in pid.
+func command(sshUser, pid string, req machine.ExecRequest) []string {
 	dir := req.Dir
 	if dir == "" {
 		dir = "/"
@@ -60,7 +82,7 @@ func command(sshUser string, req machine.ExecRequest) []string {
 	if sshUser != "root" {
 		argv = []string{"sudo", "-n"}
 	}
-	argv = append(argv, "sh", "-c", execScript, "sh", dir, req.User)
+	argv = append(argv, "sh", "-c", execScript, "sh", dir, req.User, pid)
 	if len(req.Env) > 0 {
 		argv = append(append(argv, "env"), req.Env...)
 	}
@@ -73,18 +95,18 @@ func script(text string, args ...string) machine.ExecRequest {
 	return machine.ExecRequest{Argv: append([]string{"sh", "-c", text, "sh"}, args...)}
 }
 
-// guestMachine is a running sandbox and an SSH connection to it. Nothing
-// ties the sandbox to this process: Boat runs it, and any number of
-// processes may hold one (Attach). It watches the sandbox's state only once
-// something asks whether it stopped.
+// guestMachine is a running sandbox, reached over SSH a connection per
+// operation. Nothing ties the sandbox to this process: Boat runs it, and
+// any number of processes may hold one (Attach). It watches the sandbox's
+// state only once something asks whether it stopped.
 type guestMachine struct {
 	d        *Driver
 	id, name string
 
-	// mu guards client and user, the connection and the account it is in.
+	// mu guards target, where the SSH server is once the driver's key is
+	// installed.
 	mu     sync.Mutex
-	client *ssh.Client
-	user   string
+	target *sshTarget
 
 	done     chan struct{}
 	err      error
@@ -93,6 +115,8 @@ type guestMachine struct {
 	ctx      context.Context
 	stop     context.CancelFunc
 	killed   atomic.Bool
+	// lost is why watch gave the sandbox up unread, where it did.
+	lost atomic.Pointer[error]
 	// last is the state watch last read, so a Kill that runs out of time
 	// says what Boat was answering.
 	last atomic.Value
@@ -107,47 +131,82 @@ func newMachine(d *Driver, sb sandbox, name string) *guestMachine {
 	return &guestMachine{d: d, id: sb.ID, name: name, done: make(chan struct{}), ctx: ctx, stop: stop, killLimit: waitLimit}
 }
 
-// connect opens the machine's SSH connection where it has none, or has one
-// that broke.
-func (m *guestMachine) connect(ctx context.Context) error {
-	_, _, err := m.conn(ctx, nil)
-	return err
+// dial opens an SSH connection for one operation, which closes it when it
+// ends. The driver's key is installed once (target); a dial that fails
+// with it installed installs it again and tries once more, as a resume or
+// a fork changes the host key.
+func (m *guestMachine) dial(ctx context.Context) (*ssh.Client, string, error) {
+	return m.dialFor(ctx, false)
 }
 
-// conn is the machine's SSH connection, a new one where it has none, or
-// where it is broken, the one a caller found broken: another caller may
-// have replaced it already, and that one is kept, so no caller closes a
-// connection another's sessions use.
-func (m *guestMachine) conn(ctx context.Context, broken *ssh.Client) (*ssh.Client, string, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.client != nil && m.client != broken {
-		return m.client, m.user, nil
-	}
-	if m.client != nil {
-		_ = m.client.Close()
-		m.client = nil
-	}
+// dialFor is dial, on a machine read stopped too where evenStopped.
+func (m *guestMachine) dialFor(ctx context.Context, evenStopped bool) (*ssh.Client, string, error) {
 	select {
 	case <-m.done:
-		return nil, "", fmt.Errorf("boat: %s is stopped: %w", m.name, machine.ErrNotRunning)
+		if !evenStopped {
+			return nil, "", fmt.Errorf("boat: %s is stopped: %w", m.name, machine.ErrNotRunning)
+		}
 	default:
 	}
-	client, user, err := m.d.dialSSH(ctx, m.id)
+	m.mu.Lock()
+	t := m.target
+	m.mu.Unlock()
+	if t != nil {
+		if client, err := m.d.dialSSH(ctx, m.id, *t); err == nil {
+			return client, t.user, nil
+		}
+	}
+	nt, err := m.d.installKey(ctx, m.id)
 	if err != nil {
 		return nil, "", err
 	}
-	m.client, m.user = client, user
-	return client, user, nil
+	client, err := m.d.dialSSH(ctx, m.id, nt)
+	if err != nil {
+		return nil, "", err
+	}
+	m.mu.Lock()
+	m.target = &nt
+	m.mu.Unlock()
+	return client, nt.user, nil
 }
 
-// close ends the machine's SSH connection.
-func (m *guestMachine) close() {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.client != nil {
-		_ = m.client.Close()
-		m.client = nil
+// processKillLimit bounds a kill of one process (killProcess).
+const processKillLimit = 15 * time.Second
+
+// killProcess kills, as root, the process whose pidfile is pid, and
+// everything it started in its session (killScript). A machine stopped
+// has nothing left to kill, unless its state was lost (watch), when the
+// guest may still run.
+func (m *guestMachine) killProcess(pid string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), processKillLimit)
+	defer cancel()
+	client, user, err := m.dialFor(ctx, m.lost.Load() != nil)
+	if errors.Is(err, machine.ErrNotRunning) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("boat: kill a process on %s: %w", m.name, err)
+	}
+	defer client.Close()
+	session, err := client.NewSession()
+	if err != nil {
+		return fmt.Errorf("boat: kill a process on %s: %w", m.name, err)
+	}
+	defer session.Close()
+	var argv []string
+	if user != "root" {
+		argv = []string{"sudo", "-n"}
+	}
+	done := make(chan error, 1)
+	go func() { done <- session.Run(commandLine(append(argv, "sh", "-c", killScript, "sh", pid))) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			return fmt.Errorf("boat: kill a process on %s: %w", m.name, err)
+		}
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("boat: kill a process on %s: %w", m.name, ctx.Err())
 	}
 }
 
@@ -181,9 +240,8 @@ func (m *guestMachine) ready(ctx context.Context) error {
 	}
 }
 
-// Exec starts req in an SSH session. The process is not bound to ctx,
-// which only bounds starting it. A connection that broke is opened again
-// once.
+// Exec starts req in an SSH session on a connection of its own. The
+// process is not bound to ctx, which only bounds starting it.
 func (m *guestMachine) Exec(ctx context.Context, req machine.ExecRequest) (machine.Process, error) {
 	return m.start(ctx, req)
 }
@@ -198,27 +256,20 @@ func (m *guestMachine) start(ctx context.Context, req machine.ExecRequest) (*ssh
 		return nil, fmt.Errorf("boat: %s is stopped: %w", m.name, machine.ErrNotRunning)
 	default:
 	}
-	client, user, err := m.conn(ctx, nil)
+	client, user, err := m.dial(ctx)
 	if err != nil {
 		return nil, err
 	}
-	p, err := startProcess(client, commandLine(command(user, req)))
-	if err == nil {
-		return p, nil
-	}
-	// A refused session (past the server's MaxSessions) or command is no
-	// broken connection, and the sessions on it still run: the connection
-	// is replaced only if it no longer answers a keepalive in time.
-	if alive(ctx, client) {
+	// A session that fails to start is not tried again: its command may
+	// have reached the server.
+	pid := pidDir + "/" + fsutil.RandomHex(16)
+	p, err := startProcess(client, commandLine(command(user, pid, req)))
+	if err != nil {
+		_ = client.Close()
 		return nil, fmt.Errorf("boat: a session on %s: %w", m.name, err)
 	}
-	if client, user, err = m.conn(ctx, client); err != nil {
-		return nil, err
-	}
-	p, err = startProcess(client, commandLine(command(user, req)))
-	if err != nil {
-		return nil, fmt.Errorf("%w: boat: a session on %s: %w", machine.ErrUnreachable, m.name, err)
-	}
+	p.client = client
+	p.kill = func() error { return m.killProcess(pid) }
 	return p, nil
 }
 
@@ -266,6 +317,7 @@ func (m *guestMachine) CopyFrom(ctx context.Context, path string) (io.ReadCloser
 		_, _ = io.Copy(io.Discard, out)
 		<-stderrDone
 		werr := p.session.Wait()
+		p.waited(werr)
 		if exit, ok := errors.AsType[*ssh.ExitError](werr); ok && err == nil {
 			err = fmt.Errorf("exit %d", exit.ExitStatus())
 		} else if werr != nil && err == nil {
@@ -384,7 +436,9 @@ func (m *guestMachine) watch() {
 			if failing.IsZero() {
 				failing = time.Now()
 			} else if time.Since(failing) > 5*time.Minute {
-				m.finish(fmt.Errorf("boat: gave up on %s: %w", m.name, err))
+				lost := fmt.Errorf("boat: gave up on %s, its state unread: %w", m.name, err)
+				m.lost.Store(&lost)
+				m.finish(lost)
 				return
 			}
 			continue
@@ -409,33 +463,37 @@ func (m *guestMachine) finish(err error) {
 		}
 		m.stop()
 		close(m.done)
-		m.close()
 	})
 }
 
 // Kill stops the sandbox without a flush (Boat's forced stop) and waits for
 // it to stop, for killLimit at most: a sandbox Boat leaves running or
 // archiving is an error naming the state it last reported, not a wait
-// without end, since a caller may kill with no deadline of its own.
+// without end, since a caller may kill with no deadline of its own. One
+// whose state could no longer be read is an error too, as it may still
+// run.
 func (m *guestMachine) Kill(ctx context.Context) error {
 	m.watched()
 	m.killed.Store(true)
-	m.close()
-	// A sandbox not read (a transient failure) is stopped anyway: one left
-	// running would hold Kill until killLimit.
-	if sb, err := m.d.api.sandbox(ctx, m.id); err != nil || sb.State != stateArchived && sb.State != stateArchiving {
-		if err := m.d.api.stop(ctx, m.id, true); err != nil && !isNotFound(err) {
+	limit, cancel := context.WithTimeout(ctx, m.killLimit)
+	defer cancel()
+	// A sandbox not read (a transient failure), or still archiving, is
+	// stopped anyway: Boat's forced stop ends a graceful one under way.
+	if sb, err := m.d.api.sandbox(limit, m.id); err != nil || sb.State != stateArchived {
+		if err := m.d.stopWhenAble(limit, m.id, true); err != nil {
 			return fmt.Errorf("boat: stop %s: %w", m.name, err)
 		}
 	}
-	limit := time.NewTimer(m.killLimit)
-	defer limit.Stop()
 	select {
 	case <-m.done:
+		if lost := m.lost.Load(); lost != nil {
+			return fmt.Errorf("boat: %s was stopped, but may still be running: %w", m.name, *lost)
+		}
 		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-limit.C:
+	case <-limit.Done():
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		last, _ := m.last.Load().(string)
 		if last == "" {
 			last = "unknown"
@@ -461,29 +519,4 @@ func (m *guestMachine) Err() error {
 // Dial is unsupported: the driver reaches no guest port yet.
 func (m *guestMachine) Dial(context.Context, uint32) (net.Conn, error) {
 	return nil, fmt.Errorf("boat: a guest port: %w", machine.ErrUnsupported)
-}
-
-// keepaliveLimit bounds the wait for a keepalive's answer: a connection
-// whose peer vanished without a reset would hold it until TCP gives up.
-const keepaliveLimit = 5 * time.Second
-
-// alive is whether client's connection answers a keepalive within
-// keepaliveLimit, or before ctx ends. Any answer, a refusal included, is
-// a connection that works.
-func alive(ctx context.Context, client *ssh.Client) bool {
-	answered := make(chan error, 1)
-	go func() {
-		_, _, err := client.SendRequest("keepalive@openssh.com", true, nil)
-		answered <- err
-	}()
-	limit := time.NewTimer(keepaliveLimit)
-	defer limit.Stop()
-	select {
-	case err := <-answered:
-		return err == nil
-	case <-limit.C:
-		return false
-	case <-ctx.Done():
-		return false
-	}
 }

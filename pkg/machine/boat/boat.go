@@ -3,8 +3,8 @@
 // (https://boat.dev/api/v1). It runs on every host OS, because the
 // hypervisor is not on the host (ADR 26-11-03-676).
 //
-// A VM is the sandbox labeled with its pool and its name, and named
-// dvm-<pool>--<name> (names.go). A fresh VM is a sandbox of Boat's Ubuntu.
+// A VM is the sandbox labeled with its pool and its name, a fresh one
+// named dvm-<pool>--<name> (names.go). A fresh VM is a sandbox of Boat's Ubuntu.
 // Boat boots it with systemd as PID 1, so the driver runs nothing in it to
 // supervise the guest. The guest's operations are SSH sessions, as a key of
 // the driver's own that it installs at every start (guest.go, ssh.go, ADR
@@ -84,7 +84,7 @@ func New(cfg machine.Config) (*Driver, error) {
 	if pool == "" {
 		pool = machine.DefaultPool
 	}
-	return &Driver{api: newAPI(conf, cfg.Keys, cfg.HTTPTransport()), pool: pool, key: key, dial: defaultDial, poll: pollEvery}, nil
+	return &Driver{api: newAPI(conf, cfg.Keys, cfg.HTTPTransport()), pool: pool, key: key, dial: tcpDial(cfg.Dialer()), poll: pollEvery}, nil
 }
 
 func (*Driver) Name() string { return "boat" }
@@ -117,7 +117,11 @@ func (d *Driver) Check(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("boat: the account's limits: %w", err)
 	}
-	if !l.CanStart {
+	// An account running as many sandboxes as it may is working: a create
+	// is ErrCapacity until one stops.
+	// One blocked for billing (checkoutRequired) fails, at the cap or not.
+	atCap := l.MaxActiveSandboxes > 0 && l.ActiveSandboxes >= l.MaxActiveSandboxes && !l.CheckoutRequired
+	if !l.CanStart && !atCap {
 		reason := "no reason given"
 		if l.StartBlockedReason != nil && *l.StartBlockedReason != "" {
 			reason = *l.StartBlockedReason
@@ -148,16 +152,17 @@ var sizes = []boatSize{
 	{"xlarge", 16, 32 << 30},
 }
 
-// sizeFor is the Boat size of exactly cpus and memory, or Boat's default
-// where both are zero. Boat makes a sandbox only at one of its sizes, and
-// the driver holds a VM to the size asked (Definition.Sizes), so any other
-// is refused rather than rounded up.
+// sizeFor is the Boat size of exactly cpus and memory, either of them
+// zero for any, or Boat's default where both are. Boat makes a sandbox
+// only at one of its sizes, and the driver holds a VM to the size asked
+// (Definition.Sizes), so any other is refused rather than rounded up. No
+// two sizes share a vCPU count or a memory, so one alone names a size.
 func sizeFor(cpus int, memory uint64) (string, error) {
 	if cpus == 0 && memory == 0 {
 		return "default", nil
 	}
 	for _, s := range sizes {
-		if s.cpus == cpus && s.memory == memory {
+		if (cpus == 0 || s.cpus == cpus) && (memory == 0 || s.memory == memory) {
 			return s.name, nil
 		}
 	}
@@ -289,10 +294,8 @@ func (d *Driver) create(ctx context.Context, spec machine.InstanceSpec, size str
 	}
 	m := newMachine(d, sb, spec.Name)
 	if err := m.ready(ctx); err != nil {
-		m.close()
 		return machine.Instance{}, err
 	}
-	m.close()
 	if spec.Start.Console != nil {
 		fmt.Fprintf(spec.Start.Console, "boat: %s (%s) is running\n", spec.Name, name)
 	}
@@ -396,7 +399,7 @@ func (d *Driver) sandboxOf(ctx context.Context, inst machine.Instance) (sandbox,
 }
 
 // listed is Boat's listing of the pool's sandboxes, a VM's alone with its
-// labels, each read again by its ID, as daytona's driver does: a sandbox
+// labels, each read again by its ID: a sandbox
 // read gone is dropped, and the rest are as the read has them.
 func (d *Driver) listed(ctx context.Context, labels map[string]string) ([]sandbox, error) {
 	all, err := d.api.sandboxes(ctx, labels)
@@ -468,9 +471,10 @@ func (d *Driver) Destroy(ctx context.Context, inst machine.Instance) error {
 	if isVM {
 		order = append(order, vm)
 	}
-	if !isVM && inst.ID != "" {
+	if inst.ID != "" && !slices.ContainsFunc(order, func(sb sandbox) bool { return sb.ID == inst.ID }) {
 		// The listing may lag a create: a VM made a moment ago may be read
-		// by its ID alone. Only Boat's not found is a VM gone.
+		// by its ID alone, even beside another listed for its name. Only
+		// Boat's not found is a VM gone.
 		sb, err := d.api.sandbox(ctx, inst.ID)
 		switch {
 		case isNotFound(err):
@@ -526,7 +530,8 @@ func (d *Driver) removeSandbox(ctx context.Context, id string) error {
 }
 
 // stopAndWait stops a sandbox and waits until Boat reads it archived. One
-// archived is left so; one archiving is waited for.
+// archived is left so; one archiving is waited for; one starting is
+// stopped once Boat takes a stop (stopWhenAble).
 func (d *Driver) stopAndWait(ctx context.Context, id string, force bool) error {
 	sb, err := d.api.sandbox(ctx, id)
 	if err != nil {
@@ -537,12 +542,38 @@ func (d *Driver) stopAndWait(ctx context.Context, id string, force bool) error {
 		return nil
 	case stateArchiving:
 	default:
-		if err := d.api.stop(ctx, id, force); err != nil && !isNotFound(err) {
+		stopCtx, cancel := context.WithTimeout(ctx, waitLimit)
+		err := d.stopWhenAble(stopCtx, id, force)
+		cancel()
+		if err != nil {
 			return fmt.Errorf("boat: stop sandbox %s: %w", id, err)
 		}
 	}
 	_, err = waitFor(ctx, d.api, id, d.poll, isState(stateArchived))
 	return err
+}
+
+// stopWhenAble asks Boat's stop, and asks again while Boat answers that
+// the sandbox can't take one yet (409, as one provisioning answers), until
+// it does, the sandbox is read stopped or gone, or ctx ends.
+func (d *Driver) stopWhenAble(ctx context.Context, id string, force bool) error {
+	for {
+		err := d.api.stop(ctx, id, force)
+		switch {
+		case err == nil || isNotFound(err):
+			return nil
+		case !isConflict(err):
+			return err
+		}
+		if sb, rerr := d.api.sandbox(ctx, id); isNotFound(rerr) || rerr == nil && (sb.State == stateArchived || !live(sb) || sb.State == stateError) {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("%w (Boat last answered: %w)", ctx.Err(), err)
+		case <-time.After(d.poll):
+		}
+	}
 }
 
 // isState is a test of a state against one.
@@ -593,11 +624,11 @@ func (d *Driver) Start(ctx context.Context, inst machine.Instance, opts machine.
 	id := sb.ID
 	// undo stops a sandbox this call resumed, so a start that fails is not
 	// left running; one running before the call is left as it was.
+	// A resume whose answer was lost may have been taken, so a failed one
+	// is taken back too; a stop of a stopped sandbox does nothing.
 	var undo func(context.Context) error
-	if !up(sb.State) && !starting[sb.State] {
-		if err := d.api.resume(ctx, id); err != nil {
-			return nil, fmt.Errorf("boat: resume %s: %w", inst.Name, err)
-		}
+	resume := !up(sb.State) && !starting[sb.State]
+	if resume {
 		undo = func(ctx context.Context) error { return d.stopAndWait(ctx, id, true) }
 	}
 	fail := func(err error) (machine.Machine, error) {
@@ -611,12 +642,16 @@ func (d *Driver) Start(ctx context.Context, inst machine.Instance, opts machine.
 		}
 		return nil, err
 	}
+	if resume {
+		if err := d.api.resume(ctx, id); err != nil {
+			return fail(fmt.Errorf("boat: resume %s: %w", inst.Name, err))
+		}
+	}
 	if sb, err = waitFor(ctx, d.api, id, d.poll, up); err != nil {
 		return fail(err)
 	}
 	m := newMachine(d, sb, inst.Name)
 	if err := m.ready(ctx); err != nil {
-		m.close()
 		return fail(err)
 	}
 	if opts.Console != nil {
@@ -665,10 +700,11 @@ func (d *Driver) settled(ctx context.Context, sb sandbox) (sandbox, error) {
 	return waitFor(ctx, d.api, sb.ID, d.poll, func(s string) bool { return !starting[s] })
 }
 
-// Attach is the running sandbox's machine, its SSH server reached with the
-// driver's key installed again, since the host key and the keys a sandbox
-// holds may have changed at a resume. One starting is waited for
-// (settled).
+// Attach is the running sandbox's machine, as Boat reads it: its SSH
+// server is reached at its first operation, with the driver's key
+// installed again, since the host key and the keys a sandbox holds may
+// have changed at a resume. A sandbox whose SSH server does not answer can
+// still be stopped. One starting is waited for (settled).
 func (d *Driver) Attach(ctx context.Context, inst machine.Instance) (machine.Machine, error) {
 	sb, err := d.sandboxOf(ctx, inst)
 	switch {
@@ -683,14 +719,10 @@ func (d *Driver) Attach(ctx context.Context, inst machine.Instance) (machine.Mac
 	if !up(sb.State) {
 		return nil, fmt.Errorf("boat: %s is %s: %w", inst.Name, sb.State, machine.ErrNotRunning)
 	}
-	m := newMachine(d, sb, inst.Name)
-	if err := m.connect(ctx); err != nil {
-		return nil, err
-	}
-	return m, nil
+	return newMachine(d, sb, inst.Name), nil
 }
 
-// Commit makes the stopped VM a committed VM, as daytona's driver does: it
+// Commit makes the stopped VM a committed VM: it
 // forks the VM's sandbox under the VM's labels, stops the fork (Boat starts
 // a fork), and deletes the old sandbox, so the committed VM has an identity
 // of its own and a VM made from it is a fork that stands alone. Until the
@@ -701,6 +733,11 @@ func (d *Driver) Commit(ctx context.Context, inst machine.Instance) (machine.Ins
 	old, err := d.sandboxOf(ctx, inst)
 	if err != nil {
 		return machine.Instance{}, fmt.Errorf("boat: commit %s: %w", inst.Name, err)
+	}
+	if old.State == stateArchiving {
+		if old, err = waitFor(ctx, d.api, old.ID, d.poll, isState(stateArchived)); err != nil {
+			return machine.Instance{}, fmt.Errorf("boat: commit %s: %w", inst.Name, err)
+		}
 	}
 	if old.State != stateArchived {
 		return machine.Instance{}, fmt.Errorf("boat: commit needs a stopped VM; %s is %s", inst.Name, old.State)
@@ -713,9 +750,15 @@ func (d *Driver) Commit(ctx context.Context, inst machine.Instance) (machine.Ins
 	if err != nil {
 		return machine.Instance{}, fmt.Errorf("boat: commit %s: fork sandbox %s: %w", inst.Name, old.ID, err)
 	}
+	// undo removes the fork, but only while the old sandbox is read still
+	// there: another commit of the VM may have deleted it, and then this
+	// fork may be the VM's only disk.
 	undo := func(cause error) (machine.Instance, error) {
 		undoCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
 		defer cancel()
+		if sb, err := d.api.sandbox(undoCtx, old.ID); err != nil || !live(sb) {
+			return machine.Instance{}, fmt.Errorf("boat: commit %s: %w; its fork %s is kept, as the old sandbox %s may be gone", inst.Name, cause, id, old.ID)
+		}
 		if err := d.removeSandbox(undoCtx, id); err != nil {
 			return machine.Instance{}, fmt.Errorf("boat: commit %s: %w (and its fork %s may be left: %w)", inst.Name, cause, id, err)
 		}
@@ -756,7 +799,11 @@ func (d *Driver) Commit(ctx context.Context, inst machine.Instance) (machine.Ins
 	if err != nil {
 		return machine.Instance{}, fmt.Errorf("boat: commit %s: %w", inst.Name, err)
 	}
-	if vm.ID != id {
+	// This commit's fork is removed only once the VM's sandbox reads
+	// stopped and whole: a winner still being made by another commit may
+	// yet fail, and then this fork is the VM. A fork kept is removed by the
+	// next commit or Destroy.
+	if vm.ID != id && vm.State == stateArchived {
 		if err := d.removeSandbox(ctx, id); err != nil {
 			return machine.Instance{}, fmt.Errorf("boat: commit %s: remove its fork %s, which another commit's fork outlived: %w", inst.Name, id, err)
 		}
@@ -837,10 +884,12 @@ func (*Driver) RevokeKey(context.Context, machine.Key) error {
 	return fmt.Errorf("boat: it issues no keys: %w", machine.ErrCannotIssue)
 }
 
-// Listen is where a guest's service listens: on every address, at the
-// service's port. No URL reaches it yet (Capabilities.URLs).
+// Listen is where a guest's service listens: on the guest's loopback, at
+// the service's port. No URL reaches it yet (Capabilities.URLs), and Boat
+// gives a sandbox a public address (its SSH server's), so a service on
+// every address could be reached from the internet with no credential.
 func (*Driver) Listen(context.Context, machine.Instance) (string, error) {
-	return fmt.Sprintf("tcp:0.0.0.0:%d", guest.ServicePort), nil
+	return fmt.Sprintf("tcp:127.0.0.1:%d", guest.ServicePort), nil
 }
 
 // Service is an instance's, with no URL: the driver gives none yet.

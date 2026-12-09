@@ -429,8 +429,8 @@ func (a *api) sandbox(ctx context.Context, id string) (sandbox, error) {
 
 // sandboxes lists every sandbox whose labels include labels, every page of
 // them, oldest first (GET /sandboxes, label=key=value repeated, by
-// cursor). A cursor that comes back again fails the listing rather than
-// read it forever.
+// cursor, while Boat says it has more, an empty page included). A cursor
+// that comes back again fails the listing rather than read it forever.
 func (a *api) sandboxes(ctx context.Context, labels map[string]string) ([]sandbox, error) {
 	var all []sandbox
 	seen := map[string]bool{}
@@ -454,9 +454,14 @@ func (a *api) sandboxes(ctx context.Context, labels map[string]string) ([]sandbo
 			return nil, err
 		}
 		all = append(all, page.Sandboxes...)
-		next := page.PageInfo.NextCursor
-		if !page.PageInfo.HasMore || next == nil || *next == "" || len(page.Sandboxes) == 0 {
+		if !page.PageInfo.HasMore {
 			return all, nil
+		}
+		// A listing cut short would read a VM as gone: one that says it has
+		// more with no cursor to read it by fails.
+		next := page.PageInfo.NextCursor
+		if next == nil || *next == "" {
+			return nil, errors.New("boat: listing sandboxes: Boat says there are more, with no cursor to read them by")
 		}
 		if seen[*next] {
 			return nil, fmt.Errorf("boat: listing sandboxes: cursor %q came back again", *next)
@@ -580,6 +585,7 @@ func (a *api) authorize(ctx context.Context, id, publicKey string) (sshAccess, e
 // limits is what Boat allows the account now (GET /limits, LimitsFields).
 type limits struct {
 	CanStart           bool    `json:"canStart"`
+	CheckoutRequired   bool    `json:"checkoutRequired"`
 	StartBlockedReason *string `json:"startBlockedReason"`
 	ActiveSandboxes    int     `json:"activeSandboxes"`
 	MaxActiveSandboxes int     `json:"maxActiveSandboxes"`

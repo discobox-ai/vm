@@ -9,9 +9,10 @@ import (
 // A VM is the live sandbox its labels name: its pool's and its own. Boat
 // documents no unique sandbox name, so two sandboxes may be labeled for one
 // VM (a second create racing the first): the oldest is the VM (vms), as on
-// archil and daytona. Its sandbox is named dvm-<pool>--<name>, for a person
-// reading Boat's dashboard. Nothing else is kept: Boat holds every fact the
-// driver reports.
+// archil. A fresh VM's sandbox is named dvm-<pool>--<name>, for a person
+// reading Boat's dashboard; a fork takes no name (Boat names it), so a
+// committed VM, and one made from it, is known by its labels alone.
+// Nothing else is kept: Boat holds every fact the driver reports.
 
 const (
 	namePrefix = "dvm-"
