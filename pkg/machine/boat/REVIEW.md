@@ -11,7 +11,9 @@
   refused (409 because another caller started the VM, 429 at the cap) did
   nothing, and a stop then stops the other caller's VM. No answer, a
   canceled call or a 5xx may have resumed it, and is undone.
-  (`TestARefusedResumeIsNotTakenBack`.)
+  (`TestARefusedResumeIsNotTakenBack`.) Boat answers a resume of a
+  running sandbox 202, so two starts at once still can't tell whose resume
+  it was; that race is in `DESIGN.md`.
 - **The guest's argv is exec'd, never run as a shell builtin.**
   `execScript` keeps a shell alive for the pidfile, and a bare `"$@"` there
   ran `echo` and `printf` as dash's builtins (`echo 'a\nb'` printed a

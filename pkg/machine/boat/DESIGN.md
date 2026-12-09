@@ -72,6 +72,12 @@ copy-of-a-copy ones included, and nothing left behind.
   of it and its delete of the old sandbox, and the first has not forked yet.
   The VM's disk is then lost. discobox commits a VM once, and Boat has no
   compare-and-set to close it.
+- **Two starts of one stopped VM at once can't tell whose resume started
+  it.** Boat answers a second resume 202, even of a sandbox already
+  running (seen Dec 8, 2026), so a start that fails after its resume,
+  in its wait or its SSH check, takes the resume back and stops the VM
+  the other start returned. A resume Boat refuses (4xx) is never taken
+  back. discobox starts a VM from one place.
 - **Every driver process installs its own key** on each machine's first
   operation,
   and Boat keeps adding them to the guest's authorized keys, which a commit
