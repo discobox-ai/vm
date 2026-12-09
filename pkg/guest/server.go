@@ -267,7 +267,7 @@ func (s *Server) runSession(conn net.Conn, in *bufio.Reader, req machine.ExecReq
 			case FrameStdinEOF:
 				_ = stdin.Close()
 			case FrameKill:
-				_ = out.send(FrameKilled, killedPayload(killSession(cmd.Process, exited)))
+				_ = out.send(FrameKilled, killedPayload(killSession(func() error { return kill(cmd.Process) }, exited)))
 			}
 		}
 	}()
@@ -278,17 +278,18 @@ func (s *Server) runSession(conn net.Conn, in *bufio.Reader, req machine.ExecReq
 	_ = out.send(FrameExit, exitPayload(exitCode(err)))
 }
 
-// killSession is a session's answer to FrameKill: nil for a process its
-// session reaped (exited is closed once cmd.Wait returns), whether before
-// the kill or within killReap of its failing, since Go releases a reaped process's handle
-// and a kill of it is then an error, not os.ErrProcessDone, on Windows.
-func killSession(p *os.Process, exited <-chan struct{}) error {
+// killSession is a session's answer to FrameKill, killing its process with
+// kill: nil for a process its session reaped (exited is closed once
+// cmd.Wait returns), whether before the kill or within killReap of its
+// failing, since Go releases a reaped process's handle and a kill of it is
+// then an error, not os.ErrProcessDone, on Windows.
+func killSession(kill func() error, exited <-chan struct{}) error {
 	select {
 	case <-exited:
 		return nil
 	default:
 	}
-	err := kill(p)
+	err := kill()
 	if err != nil {
 		// cmd.Wait releases the handle a statement before exited closes:
 		// a process reaped just now is seen as one by waiting a moment.
