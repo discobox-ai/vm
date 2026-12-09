@@ -101,6 +101,8 @@ type fakeAPI struct {
 	// dropCreate makes the next create's sandbox and answers it 503, and
 	// failStdin refuses every write of stdin data after the first.
 	dropCreate, failStdin atomic.Bool
+	// dropFork makes the next fork and answers it 503.
+	dropFork atomic.Bool
 	// emptyFirstPage answers a search's first page empty, with a cursor.
 	emptyFirstPage atomic.Bool
 	// lastCreated is the newest sandbox's creation time (createdAt).
@@ -141,8 +143,10 @@ type fakeSandbox struct {
 	cores       float64
 	memoryMiB   uint64
 	created     time.Time
-	deleted     time.Time
-	listedFrom  time.Time
+	// started is when it last started, zero if it never has.
+	started    time.Time
+	deleted    time.Time
+	listedFrom time.Time
 	// lastListed is the sandbox as the listing shows it while it lags a
 	// delete.
 	lastListed string
@@ -365,6 +369,9 @@ func (s *fakeSandbox) view() map[string]any {
 	}
 	if s.forkedFrom != "" {
 		v["forked_from"] = s.forkedFrom
+	}
+	if !s.started.IsZero() {
+		v["started_at"] = s.started
 	}
 	return v
 }
@@ -609,7 +616,7 @@ func (f *fakeAPI) startSandbox(w http.ResponseWriter, r *http.Request) {
 	case s.status != statusStopped:
 		fail(w, http.StatusConflict, "CONFLICT", "the sandbox is "+s.status)
 	default:
-		s.status = statusRunning
+		s.status, s.started = statusRunning, time.Now()
 		s.applied, s.waiting = s.desired, false
 		s.deaf = f.takeDeaf()
 		s.staleNext = f.staleStarts
@@ -729,6 +736,10 @@ func (f *fakeAPI) forkSandbox(w http.ResponseWriter, r *http.Request) {
 		desired: src.desired, applied: src.applied, rev: src.rev, gateways: map[uint32]string{}, lifecycle: src.lifecycle,
 	}
 	f.sandboxes = append(f.sandboxes, s)
+	if f.dropFork.CompareAndSwap(true, false) {
+		fail(w, http.StatusServiceUnavailable, "UNAVAILABLE", "try again later")
+		return
+	}
 	reply(w, http.StatusAccepted, map[string]string{"id": s.id, "forked_from": src.id, "status": "pending", "toolbox_proxy_url": f.srv.URL + "/toolbox"})
 }
 

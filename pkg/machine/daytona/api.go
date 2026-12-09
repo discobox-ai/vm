@@ -251,9 +251,12 @@ type sandbox struct {
 	MemoryMiB    uint64    `json:"memory_mib"`
 	MemoryMaxMiB *uint64   `json:"memory_max_mib"`
 	Created      time.Time `json:"created_at"`
-	Error        string    `json:"error"`
-	ForkedFrom   string    `json:"forked_from"`
-	ToolboxURL   string    `json:"toolbox_proxy_url"`
+	// Started is when it last started, zero if it never has. It holds
+	// through a stop.
+	Started    time.Time `json:"started_at"`
+	Error      string    `json:"error"`
+	ForkedFrom string    `json:"forked_from"`
+	ToolboxURL string    `json:"toolbox_proxy_url"`
 }
 
 // vcpus is the sandbox's vCPUs: its boot size's cores, two each.

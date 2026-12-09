@@ -1101,9 +1101,7 @@ type Driver interface {
 	// power-off with a machine identity of its own. It is stopped when
 	// Create returns, or, with spec.Start, running as Start leaves it,
 	// attached by Attach (ADR 26-11-23-458), and holding to Start's
-	// promise below; a create whose start fails leaves nothing. A remote
-	// provider hands back a machine running, and a driver for one is
-	// asked to start it. A name the pool
+	// promise below; a create whose start fails leaves nothing. A name the pool
 	// already has, committed or not, is ErrExists; a From the provider no
 	// longer has is ErrNotFound, and a running one is refused; a From on a
 	// driver that does not report Capabilities.Commit, a From or a Forward
@@ -1288,8 +1286,9 @@ type Driver interface {
 	// credential's) is refused. Within the pool and its host the handle is
 	// the authority: who may call it is the embedder's, as the served
 	// allow-list's.
-	// A driver that mints no credential (Capabilities.URLs.Credential unset)
-	// returns ErrUnsupported.
+	// A driver that mints no credential (Capabilities.URLs.Credential unset),
+	// or whose provider revokes none alone, so that its credentials carry no
+	// ID and only expire (daytona), returns ErrUnsupported.
 	RevokeCredential(ctx context.Context, id string) error
 }
 

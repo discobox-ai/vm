@@ -27,6 +27,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/discobox-ai/vm/internal/fsutil"
@@ -262,7 +263,15 @@ func (d *Driver) create(ctx context.Context, spec machine.InstanceSpec, src *san
 	} else {
 		var err error
 		if id, err = d.api.fork(ctx, src.ID, name); err != nil {
-			return machine.Instance{}, fmt.Errorf("daytona: fork %s: %w", spec.From.Name, err)
+			err = fmt.Errorf("daytona: fork %s: %w", spec.From.Name, err)
+			if mayHaveHappened(err) {
+				found, ferr := d.unanswered(context.WithoutCancel(ctx), spec.Name, src.ID)
+				if ferr != nil {
+					return machine.Instance{}, fmt.Errorf("%w (and a sandbox named %s may be left: %w)", err, name, ferr)
+				}
+				*made = found
+			}
+			return machine.Instance{}, err
 		}
 		*made = id
 		// A fork carries none of its source's labels (seen Dec 5, 2026),
@@ -350,6 +359,35 @@ func (d *Driver) create(ctx context.Context, spec machine.InstanceSpec, src *san
 func mayHaveHappened(err error) bool {
 	status, _ := statusOf(err)
 	return status == 0 || status >= 500
+}
+
+// forkSearch bounds a search for a fork Daytona may have made and never
+// answered for: its listing was seen to lag a few seconds.
+var forkSearch = 20 * time.Second
+
+// unanswered is the ID of the VM name's unlabeled fork of src, which a fork
+// that failed may have left, or "" if none shows up within forkSearch. A
+// fork takes no idempotency key, so it is found, not replayed.
+func (d *Driver) unanswered(ctx context.Context, name, src string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, forkSearch+callTimeout)
+	defer cancel()
+	for until := time.Now().Add(forkSearch); ; {
+		left, err := d.leftovers(ctx, name)
+		if err != nil {
+			return "", err
+		}
+		if i := slices.IndexFunc(left, func(sb sandbox) bool { return sb.ForkedFrom == src }); i >= 0 {
+			return left[i].ID, nil
+		}
+		if time.Now().After(until) {
+			return "", nil
+		}
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(d.poll):
+		}
+	}
 }
 
 // read is the VM of a sandbox, as Daytona has it now, with the fence it
@@ -507,23 +545,40 @@ func (d *Driver) listed(ctx context.Context, labels map[string]string) ([]sandbo
 	if err != nil {
 		return nil, err
 	}
-	out := all[:0]
-	for _, sb := range all {
+	fresh := make([]sandbox, len(all))
+	errs := make([]error, len(all))
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, readsAtOnce)
+	for i, sb := range all {
 		if !live(sb) {
+			errs[i] = errGone
 			continue
 		}
-		fresh, err := d.api.sandbox(ctx, sb.ID)
+		slots <- struct{}{}
+		wg.Go(func() {
+			defer func() { <-slots }()
+			fresh[i], errs[i] = d.api.sandbox(ctx, sb.ID)
+		})
+	}
+	wg.Wait()
+	out := all[:0]
+	for i, err := range errs {
 		switch {
-		case isNotFound(err):
-			continue
+		case errors.Is(err, errGone) || isNotFound(err):
 		case err != nil:
 			return nil, err
-		case live(fresh):
-			out = append(out, fresh)
+		case live(fresh[i]):
+			out = append(out, fresh[i])
 		}
 	}
 	return out, nil
 }
+
+// readsAtOnce is how many of a listing's sandboxes are read by ID at a time.
+const readsAtOnce = 8
+
+// errGone marks a listed sandbox that is not read, being deleted.
+var errGone = errors.New("deleted")
 
 // waitListed waits until Daytona's listing of the VM's sandboxes has the
 // sandbox id, live (listed), or does not (!listed).
@@ -998,10 +1053,11 @@ func (d *Driver) Commit(ctx context.Context, inst machine.Instance) (machine.Ins
 	}
 	// From here a commit says where it is, on its fork, read by ID: one
 	// publishing reads the old sandbox, and either deletes it and is
-	// published, or finds it gone and yields. A published fork is removed
-	// only for an older published one, and the others wait while any fork
-	// is publishing, so each commit returns the oldest published fork, the
-	// VM, which nothing removes.
+	// published, or finds it gone and yields. The others wait while any
+	// fork is publishing, so each commit returns the oldest published fork,
+	// the VM. Once the old sandbox may be gone, no commit or recovery
+	// removes a fork that has said publishing, whatever the others' labels
+	// say: only a destroy does.
 	if err := d.api.setLabels(pre, id, withPhase(candidate, phasePublishing)); err != nil {
 		// The write may have been made all the same: the fork is removed
 		// only with the old sandbox read there.
@@ -1027,17 +1083,24 @@ func (d *Driver) Commit(ctx context.Context, inst machine.Instance) (machine.Ins
 	// does, since once that is gone an abandoned fork counts, and a
 	// recovery could take its older disk over this commit's fork. One that
 	// can't be removed fails the commit, the old sandbox still the VM.
+	//
+	// Reading the old sandbox there says nothing of a delete still pending
+	// from one of those commits. So from here this commit keeps its fork
+	// however it fails: it may be the only one left when that delete lands.
 	if err := d.clearLeftovers(pre, inst.Name, sb.ID, id); err != nil {
-		return undo(fmt.Errorf("daytona: commit %s: %w", inst.Name, err))
+		return machine.Instance{}, d.abandon(ctx, id, candidate, fmt.Errorf("daytona: commit %s: %w", inst.Name, err))
 	}
 	// The waits above take time, so both are read again: a VM started since
-	// is not deleted, nor is the old sandbox once the fork is gone, which a
-	// destroy deletes first.
+	// is not deleted, even one stopped again, whose writes the fork lacks;
+	// nor is the old sandbox once the fork is gone, which a destroy deletes
+	// first.
 	switch old, err := d.api.sandbox(pre, sb.ID); {
 	case err != nil && !isNotFound(err):
 		return machine.Instance{}, d.abandon(ctx, id, candidate, fmt.Errorf("daytona: commit %s: read its old sandbox: %w", inst.Name, err))
 	case err == nil && live(old) && old.Status != statusStopped:
-		return undo(fmt.Errorf("daytona: commit needs a stopped VM; %s is %s now", inst.Name, old.Status))
+		return machine.Instance{}, d.abandon(ctx, id, candidate, fmt.Errorf("daytona: commit needs a stopped VM; %s is %s now", inst.Name, old.Status))
+	case err == nil && live(old) && !old.Started.Equal(sb.Started):
+		return machine.Instance{}, d.abandon(ctx, id, candidate, fmt.Errorf("daytona: commit %s: it was started while it was committed", inst.Name))
 	}
 	switch fork, err := d.api.sandbox(pre, id); {
 	case isNotFound(err) || err == nil && !live(fork):
@@ -1046,16 +1109,12 @@ func (d *Driver) Commit(ctx context.Context, inst machine.Instance) (machine.Ins
 		return machine.Instance{}, d.abandon(ctx, id, candidate, fmt.Errorf("daytona: commit %s: read its fork: %w", inst.Name, err))
 	}
 	// The fork is the VM's disk now. One another commit deleted first is
-	// gone all the same. A delete that fails may have been made: the old
-	// sandbox is read again, and if it is still there it is the VM, as it
-	// was, and the commit undoes; if not, or it can't be read, the fork
-	// may be the VM's disk, and is kept, abandoned.
+	// gone all the same. A delete that fails may have been made, or may yet
+	// be, so the fork is kept, abandoned, even with the old sandbox read
+	// there: that one is still the VM until it goes, and the next commit
+	// removes the abandoned fork.
 	if err := d.removeSandbox(pre, sb.ID); err != nil {
-		cause := fmt.Errorf("daytona: commit %s: delete its old sandbox: %w", inst.Name, err)
-		if gone, gerr := d.sourceGone(ctx, sb.ID); gerr == nil && !gone {
-			return undo(cause)
-		}
-		return machine.Instance{}, d.abandon(ctx, id, candidate, cause)
+		return machine.Instance{}, d.abandon(ctx, id, candidate, fmt.Errorf("daytona: commit %s: delete its old sandbox: %w", inst.Name, err))
 	}
 	if err := d.publish(ctx, id, candidate); err != nil {
 		return machine.Instance{}, fmt.Errorf("daytona: commit %s: label its fork %s published: %w (%w)", inst.Name, id, err, ErrCommitInterrupted)
@@ -1068,11 +1127,15 @@ func (d *Driver) Commit(ctx context.Context, inst machine.Instance) (machine.Ins
 	if err != nil {
 		return machine.Instance{}, fmt.Errorf("daytona: commit %s: %w", inst.Name, err)
 	}
+	// Another commit may have deleted the old sandbox too, and its fork be
+	// older, so the VM. This one's is left, published: it is a fork certain
+	// to hold the disk, which only a destroy removes.
 	if vm.ID == id {
 		return d.read(ctx, id, inst.Name, fence)
 	}
-	// Another commit deleted the old sandbox too, and its fork is older.
-	return d.leaveFor(ctx, inst.Name, id, candidate, vm, fence)
+	out := d.instance(inst.Name, vm)
+	out.Egress = fence
+	return out, nil
 }
 
 // sourceGone reads the old sandbox src by ID, trying a few times, and
@@ -1114,9 +1177,9 @@ func (d *Driver) publish(ctx context.Context, id string, candidate map[string]st
 	return err
 }
 
-// abandon ends a commit that keeps its fork because it could not tell
-// whether the old sandbox is still there: the fork may be the VM's only
-// disk, so it is not removed, but its commit is over, so it is labeled
+// abandon ends a commit that keeps its fork, which may be, or may become,
+// the VM's only disk: it could not tell whether the old sandbox is still
+// there, or a delete of that one may be pending. The fork is not removed, but its commit is over, so it is labeled
 // abandoned (tried a few times). While the old sandbox stands, an
 // abandoned fork never counts, no election picks it (commitWinner), and no
 // commit waits on it (awaitPublished), so a failed commit never blocks a
@@ -1176,11 +1239,11 @@ func (d *Driver) clearLeftovers(ctx context.Context, name, src, own string) erro
 // recoverCommit finishes a commit of the VM name that was interrupted
 // after it deleted the sandbox it forked (ErrCommitInterrupted): the
 // oldest publishing or abandoned fork, one its commit fully prepared and no
-// longer removes, is published, as the commit would have, the others are
-// marked yielded and removed, and it is returned, committed. A
-// candidate is never published here: its commit may still be preparing
-// it. A commit still running alongside settles on the same fork, the
-// oldest published.
+// longer removes, is published, as the commit would have, and returned,
+// committed. The others are left as they are: any of them may be the fork
+// of the commit that deleted the old sandbox. A candidate is never published
+// here: its commit may still be preparing it. A commit still running
+// alongside settles on the oldest published fork.
 func (d *Driver) recoverCommit(ctx context.Context, name string) (machine.Instance, error) {
 	all, err := d.listed(ctx, d.poolLabels(name))
 	if err != nil {
@@ -1194,11 +1257,6 @@ func (d *Driver) recoverCommit(ctx context.Context, name string) (machine.Instan
 	vm := cut[0]
 	if err := d.publish(ctx, vm.ID, vm.Labels); err != nil {
 		return machine.Instance{}, fmt.Errorf("daytona: commit %s: recover it: label %s published: %w (%w)", name, vm.ID, err, ErrCommitInterrupted)
-	}
-	for _, sb := range cut[1:] {
-		if err := d.api.setLabels(ctx, sb.ID, withPhase(sb.Labels, phaseYielded)); err == nil {
-			_ = d.removeSandbox(ctx, sb.ID)
-		}
 	}
 	fence, err := d.fence(ctx, vm.ID)
 	if err != nil {
@@ -1286,10 +1344,9 @@ func (d *Driver) awaitPublished(ctx context.Context, name, src, own string) (san
 	}
 }
 
-// leaveFor returns vm, the VM, and removes the commit's own fork, marked
-// yielded first so it is never the VM. A fork whose removal fails is left
-// for Destroy: the VM is vm all the same, by name too, as a yielded fork,
-// or a published one of an earlier generation, is never picked (vms).
+// leaveFor returns vm, the VM, and removes the commit's own fork, a
+// candidate, marked yielded first so one whose removal fails is removed by
+// the next commit or a destroy.
 func (d *Driver) leaveFor(ctx context.Context, name, own string, ownLabels map[string]string, vm sandbox, fence *machine.Egress) (machine.Instance, error) {
 	if err := d.api.setLabels(ctx, own, withPhase(ownLabels, phaseYielded)); err == nil {
 		_ = d.removeSandbox(ctx, own)
@@ -1378,15 +1435,13 @@ func (d *Driver) bowOut(ctx context.Context, name, src, own string, candidate ma
 }
 
 // yield ends a commit whose fork is publishing and which then found the old
-// sandbox src already deleted: its fork is marked yielded, so it is never
-// taken for the VM, and removed once the VM, the oldest published fork, is
-// known. If none is known, the fork is labeled publishing again, as it was,
-// and kept: a recovery may have published it before the yielded label
-// replaced that one, so it may be the VM's only disk, whatever the other
-// forks' labels do not say. It is fully prepared, so recovery publishes it
-// (recoverCommit), and if another fork is published it is cut and removed
-// with the rest. It is never picked as the VM over a settled one (vms). A
-// destroy of the VM removes it, as it was listed before it was publishing.
+// sandbox src already deleted: its fork is marked yielded, so it is not
+// taken for the VM and no commit waits on it, and the VM, the oldest
+// published fork, is returned. The fork is not removed: a recovery may have
+// published it before the yielded label replaced that one. If no VM is
+// known, it is labeled publishing again, so recovery can publish it
+// (recoverCommit). A destroy removes it, as it was listed before it was
+// publishing.
 func (d *Driver) yield(ctx context.Context, name, src, own string, candidate map[string]string, fence *machine.Egress) (machine.Instance, error) {
 	if err := d.api.setLabels(ctx, own, withPhase(candidate, phaseYielded)); err != nil {
 		return machine.Instance{}, fmt.Errorf("daytona: commit %s: label its fork yielded: %w", name, err)
@@ -1399,7 +1454,9 @@ func (d *Driver) yield(ctx context.Context, name, src, own string, candidate map
 		}
 		return machine.Instance{}, fmt.Errorf("daytona: commit %s: %w; its fork %s is kept", name, err, own)
 	}
-	return d.leaveFor(ctx, name, own, candidate, vm, fence)
+	inst := d.instance(name, vm)
+	inst.Egress = fence
+	return inst, nil
 }
 
 // Upgrade is refused: the driver lists no data volume to keep across one.

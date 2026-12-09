@@ -584,9 +584,10 @@ func (c *commitRace) run(t *testing.T, n int) ([]machine.Instance, []error) {
 	return got, errs
 }
 
-// want checks every commit returned the fork id, that it alone is left,
-// holding the VM's disk, and that the VM by name is it.
-func (c *commitRace) want(t *testing.T, got []machine.Instance, errs []error, id string) {
+// want checks every commit returned the fork id, that it and the forks kept
+// beside it are all that is left, each holding the VM's disk, and that the
+// VM by name is it.
+func (c *commitRace) want(t *testing.T, got []machine.Instance, errs []error, id string, kept ...string) {
 	t.Helper()
 	for i, err := range errs {
 		if err != nil {
@@ -608,8 +609,11 @@ func (c *commitRace) want(t *testing.T, got []machine.Instance, errs []error, id
 		}
 	}
 	c.f.mu.Unlock()
-	if len(live) != 1 || live[0] != id {
-		t.Fatalf("left %v, want %s alone", live, id)
+	wanted := append([]string{id}, kept...)
+	slices.Sort(live)
+	slices.Sort(wanted)
+	if !slices.Equal(live, wanted) {
+		t.Fatalf("left %v, want %s and %v", live, id, kept)
 	}
 	if found, err := c.d.Instance(t.Context(), "a"); err != nil || found.ID != id {
 		t.Fatalf("the VM is %+v, %v, want %s", found, err, id)
@@ -693,7 +697,7 @@ func TestAYieldThatSeesNothingPublishedKeepsItsForkForRecovery(t *testing.T) {
 	if err != nil || inst.ID != older {
 		t.Fatalf("recover: %+v, %v, want %s, the older fork", inst, err, older)
 	}
-	c.want(t, []machine.Instance{inst}, []error{nil}, older)
+	c.want(t, []machine.Instance{inst}, []error{nil}, older, c.forks(2)[1])
 }
 
 // TestACommitThatGivesWayAfterPublishingKeepsItsFork is the ordering the
@@ -704,7 +708,7 @@ func TestAYieldThatSeesNothingPublishedKeepsItsForkForRecovery(t *testing.T) {
 func TestACommitThatGivesWayAfterPublishingKeepsItsFork(t *testing.T) {
 	for range 3 {
 		c := newCommitRace(t)
-		newerRead, newerPublished := newGate(), newGate()
+		newerRead, olderElected, newerPublished := newGate(), newGate(), newGate()
 		c.f.holdLabels = func(id string) {
 			if id == c.forks(1)[0] {
 				newerRead.wait()
@@ -715,14 +719,16 @@ func TestACommitThatGivesWayAfterPublishingKeepsItsFork(t *testing.T) {
 			switch {
 			case step == "read" && fork == forks[1]:
 				newerRead.open()
+				olderElected.wait()
 			case step == "published" && fork == forks[1]:
 				newerPublished.open()
 			case step == "elected" && fork == forks[0]:
+				olderElected.open()
 				newerPublished.wait()
 			}
 		}
 		got, errs := c.run(t, 2)
-		c.want(t, got, errs, c.forks(2)[1])
+		c.want(t, got, errs, c.forks(2)[1], c.forks(2)[0])
 	}
 }
 
@@ -769,85 +775,60 @@ func TestThreeCommitsReturnThePublishedFork(t *testing.T) {
 			}
 		}
 		got, errs := c.run(t, 3)
-		c.want(t, got, errs, c.forks(3)[2])
+		c.want(t, got, errs, c.forks(3)[2], c.forks(3)[0], c.forks(3)[1])
 	}
 }
 
 // TestTwoCommitsThatBothPublishSettleOnOne: two commits that both read the
-// old sandbox before either deletes it both delete it. The newer removes
-// its fork for the older, both return the older, and a commit of the VM
-// after returns the fork the VM is by name. With the newer fork's delete
-// refused, it is left, yielded, and the VM is still the older, then the
-// later commit's fork.
+// old sandbox before either deletes it both delete it. Both return the older
+// fork, the newer is left, published, and a commit of the VM after returns
+// the fork the VM is by name. A destroy removes them all.
 func TestTwoCommitsThatBothPublishSettleOnOne(t *testing.T) {
-	for _, failCleanup := range []bool{false, true} {
-		t.Run(fmt.Sprintf("cleanup fails %v", failCleanup), func(t *testing.T) {
-			c := newCommitRace(t)
-			// The older fork's labels are held until the newer has read the
-			// old sandbox, so the newer elects itself; then the older elects
-			// itself as the older, and reads the old sandbox too. Both wait
-			// at the read until both have made it, then both delete it.
-			newerRead := newGate()
-			bothRead := meet(2)
-			c.f.holdLabels = func(id string) {
-				if id == c.forks(1)[0] {
-					newerRead.wait()
-				}
-			}
-			commitStep = func(step, fork string) {
-				if step != "read" {
-					return
-				}
-				if fork == c.forks(2)[1] {
-					newerRead.open()
-				}
-				bothRead()
-			}
-			if failCleanup {
-				c.f.failDelete = func(id string) bool { return id == c.forks(2)[1] }
-			}
-			got, errs := c.run(t, 2)
-			older, newer := c.forks(2)[0], c.forks(2)[1]
-			if failCleanup {
-				for i, err := range errs {
-					if err != nil || got[i].ID != older {
-						t.Fatalf("commit %d: %s, %v, want %s", i, got[i].ID, err, older)
-					}
-				}
-				c.f.mu.Lock()
-				phase := ""
-				for _, s := range c.f.sandboxes {
-					if s.id == newer {
-						phase = s.labels[labelCommit]
-					}
-				}
-				c.f.mu.Unlock()
-				if phase != phaseYielded {
-					t.Fatalf("the newer fork, its delete refused, is %q, want %q", phase, phaseYielded)
-				}
-				if found, err := c.d.Instance(t.Context(), "a"); err != nil || found.ID != older {
-					t.Fatalf("the VM is %+v, %v, want %s", found, err, older)
-				}
-			} else {
-				c.want(t, got, errs, older)
-			}
-			commitStep = func(_, _ string) {}
-			c.f.holdLabels = nil
-			vm, err := c.d.Instance(t.Context(), "a")
-			if err != nil {
-				t.Fatal(err)
-			}
-			next, err := c.d.Commit(t.Context(), vm)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if found, err := c.d.Instance(t.Context(), "a"); err != nil || found.ID != next.ID {
-				t.Fatalf("the VM after a second commit is %+v, %v, want %s, the commit's", found, err, next.ID)
-			}
-			if all, err := c.d.Instances(t.Context()); err != nil || len(all) != 1 || all[0].ID != next.ID {
-				t.Fatalf("instances after a second commit: %+v, %v, want %s alone", all, err, next.ID)
-			}
-		})
+	c := newCommitRace(t)
+	// The older fork's labels are held until the newer has read the old
+	// sandbox, so the newer elects itself; then the older elects itself as
+	// the older, and reads the old sandbox too. Both wait at the read until
+	// both have made it, then both delete it.
+	newerRead := newGate()
+	bothRead := meet(2)
+	c.f.holdLabels = func(id string) {
+		if id == c.forks(1)[0] {
+			newerRead.wait()
+		}
+	}
+	commitStep = func(step, fork string) {
+		if step != "read" {
+			return
+		}
+		if fork == c.forks(2)[1] {
+			newerRead.open()
+		}
+		bothRead()
+	}
+	got, errs := c.run(t, 2)
+	older, newer := c.forks(2)[0], c.forks(2)[1]
+	c.want(t, got, errs, older, newer)
+	commitStep = func(_, _ string) {}
+	c.f.holdLabels = nil
+	vm, err := c.d.Instance(t.Context(), "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, err := c.d.Commit(t.Context(), vm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if found, err := c.d.Instance(t.Context(), "a"); err != nil || found.ID != next.ID {
+		t.Fatalf("the VM after a second commit is %+v, %v, want %s, the commit's", found, err, next.ID)
+	}
+	if all, err := c.d.Instances(t.Context()); err != nil || len(all) != 1 || all[0].ID != next.ID {
+		t.Fatalf("instances after a second commit: %+v, %v, want %s alone", all, err, next.ID)
+	}
+	if err := c.d.Destroy(t.Context(), next); err != nil {
+		t.Fatal(err)
+	}
+	if left := c.f.liveIDs(); len(left) != 0 {
+		t.Fatalf("left after a destroy: %v", left)
 	}
 }
 
@@ -1208,39 +1189,44 @@ func TestALosingForkLeftBehindDoesNotBlockTheVM(t *testing.T) {
 	c.want(t, []machine.Instance{inst}, []error{nil}, inst.ID)
 }
 
-// TestARefusedDeleteOfTheOldSandboxUndoesTheCommit: a commit whose delete
-// of the old sandbox is refused, the old sandbox read there after, undoes:
-// its fork is removed, the VM is still the old sandbox, and the next
-// commit is not held up.
-func TestARefusedDeleteOfTheOldSandboxUndoesTheCommit(t *testing.T) {
-	c := newCommitRace(t)
-	ctx := t.Context()
-	c.f.mu.Lock()
-	c.f.failDelete = func(id string) bool { return id == c.inst.ID }
-	c.f.mu.Unlock()
-	if _, err := c.d.Commit(ctx, c.inst); err == nil || !strings.Contains(err.Error(), "delete its old sandbox") {
-		t.Fatalf("a commit whose delete of the old sandbox is refused: %v", err)
+// TestAFailedDeleteOfTheOldSandboxKeepsTheFork: a delete that fails may yet
+// land, so the commit keeps its fork, abandoned. With the old sandbox still
+// there it is the VM, and the next commit removes the fork; if the delete
+// lands after all, the fork holds the disk and is recovered.
+func TestAFailedDeleteOfTheOldSandboxKeepsTheFork(t *testing.T) {
+	for _, landsLate := range []bool{false, true} {
+		t.Run(fmt.Sprintf("lands late %v", landsLate), func(t *testing.T) {
+			c := newCommitRace(t)
+			ctx := t.Context()
+			c.f.mu.Lock()
+			c.f.failDelete = func(id string) bool { return id == c.inst.ID }
+			c.f.mu.Unlock()
+			if _, err := c.d.Commit(ctx, c.inst); err == nil || !strings.Contains(err.Error(), "delete its old sandbox") {
+				t.Fatalf("a commit whose delete of the old sandbox fails: %v", err)
+			}
+			c.f.mu.Lock()
+			c.f.failDelete = nil
+			c.f.mu.Unlock()
+			fork := c.forks(1)[0]
+			if left := c.f.liveIDs(); !slices.Contains(left, fork) {
+				t.Fatalf("left %v, want the fork %s kept", left, fork)
+			}
+			if found, err := c.d.Instance(ctx, "a"); err != nil || found.ID != c.inst.ID {
+				t.Fatalf("the VM: %+v, %v, want the old sandbox %s", found, err, c.inst.ID)
+			}
+			if landsLate {
+				c.f.set(c.inst.ID, func(s *fakeSandbox) { s.status = statusDeleted })
+			}
+			inst, err := c.d.Commit(ctx, c.inst)
+			if err != nil {
+				t.Fatalf("the next commit: %v", err)
+			}
+			if landsLate && inst.ID != fork {
+				t.Fatalf("recovered %s, want the fork %s", inst.ID, fork)
+			}
+			c.want(t, []machine.Instance{inst}, []error{nil}, inst.ID)
+		})
 	}
-	c.f.mu.Lock()
-	c.f.failDelete = nil
-	var left []string
-	for _, s := range c.f.sandboxes {
-		if s.forkedFrom == c.inst.ID && s.status != statusDeleted {
-			left = append(left, s.id)
-		}
-	}
-	c.f.mu.Unlock()
-	if len(left) != 0 {
-		t.Fatalf("forks left after the undo: %v", left)
-	}
-	if found, err := c.d.Instance(ctx, "a"); err != nil || found.ID != c.inst.ID {
-		t.Fatalf("the VM after the undo: %+v, %v, want the old sandbox %s", found, err, c.inst.ID)
-	}
-	inst, err := c.d.Commit(ctx, c.inst)
-	if err != nil {
-		t.Fatalf("the next commit: %v", err)
-	}
-	c.want(t, []machine.Instance{inst}, []error{nil}, inst.ID)
 }
 
 // TestAnAbandonedForkARecoveryPublishedIsStillTheVM is the schedule the
@@ -1324,7 +1310,7 @@ func TestAnAbandonedForkARecoveryPublishedIsStillTheVM(t *testing.T) {
 	if inst, err = e.Commit(ctx, found); err != nil || inst.ID != older {
 		t.Fatalf("recover again: %+v, %v, want %s", inst, err, older)
 	}
-	c.want(t, []machine.Instance{inst}, []error{nil}, older)
+	c.want(t, []machine.Instance{inst}, []error{nil}, older, c.forks(2)[1])
 }
 
 // TestTheVMIsTheLatestSettledSandbox: of a VM's sandboxes, a fork not yet

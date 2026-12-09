@@ -66,14 +66,20 @@ version's.
   Daytona keeps 8 MiB of a process's output; past that it skips ahead and
   says so only in a `warning` event, which fails the process. Ignoring that
   event is a short output reported as success.
-- **A fork that has been publishing is never removed because of what other
-  forks' labels do not say.** Any label write can land after a recovery's,
-  so a fork reading yielded, or none reading published, shows nothing about
-  where the disk is. Only a candidate, which no recovery publishes, goes on
-  that inference (`bowOut`, `TestALateYieldKeepsTheForkARecoveryPublished`).
+- **A fork that has said publishing is never removed once the old sandbox
+  may be gone**, by a commit or a recovery, whatever other forks' labels say
+  or do not say. Any label write can land after another's, so each commit
+  that removed its fork for another's has had an ordering where both went.
+  Only a candidate, which no recovery publishes, is removed then (`bowOut`).
+  A leftover stopped fork is the destroy's.
+- **A delete that fails may still land.** Never remove the fork because the
+  old sandbox reads as there after its delete failed. And after
+  `clearLeftovers`, which removes forks kept for such a delete, a commit
+  never removes its own, however it fails
+  (`TestACommitThatClearedAForkKeepsItsOwn`).
 - **A failed commit never blocks a later one.** A commit that keeps its
-  fork, because it couldn't read the old sandbox, or because its delete of
-  the old sandbox failed and the old sandbox is gone or can't be read,
+  fork, because it couldn't read the old sandbox, because its delete of
+  the old sandbox failed, or because it failed after `clearLeftovers`,
   labels it `abandoned`. One whose undo can't remove its fork, and a
   losing one that can't remove its own (`giveWay`), label it `yielded`,
   since that fork may not be fully prepared and must never count. While the old
@@ -84,7 +90,7 @@ version's.
   (`TestAFailedCommitLeavesTheVMCommittable`,
   `TestAnUndoThatCantRemoveItsForkLeavesTheVMCommittable`,
   `TestALosingForkLeftBehindDoesNotBlockTheVM`,
-  `TestARefusedDeleteOfTheOldSandboxUndoesTheCommit`).
+  `TestAFailedDeleteOfTheOldSandboxKeepsTheFork`).
   Every way for a commit to fail and keep its fork labels it one of these
   ways, or every later commit of the VM gives way to it and fails. Only if
   that label write fails too is the fork left as it was, and the error
