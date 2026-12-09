@@ -79,5 +79,6 @@ func TestConformanceFakeAPI(t *testing.T) {
 		Timeout:    30 * time.Second,
 		ScratchDir: "/var/lib",
 		HostGuest:  "the fake Boat's guest is a process on this host, on its network and its mounts",
+		URLClient:  f.edge.Client(),
 	})
 }

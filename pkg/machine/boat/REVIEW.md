@@ -38,3 +38,15 @@
   (`TestACloseWhoseKillFailsSaysSoEveryTime`).
 - **A handed-out machine holds no connection between calls** (root
   `REVIEW.md`): every operation dials, and `Attach` reads Boat alone.
+- **The service's URL is a secret, and the same for every caller.** It
+  holds the port's token, which Boat neither expires nor revokes alone, so
+  no error, log line or test message may hold it (`hostedToken`'s errors
+  name what is wrong, never the URL), and the service listens on the
+  guest's loopback alone, so the token is the only way in
+  (`TestServiceGivesTheSharedPortToken`).
+- **A commit or a copy must not carry the port's token.** The owner
+  accepted a shared token on the premise that a commit retires it; a fork
+  that answers its source's token would open every copy to whoever held
+  the original's URL. `machinetest` credentialed-url asks a committed VM
+  and a copy of it for theirs; a fake that carries tokens to a fork, or a
+  driver that copies hosted ports into one, fails there.

@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -96,6 +97,12 @@ func (*Driver) Capabilities() machine.Capabilities {
 		// A committed VM is a fork of its stopped sandbox, and a copy a
 		// fork of that (Commit).
 		Commit: true,
+		// The service is at its port's hosted URL, which answers only the
+		// port's token, in the URL: the same for every caller and call, with
+		// no expiry, and revoked by no handle (Service; ADR 26-12-08-916).
+		// Sandboxes have no path to each other's services, so a peer
+		// reaches one there too.
+		URLs: machine.URLCapabilities{Ingress: machine.URLAlways, Pool: machine.URLAlways, Credential: true, Shared: true},
 	}
 }
 
@@ -936,19 +943,65 @@ func (*Driver) RevokeKey(context.Context, machine.Key) error {
 }
 
 // Listen is where a guest's service listens: on the guest's loopback, at
-// the service's port. No URL reaches it yet (Capabilities.URLs), and Boat
-// gives a sandbox a public address (its SSH server's), so a service on
-// every address could be reached from the internet with no credential.
+// the service's port. Boat relays the port's hosted URL to it there
+// (Service), and a sandbox has a public address (its SSH server's), so a
+// service on every address could be reached from the internet with no
+// token.
 func (*Driver) Listen(context.Context, machine.Instance) (string, error) {
 	return fmt.Sprintf("tcp:127.0.0.1:%d", guest.ServicePort), nil
 }
 
-// Service is an instance's, with no URL: the driver gives none yet.
+// Service hosts guest.ServicePort (POST .../host) and gives its URL, as the
+// ingress URL and the pool URL both, since sandboxes have no path to each
+// other. Boat's edge answers it only with the port's token, in the URL's
+// _token, and relays it to the guest's loopback (Listen). The token is the
+// port's: Boat gives the same one at every call, to every caller, with no
+// expiry, and revokes none alone, so the credential is shared
+// (URLCapabilities.Shared), with no ID and no Expires. It ends with the
+// sandbox: a destroy deletes it, and a commit deletes it for a fork with
+// URLs of its own (ADR 26-12-08-916). The URL is a secret, so no error
+// holds it.
 func (d *Driver) Service(ctx context.Context, inst machine.Instance) (machine.Service, error) {
-	if _, err := d.sandboxOf(ctx, inst); err != nil {
+	sb, err := d.sandboxOf(ctx, inst)
+	if err != nil {
 		return machine.Service{}, fmt.Errorf("boat: %s's service: %w", inst.Name, err)
 	}
-	return machine.Service{}, nil
+	h, err := d.api.host(ctx, sb.ID, guest.ServicePort)
+	if err != nil {
+		return machine.Service{}, fmt.Errorf("boat: %s's service: host port %d: %w", inst.Name, guest.ServicePort, err)
+	}
+	token, err := hostedToken(h)
+	if err != nil {
+		return machine.Service{}, fmt.Errorf("boat: %s's service: %w", inst.Name, err)
+	}
+	return machine.Service{IngressURL: h.URL, PoolURL: h.URL, Credential: &machine.Credential{Token: token}}, nil
+}
+
+// tokenParam is the query parameter of a hosted URL that holds its port's
+// token.
+const tokenParam = "_token"
+
+// hostedToken is the token in a hosted port's URL, refusing a URL that is
+// not https, a port Boat serves with no token (public), and one not
+// relayed to the guest's loopback, where the service listens. Its errors
+// never hold the URL.
+func hostedToken(h hosted) (string, error) {
+	u, err := url.Parse(h.URL)
+	switch {
+	case err != nil || u.Scheme != "https" || u.Host == "":
+		return "", errors.New("the port's hosted URL is not https")
+	case !h.Protected || h.Access != "private":
+		return "", errors.New("the port is hosted with no token (public)")
+	case !h.Localhost:
+		return "", errors.New("the port is hosted without a relay to the guest's loopback")
+	}
+	// The token as the URL writes it, which a holder finds there
+	// (machine.Credential.Check).
+	token := u.Query().Get(tokenParam)
+	if token == "" || !strings.Contains(h.URL, token) {
+		return "", fmt.Errorf("the port's hosted URL holds no %s as written", tokenParam)
+	}
+	return token, nil
 }
 
 // Reach is ErrUnsupported: the driver holds no pool's boundary
@@ -957,9 +1010,12 @@ func (*Driver) Reach(context.Context, machine.Instance) (machine.Reach, error) {
 	return machine.Reach{}, fmt.Errorf("boat: a pool with a host: %w", machine.ErrUnsupported)
 }
 
-// RevokeCredential is ErrUnsupported: the driver mints no credential.
+// RevokeCredential is ErrUnsupported: Boat's port token is the port's, one
+// for every caller, and Boat revokes none alone, so Service's credentials
+// carry no ID (ADR 26-12-08-916). A destroy and a commit still leave none
+// honored: the sandbox they name goes.
 func (*Driver) RevokeCredential(context.Context, string) error {
-	return fmt.Errorf("boat: the driver mints no credential: %w", machine.ErrUnsupported)
+	return fmt.Errorf("boat: Boat revokes no single port token, so a credential lasts as its machine does: %w", machine.ErrUnsupported)
 }
 
 // SetEgress is ErrUnsupported: the driver holds no fence yet.

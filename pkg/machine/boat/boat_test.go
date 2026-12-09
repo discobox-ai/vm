@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -581,5 +582,76 @@ func TestARefusedCreateLooksForNothing(t *testing.T) {
 	}
 	if lists := f.requestsTo(http.MethodGet, "/sandboxes"); len(lists) != 0 {
 		t.Fatalf("a refused create read %d listings", len(lists))
+	}
+}
+
+// hostedToken takes the token of a private port relayed to the guest's
+// loopback at an https URL, as Boat answers one, and refuses any other
+// answer without naming its URL, which holds the token.
+func TestHostedTokenTakesOnlyAPrivateHTTPSPort(t *testing.T) {
+	const token = "tok3n"
+	ok := hosted{URL: "https://swift-otter-9021-7302.on.boat.dev?_token=" + token, Protected: true, Access: "private", Localhost: true}
+	if got, err := hostedToken(ok); err != nil || got != token {
+		t.Fatalf("hostedToken(%+v) = %q, %v; want %q", ok, got, err, token)
+	}
+	for what, h := range map[string]hosted{
+		"http":         {URL: "http://swift-otter-9021-7302.on.boat.dev?_token=" + token, Protected: true, Access: "private", Localhost: true},
+		"public":       {URL: "https://swift-otter-9021-7302.on.boat.dev", Access: "public", Localhost: true},
+		"no token":     {URL: "https://swift-otter-9021-7302.on.boat.dev", Protected: true, Access: "private", Localhost: true},
+		"not loopback": {URL: ok.URL, Protected: true, Access: "private"},
+		"encoded":      {URL: "https://swift-otter-9021-7302.on.boat.dev?_token=a%2Bb", Protected: true, Access: "private", Localhost: true},
+	} {
+		_, err := hostedToken(h)
+		if err == nil {
+			t.Errorf("%s: hostedToken(%+v) took it", what, h)
+		} else if strings.Contains(err.Error(), "on.boat.dev") || strings.Contains(err.Error(), token) {
+			t.Errorf("%s: an error that holds the URL: %v", what, err)
+		}
+	}
+}
+
+// Service gives the port's hosted URL, as both URLs, with its token in the
+// URL as the shared credential: the same at every call, with no ID and no
+// expiry; and asks Boat to relay the port to the guest's loopback, where
+// Listen has the service.
+func TestServiceGivesTheSharedPortToken(t *testing.T) {
+	f := newFakeAPI(t, t.TempDir())
+	d := f.driver(t, "p")
+	ctx := context.Background()
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := d.Service(ctx, inst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := first.Credential
+	switch {
+	case c == nil || !c.InURL() || c.ID != "" || !c.Expires.IsZero():
+		t.Fatalf("a credential of %+v: want one in the URL with no ID and no expiry", c)
+	case first.IngressURL == "" || first.PoolURL != first.IngressURL:
+		t.Fatalf("a service of ingress %q and pool %q: want one URL for both", first.IngressURL, first.PoolURL)
+	case c.Check(first.IngressURL, first.PoolURL) != nil:
+		t.Fatalf("a credential its URLs can't carry: %v", c.Check(first.IngressURL, first.PoolURL))
+	}
+	again, err := d.Service(ctx, inst)
+	if err != nil || again.IngressURL != first.IngressURL || again.Credential == nil || *again.Credential != *c {
+		t.Fatalf("a second Service: %v, %v; want the first's URL and credential", again.Credential != nil, err)
+	}
+	f.mu.Lock()
+	hosts := slices.Clone(f.hosts)
+	f.mu.Unlock()
+	if want := []fakeHost{{7302, true}, {7302, true}}; !slices.Equal(hosts, want) {
+		t.Fatalf("hosted %+v: want port 7302 relayed to the guest's loopback, at each call", hosts)
+	}
+	if listen, err := d.Listen(ctx, inst); err != nil || listen != "tcp:127.0.0.1:7302" {
+		t.Fatalf("Listen: %q, %v; want the guest's loopback", listen, err)
+	}
+	if err := d.RevokeCredential(ctx, "any"); !errors.Is(err, machine.ErrUnsupported) {
+		t.Fatalf("RevokeCredential: %v, want ErrUnsupported", err)
+	}
+	if err := d.Destroy(ctx, inst); err != nil {
+		t.Fatal(err)
 	}
 }
