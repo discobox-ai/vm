@@ -30,9 +30,8 @@ embeds `pkg/engine` as a library.
 > [docs/drivers/docker.md](docs/drivers/docker.md)). The `archil` driver
 > passes the conformance suite against Archil itself (see
 > [docs/drivers/archil.md](docs/drivers/archil.md)).
-> The `boat` driver passes the conformance suite against a fake of Boat's
-> API, with no egress fence or URLs yet (see
-> [docs/drivers/boat.md](docs/drivers/boat.md)).
+> The `boat` driver passes the conformance suite against Boat itself, with
+> no egress fence or URLs yet (see [docs/drivers/boat.md](docs/drivers/boat.md)).
 
 List the drivers compiled into the current binary, then select one with the
 global `--driver` flag (or `DISCO_VM_DRIVER`):

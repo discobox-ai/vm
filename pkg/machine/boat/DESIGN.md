@@ -7,7 +7,9 @@ persistent Ubuntu VMs. It runs on every host OS: the hypervisor is Boat's
 (Proposed) records the decisions; this file records how they are carried
 out. Statements about Boat are from its OpenAPI document and docs (read
 Dec 8, 2026), except those marked as seen on Boat, which were checked live
-on Dec 8, 2026.
+on Dec 8, 2026. `TestConformance` passed on Boat itself on Dec 8, 2026
+(a free trial, 808 s): every subtest it runs, the commit, copy, and
+copy-of-a-copy ones included, and nothing left behind.
 
 ## How a VM is kept
 

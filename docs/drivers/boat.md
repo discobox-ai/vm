@@ -15,10 +15,10 @@ makes and installs at every start.
    created from it runs.
 
 Status: started on Dec 8, 2026. Create, start, stop, exec, copies, and
-commit as a fork are done, and pass the conformance suite against a fake of
-Boat's API; by hand on Boat itself, SSH, `sudo`, systemd, a stop, and a fork
-that keeps its files once its source is deleted. Egress fences and URLs are
-not done (below). See
+commit as a fork are done. The conformance suite passes against Boat itself
+(Dec 8, 2026, a free trial, 808 s: every subtest it runs, nothing left
+behind) and against a fake of Boat's API. Egress fences and URLs are not
+done (below). See
 [pkg/machine/boat/DESIGN.md](../../pkg/machine/boat/DESIGN.md) for what it
 does, what was seen on Boat, and what is not done, and ADR
 [26-12-08-916](../adr/26-12-08-916-a-boat-vm-is-a-sandbox-its-labels-name-and-its-guest-is-reached-over-ssh.md).
