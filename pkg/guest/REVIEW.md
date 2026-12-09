@@ -45,3 +45,13 @@
   sending side, drains until the client hangs up (`relayDrain` at most),
   and closes then. A relay test whose process returned at once lost its
   `FrameError` on Windows CI alone (vm#244).
+- **`FrameExit` and `FrameError` promise the process no longer runs.** The
+  client's `Close` is nil after either without a kill, so a sender that
+  cannot promise it (the relay, after its machine's `Wait` failed) closes
+  the process first and sends a `FrameKilled` with the close's error before
+  the end frame. A new sender of either frame keeps that promise.
+- **Nothing `Close` waits on is unbounded.** Its kill shares the session's
+  send lock with stdin, and a guest that stops reading the session (its
+  process not reading stdin) holds a `Write` there for good: the first
+  version of `FrameKill` sent under that lock before `killWait` started,
+  and hung `Close`, and with it a cancelled `machine.Run`, for ever.

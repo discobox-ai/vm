@@ -13,7 +13,7 @@ protocol from its machine (`guest.Relay`) to other processes:
 | endpoint | purpose |
 |---|---|
 | `GET /v1/health`, `GET /v1/info` | readiness, OS/arch/hostname |
-| `POST /v1/exec` | upgrades to a framed stream: stdin, stdout, stderr, exit; a request for a terminal is refused (ADR 26-12-03-648) |
+| `POST /v1/exec` | upgrades to a framed stream: stdin, stdout, stderr, exit, and a kill and its answer; a request for a terminal is refused (ADR 26-12-03-648) |
 | `GET`/`PUT /v1/files` | tar out of and into the guest |
 | `POST /v1/shutdown` | orderly power-off or reboot |
 
@@ -29,6 +29,22 @@ client's `Wait`; an older client reads the code as part of the message, and
 the agent sends none. Other errors after streaming starts remain stream
 errors. Relay health calls the machine's `Info`, so an unreachable or stale
 machine does not read as healthy.
+
+An exec's `Close` says whether the process is gone (ADR 26-12-09-731): the
+client sends `FrameKill`, and the agent answers `FrameKilled` with
+`os.Process.Kill`'s result, an exited process being gone (on Windows, which
+refuses to terminate one exited and not yet reaped, its handle is asked).
+`FrameExit` and `FrameError` promise the process no longer runs, so a
+`Close` after either is nil with no kill. The client waits for the answer
+up to `killWait` (45 s), sending the kill and reading the frames itself when
+no `Wait` is; a stream that broke first, or no answer, is an error. The
+relay answers `FrameKill` with its machine's `Close`, and when its
+machine's `Wait` fails it closes the process before its `FrameError`,
+sending a `FrameKilled` with the error first if that close failed. The
+agent and the relay say they answer with `Disco-Vm-Exec-Kill: 1` on their
+101 (`KillHeader`), so `Protocol` stays 1: to one from before, which still
+kills when the connection closes, a `Close` sends no kill and says at once
+that it cannot confirm one.
 
 The guest, not the hypervisor, powers itself off: the agent where there is
 one, systemd on boxd. A vz stop request reaches macOS as a power-button press,
