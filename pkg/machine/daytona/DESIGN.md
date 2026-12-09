@@ -24,7 +24,9 @@ driver was rewritten on it, along archil's lines.
   latest commit generation. A create that finds another once it has made its
   own gives way (`ErrExists`) and removes its own. A create that fails
   without Daytona refusing it is replayed by its idempotency key, to learn
-  the sandbox and remove it.
+  the sandbox and remove it. A copy's fork takes no key, so one that fails
+  that way is searched for by name for 20 s and removed
+  (`TestAForkThatMayHaveHappenedLeavesNothing`).
 - **Persistent**, because Daytona stops, starts, pauses, and forks only a
   persistent Linux sandbox, and keeps its disk across a stop.
 - **A lifecycle on every sandbox** (`vmLifecycle`). With none, Daytona
@@ -55,7 +57,8 @@ driver was rewritten on it, along archil's lines.
   Until the window passes, a dead commit's fork still makes a commit of the
   VM fail. Just before the delete the old sandbox and the fork are read
   again: a VM started since is not deleted
-  (`TestACommitNeverDeletesAVMStartedUnderIt`). Two commits of one VM
+  (`TestACommitNeverDeletesAVMStartedUnderIt`), whether it still runs or
+  was stopped again, which its `started_at` tells. Two commits of one VM
   each fork it, and the oldest fork by the listing is elected while the old
   sandbox stands. Daytona has no compare-and-set, so a commit says where it
   is on its fork (`ai.discobox.vm.commit`), read by ID: `publishing` before
@@ -63,48 +66,42 @@ driver was rewritten on it, along archil's lines.
   `yielded` if it found it gone. Before that it reads the old sandbox while
   its fork is still a candidate: gone already, the fork is removed, as no
   recovery publishes a candidate (`bowOut`). Every commit waits while another fork is
-  publishing, then takes the oldest published fork as the VM. Only a newer
-  published fork, or a yielded or losing one, is removed, so the VM's disk
-  always keeps a fork, every commit returns the same one, and a yielded
-  fork is never the VM by name. A fork carries its generation
-  (`ai.discobox.vm.generation`, one past the sandbox it forked). The VM is
-  resolved one way, by name or by ID (an ID's sandbox, read by ID, joins
-  the listing): a fork not yet published counts only once the sandbox it
-  forked is gone, the latest generation holds the VM's disk, and the VM is
-  its oldest settled sandbox (made, or a published fork). A candidate never
-  counts: its commit may still be preparing it. A publishing fork, fully
-  prepared, counts once the sandbox it forked is gone, and from then its
-  commit removes it only with the old sandbox read there. A losing fork is
-  marked yielded before it is removed, and left for Destroy if that fails.
-  A candidate that finds its source gone with no fork published, being
-  published, or abandoned was not beaten by another commit: the VM was
-  destroyed, and its fork goes (`TestADestroyDuringACommitRemovesTheVM`).
-  A publishing fork that yields and can't learn which fork is published is
-  labeled publishing again and kept, so recovery can publish it: a recovery
-  may already have, before the yielded label replaced that one
-  (`TestALateYieldKeepsTheForkARecoveryPublished`). A destroy removes it, as
-  it was listed before it was publishing. A commit that
-  can't tell whether the old sandbox is still there keeps its fork, as it
-  may be the VM's only disk, but labels it `abandoned`. While the old
-  sandbox stands, an abandoned fork never counts, no election picks it and
-  no commit waits on it, so the VM stays committable, and the next commit
-  to read the old sandbox there removes it before deleting that sandbox,
-  or fails if it can't (`TestAFailedCommitLeavesTheVMCommittable`). A
-  commit whose undo can't remove its fork, or a losing one that can't
-  remove its own, labels it `yielded`, which never counts, and the next
-  commit removes it the same way
+  publishing, then takes the oldest published fork as the VM. A fork carries
+  its generation (`ai.discobox.vm.generation`, one past the sandbox it
+  forked). The VM is resolved one way, by name or by ID (an ID's sandbox,
+  read by ID, joins the listing): a fork not yet published counts only once
+  the sandbox it forked is gone, the latest generation holds the VM's disk,
+  and the VM is its oldest settled sandbox (made, or a published fork). A
+  candidate never counts: its commit may still be preparing it.
+  **Once the old sandbox may be gone, no commit or recovery removes a fork
+  that has said `publishing`**, since no label write is conditional and none
+  shows where the disk is. And a commit that has gone to remove another's
+  fork never removes its own, since that one's delete of the old sandbox may
+  still be pending (`TestACommitThatClearedAForkKeepsItsOwn`). So once the
+  old sandbox is gone, a fork that holds its disk is there. Overlapping commits can leave a
+  stopped fork beside the VM, published or yielded, which the VM's destroy
+  removes (`TestTwoCommitsThatBothPublishSettleOnOne`,
+  `TestThreeCommitsReturnThePublishedFork`,
+  `TestALateYieldKeepsTheForkARecoveryPublished`). A candidate that finds
+  its source gone with no fork published, being published, or abandoned was
+  not beaten by another commit: the VM was destroyed, and its fork goes
+  (`TestADestroyDuringACommitRemovesTheVM`). A publishing fork that yields
+  and can't learn which fork is published is labeled publishing again, so
+  recovery can publish it. A commit that can't tell whether the old sandbox
+  is still there, whose delete of it fails, or that fails once it has gone
+  to remove others' forks, keeps its fork, labeled `abandoned`: a delete that failed may still land
+  (`TestAFailedDeleteOfTheOldSandboxKeepsTheFork`). While the old sandbox
+  stands, an abandoned fork never counts, no election picks it and no commit
+  waits on it, so the VM stays committable, and the next commit to read the
+  old sandbox there removes it before deleting that sandbox, or fails if it
+  can't (`TestAFailedCommitLeavesTheVMCommittable`). A commit whose undo
+  can't remove its fork, or a losing one that can't remove its own, labels it
+  `yielded`, which never counts, and the next commit removes it the same way
   (`TestAnUndoThatCantRemoveItsForkLeavesTheVMCommittable`,
-  `TestALosingForkLeftBehindDoesNotBlockTheVM`). A commit whose delete of
-  the old sandbox fails reads it again: still there, the commit undoes
-  (`TestARefusedDeleteOfTheOldSandboxUndoesTheCommit`); gone or unread,
-  its fork is kept, abandoned. Once
-  the old sandbox is gone it counts as a publishing fork does: a recovery
-  may have published it before the label replaced that one, so it may be
-  the VM's only disk (`TestAnAbandonedForkARecoveryPublishedIsStillTheVM`).
-  One narrow race is known and left: with three commits elected through
-  listing lag, a transient read error and a recovery in the same window, a
-  commit can remove a fork the recovery has just published while the
-  recovery yields that commit's own fork.
+  `TestALosingForkLeftBehindDoesNotBlockTheVM`). Once the old sandbox is
+  gone an abandoned fork counts as a publishing one does: a recovery may
+  have published it before the label replaced that one
+  (`TestAnAbandonedForkARecoveryPublishedIsStillTheVM`).
   A latest generation with only publishing forks is a commit cut short
   after it deleted the old sandbox. Calls that would use it report
   `ErrCommitInterrupted` instead of taking an older generation's sandbox;

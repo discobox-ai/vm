@@ -14,14 +14,14 @@ driver moved to Daytona's v2 platform.
 at `https://www.daytona.io/docs/openapi.json`). There a Linux VM is a
 sandbox of class `linux-vm`, which needs runners the organization had none
 of ("No runners are configured in region 'us' for sandbox class
-'linux-vm'"). The owner ruled for container sandboxes on Dec 4, with no
-systemd, and this ADR first recorded that.
+'linux-vm'"). Container sandboxes were chosen on Dec 4 (decided on Discord,
+as #262 reports), with no systemd, and this ADR first recorded that.
 
 On Dec 5 the owner's review of #263 found Daytona's v2 platform
 (`https://api.daytona.com`, documented at `https://www.daytona.com/docs`),
 on which every Linux sandbox is a Firecracker microVM: no class to choose,
-no runner to find. He tested it against the organization and asked for the
-driver to be rebuilt on it, taking archil's systemd route.
+no runner to find. The owner had tested it against the organization, and
+asked for the driver to be rebuilt on it, taking archil's systemd route.
 
 What follows was read from v2's API reference and seen on it on Dec 5, 2026,
 with the organization's key and discobox's sandbox base:
@@ -79,7 +79,12 @@ with the organization's key and discobox's sandbox base:
    `ai.discobox.vm.commit`, `candidate`, then `publishing` before the old
    sandbox is deleted, then `published`, or `yielded` or `abandoned` for a
    commit that gave up its fork. A commit has 10 minutes from its fork to
-   its delete; a fork older than that against a later one is dead.
+   its delete; a fork older than that against a later one is dead. Once the
+   old sandbox may be gone, no commit or recovery removes a fork that has
+   said `publishing`, since no label write is conditional, and a commit
+   that has gone to remove another's fork never removes its own: an
+   overlapping or failed commit can leave a stopped fork behind, which the
+   VM's destroy removes.
 5. **Guest operations are the toolbox's processes**, called with a token
    minted for the sandbox, never with the key: exec with real stdin and
    separate streams, and copies as tar over a process.

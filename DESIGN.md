@@ -212,8 +212,9 @@ own resources, in the provider's way:
   host.
 - **daytona:** labels on a VM's persistent sandbox (`ai.discobox.vm.pool`,
   `ai.discobox.vm.instance`, the VM it was copied from, and its ingress URL
-  asked off), by which a pool's sandboxes are listed, the oldest live one
-  labeled for a VM being the VM, since Daytona keeps no name unique; its
+  asked off, with a commit's phase and generation and the region), by which
+  a pool's sandboxes are listed, the oldest settled one of the latest
+  generation being the VM, since Daytona keeps no name unique; its
   name, `dvm-<pool>--<name>`, for the dashboard alone; and what the API
   reports: a sandbox's size, status, creation, and network policy. A
   committed VM is a stopped sandbox. Nothing is kept on the host.

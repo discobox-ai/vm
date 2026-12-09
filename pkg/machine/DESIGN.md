@@ -347,7 +347,10 @@ credential also carries `Credential.ID`, a non-secret handle, and
 instance, so it works for a member's credential, which is minted on the host,
 and after the VM is committed or gone; a repeat is not an error, an ID of
 neither the pool nor its host is refused, and a driver that mints none is
-`ErrUnsupported`. Token life stays fixed.
+`ErrUnsupported`. daytona is the exception: Daytona revokes no single token
+and nothing at a commit, so its credentials carry no ID, `RevokeCredential`
+is `ErrUnsupported`, and a commit only gives the VM a new sandbox, which an
+old token does not name. Token life stays fixed.
 
 ## Two volumes, at fixed paths, and a cache is saved only on request
 
