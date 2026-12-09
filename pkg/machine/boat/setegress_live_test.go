@@ -59,15 +59,22 @@ func TestFencesOnBoat(t *testing.T) {
 			t.Fatal(err)
 		}
 		var out bytes.Buffer
-		if _, err := machine.Run(ctx, m, machine.ExecRequest{Argv: []string{"sh", "-c", cmd}}, nil, &out, &out); err != nil {
+		code, err := machine.Run(ctx, m, machine.ExecRequest{Argv: []string{"sh", "-c", cmd}}, nil, &out, &out)
+		if err != nil {
 			t.Fatalf("%s: %v", cmd, err)
+		}
+		// Every command here ends in a fallback that exits 0, so another
+		// code is the shell's own failure, not the network's answer.
+		if code != 0 {
+			t.Fatalf("%s: exit %d, output %q", cmd, code, out.String())
 		}
 		return strings.TrimSpace(out.String())
 	}
-	// reaches is the HTTP status the guest gets from url, or 000 where it
-	// reaches nothing.
+	// reaches is the HTTP status the guest gets from url, 000 where it
+	// reaches nothing, with curl's exit code: a status curl didn't print (a
+	// curl killed, or its output lost) is no answer either way.
 	reaches := func(inst machine.Instance, url string) string {
-		return sh(inst, "curl -s -o /dev/null -w '%{http_code}' --max-time 10 '"+url+"' || true")
+		return sh(inst, "code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 '"+url+"'); echo \"${code:-none} rc=$?\"")
 	}
 	want := func(inst machine.Instance, url string, reached bool) {
 		t.Helper()
@@ -76,10 +83,13 @@ func TestFencesOnBoat(t *testing.T) {
 		deadline := time.Now().Add(30 * time.Second)
 		for {
 			got := reaches(inst, url)
+			code, _, _ := strings.Cut(got, " ")
 			// An HTTP 403 with no body is Boat's own answer to a host the
 			// policy does not allow (seen Dec 9, 2026), not the host's.
-			ok := got != "000" && got != "403"
-			if ok == reached {
+			ok := code != "000" && code != "403"
+			// An empty answer, seen now and then on Dec 9, 2026 with exit 0
+			// (not with a plain echo), is no answer: ask again.
+			if code != "none" && code != "" && ok == reached {
 				t.Logf("%s: %s", url, got)
 				return
 			}
@@ -107,8 +117,10 @@ func TestFencesOnBoat(t *testing.T) {
 	want(vm, "https://example.com/", false)
 	setEgress(vm, nil)
 	want(vm, "https://example.org/", false)
-	if got := sh(vm, "getent hosts example.org || echo none"); got != "none" {
-		t.Errorf("an empty fence resolves example.org: %s", got)
+	// A name the guest hasn't looked up, so none of its resolver's cache
+	// answers.
+	if got := sh(vm, "getent hosts iana.org || echo none"); got != "none" {
+		t.Errorf("an empty fence resolves iana.org: %s", got)
 	}
 
 	// A pool's host: a VM whose guest serves a page on a port its own
@@ -119,14 +131,25 @@ func TestFencesOnBoat(t *testing.T) {
 		t.Fatalf("the host's address: %+v, %v", sb.IP, err)
 	}
 	addr := *sb.IP
-	sh(host, "mkdir -p /tmp/w && echo HOST-MARKER >/tmp/w/index.html && cd /tmp/w && (nohup python3 -m http.server 8080 --bind :: >/dev/null 2>&1 &) && ufw allow 8080/tcp >/dev/null && sleep 2")
+	sh(host, "mkdir -p /tmp/w && echo HOST-MARKER >/tmp/w/index.html && cd /tmp/w && (nohup setsid python3 -m http.server 8080 --bind :: >/tmp/w.log 2>&1 &) && ufw allow 8080/tcp >/dev/null; "+
+		"for i in $(seq 30); do curl -s -m 2 http://[::1]:8080/ | grep -q HOST-MARKER && exit 0; sleep 1; done; echo the server did not start; cat /tmp/w.log; exit 1")
 	url := fmt.Sprintf("http://%s:8080/", addr)
 	if strings.Contains(addr, ":") {
 		url = fmt.Sprintf("http://[%s]:8080/", addr)
 	}
 	member := create("member", &machine.Egress{Allow: []string{addr}})
-	if got := sh(member, "curl -s --max-time 10 '"+url+"' || true"); got != "HOST-MARKER" {
+	// The fence is enforced when the create returns; a moment more for the
+	// first connection across Boat's hosts.
+	var got string
+	for range 6 {
+		if got = sh(member, "curl -sS --max-time 10 '"+url+"' 2>&1; echo \" rc=$?\""); strings.HasPrefix(got, "HOST-MARKER") {
+			break
+		}
+		time.Sleep(5 * time.Second)
+	}
+	if !strings.HasPrefix(got, "HOST-MARKER") {
 		t.Fatalf("a VM fenced to its host's address %s gets %q from it, want its page", addr, got)
 	}
+	t.Logf("the host's page through the fence: %s", got)
 	want(member, "https://example.com/", false)
 }
