@@ -16,8 +16,8 @@ makes and installs at every start.
 
 Status: started on Dec 8, 2026. Create, start, stop, exec, copies, and
 commit as a fork are done. The conformance suite passes against Boat itself
-(Dec 8, 2026, a free trial, 808 s: every subtest it runs, nothing left
-behind) and against a fake of Boat's API. Egress fences and URLs are not
+(Dec 8, 2026, a free trial: every subtest it runs, nothing left behind;
+again after the review of PR #289, 866 s) and against a fake of Boat's API. Egress fences and URLs are not
 done (below). See
 [pkg/machine/boat/DESIGN.md](../../pkg/machine/boat/DESIGN.md) for what it
 does, what was seen on Boat, and what is not done, and ADR
