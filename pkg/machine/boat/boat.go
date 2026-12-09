@@ -250,23 +250,31 @@ func (d *Driver) create(ctx context.Context, spec machine.InstanceSpec, size str
 			return machine.Instance{}, err
 		}
 		// No size asked is the committed VM's own, not Boat's default.
+		token := fsutil.RandomHex(16)
 		body := forkSandbox{Labels: d.labels(spec), Type: size}
+		body.Labels[labelMadeBy] = token
 		if spec.CPUs == 0 && spec.Memory == 0 {
 			body.Type = ""
 		}
-		id, err := d.api.fork(ctx, src.ID, body, fsutil.RandomHex(16))
+		id, err := d.api.fork(ctx, src.ID, body, token)
 		if err != nil {
-			return machine.Instance{}, fmt.Errorf("boat: fork %s for %s: %w", spec.From.Name, spec.Name, err)
+			err = fmt.Errorf("boat: fork %s for %s: %w", spec.From.Name, spec.Name, err)
+			*made, err = d.made(ctx, spec.Name, token, err)
+			return machine.Instance{}, err
 		}
 		*made = id
 		if sb, err = d.api.sandbox(ctx, id); err != nil {
 			return machine.Instance{}, fmt.Errorf("boat: read fork %s for %s: %w", id, spec.Name, err)
 		}
 	} else {
+		token := fsutil.RandomHex(16)
 		body := createSandbox{Name: name, Type: size, Labels: d.labels(spec)}
-		created, err := d.api.createSandbox(ctx, body, fsutil.RandomHex(16))
+		body.Labels[labelMadeBy] = token
+		created, err := d.api.createSandbox(ctx, body, token)
 		if err != nil {
-			return machine.Instance{}, fmt.Errorf("boat: create a sandbox for %s: %w", spec.Name, err)
+			err = fmt.Errorf("boat: create a sandbox for %s: %w", spec.Name, err)
+			*made, err = d.made(ctx, spec.Name, token, err)
+			return machine.Instance{}, err
 		}
 		*made = created.ID
 		sb = created
@@ -300,6 +308,39 @@ func (d *Driver) create(ctx context.Context, spec machine.InstanceSpec, size str
 		fmt.Fprintf(spec.Start.Console, "boat: %s (%s) is running\n", spec.Name, name)
 	}
 	return d.read(ctx, sb.ID, spec.Name)
+}
+
+// made finds the sandbox a create or fork of a VM made whose call failed
+// with cause, by the token it labeled it with (labelMadeBy), and returns
+// its ID for the caller to remove. A call Boat refused (a 4xx) made
+// nothing; one with no answer, a canceled one, or a 5xx may still have
+// been taken, so Boat's listing is read for its token until listLimit,
+// detached from a canceled ctx. One not found by then is named in the
+// error, as it may yet be made.
+func (d *Driver) made(ctx context.Context, name, token string, cause error) (string, error) {
+	if refused(cause) {
+		return "", cause
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), listLimit)
+	defer cancel()
+	labels := d.poolLabels(name)
+	labels[labelMadeBy] = token
+	for {
+		all, err := d.api.sandboxes(ctx, labels)
+		if err == nil {
+			if i := slices.IndexFunc(all, live); i >= 0 {
+				return all[i].ID, cause
+			}
+		}
+		select {
+		case <-ctx.Done():
+			if err == nil {
+				err = fmt.Errorf("none listed after %s", listLimit)
+			}
+			return "", fmt.Errorf("%w (a sandbox it may have made, labeled %s=%s, may be left: %w)", cause, labelMadeBy, token, err)
+		case <-time.After(d.poll):
+		}
+	}
 }
 
 // read is the VM of a sandbox, as Boat has it now.
@@ -755,11 +796,10 @@ func (d *Driver) Commit(ctx context.Context, inst machine.Instance) (machine.Ins
 	if err := d.clearLeftovers(ctx, inst.Name, old); err != nil {
 		return machine.Instance{}, fmt.Errorf("boat: commit %s: %w", inst.Name, err)
 	}
+	token := fsutil.RandomHex(16)
 	labels := maps.Clone(old.Labels)
-	id, err := d.api.fork(ctx, old.ID, forkSandbox{Labels: labels}, fsutil.RandomHex(16))
-	if err != nil {
-		return machine.Instance{}, fmt.Errorf("boat: commit %s: fork sandbox %s: %w", inst.Name, old.ID, err)
-	}
+	labels[labelMadeBy] = token
+	var id string
 	// undo removes the fork, but only while the old sandbox is read still
 	// there: another commit of the VM may have deleted it, and then this
 	// fork may be the VM's only disk.
@@ -773,6 +813,15 @@ func (d *Driver) Commit(ctx context.Context, inst machine.Instance) (machine.Ins
 			return machine.Instance{}, fmt.Errorf("boat: commit %s: %w (and its fork %s may be left: %w)", inst.Name, cause, id, err)
 		}
 		return machine.Instance{}, fmt.Errorf("boat: commit %s: %w", inst.Name, cause)
+	}
+	id, err = d.api.fork(ctx, old.ID, forkSandbox{Labels: labels}, token)
+	if err != nil {
+		// A fork whose answer was lost is found by its token and undone.
+		cause := fmt.Errorf("fork sandbox %s: %w", old.ID, err)
+		if id, err = d.made(ctx, inst.Name, token, cause); id == "" {
+			return machine.Instance{}, fmt.Errorf("boat: commit %s: %w", inst.Name, err)
+		}
+		return undo(cause)
 	}
 	if _, err := waitFor(ctx, d.api, id, d.poll, up); err != nil {
 		return undo(err)

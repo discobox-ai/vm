@@ -22,11 +22,14 @@ const (
 )
 
 // A sandbox the driver makes carries labels naming its pool, its VM, and
-// the committed VM it was copied from, if any.
+// the committed VM it was copied from, if any, and the call that made it:
+// a token of that create or fork alone, by which a sandbox whose answer
+// was lost is found (Driver.made).
 const (
 	labelPool     = "ai.discobox.vm.pool"
 	labelInstance = "ai.discobox.vm.instance"
 	labelFrom     = "ai.discobox.vm.from"
+	labelMadeBy   = "ai.discobox.vm.made-by"
 )
 
 // labels are the labels of the sandbox of a VM spec makes.

@@ -22,6 +22,14 @@ copy-of-a-copy ones included, and nothing left behind.
   sandboxes labeled for one VM, the oldest is the VM, and a create that
   finds an older one gives way (`ErrExists`) and removes its own, as on
   archil.
+- **Each sandbox names the call that made it** in
+  `ai.discobox.vm.made-by`, a token of that create or fork alone, also its
+  idempotency key. Where Boat may have taken a create or fork whose answer
+  never came (no answer, a canceled call, a 5xx), the driver reads Boat's
+  listing for that token for up to two minutes and removes what it finds,
+  as it removes what any failed create or commit made (`Driver.made`). A
+  4xx made nothing and is not looked for. One not listed by then is named
+  in the error by its label.
 - **`ttlSeconds` is null**, so Boat never stops a VM on its own. A free
   trial refuses that (400 `trial_auto_stop_required`, seen on Boat), so
   the driver asks again with two hours, the most a trial takes, and sends

@@ -74,6 +74,9 @@ type fakeAPI struct {
 	// refuseResume starts a stopped sandbox at the next resume, as another
 	// caller's resume would, and answers that one 409 sandbox_not_stopped.
 	refuseResume bool
+	// loseAnswer takes the next create or fork and answers it 502, as a
+	// gateway that lost Boat's answer would.
+	loseAnswer bool
 	// limitCode, when set, answers the next create 429 with it and no
 	// Retry-After wait to speak of.
 	limitCode string
@@ -313,6 +316,11 @@ func (f *fakeAPI) createSandbox(w http.ResponseWriter, r *http.Request) {
 		s.labels = map[string]string{}
 	}
 	f.sandboxes = append(f.sandboxes, s)
+	if f.loseAnswer {
+		f.loseAnswer = false
+		fail(w, http.StatusBadGateway, "bad_gateway", "the fake lost the answer")
+		return
+	}
 	reply(w, http.StatusAccepted, map[string]any{"ok": true, "type": "sandbox.created", "status": "provisioning", "ttlSeconds": nil, "sandbox": s.view()})
 }
 
@@ -589,6 +597,11 @@ func (f *fakeAPI) forkSandbox(w http.ResponseWriter, r *http.Request) {
 		s.labels = map[string]string{}
 	}
 	f.sandboxes = append(f.sandboxes, s)
+	if f.loseAnswer {
+		f.loseAnswer = false
+		fail(w, http.StatusBadGateway, "bad_gateway", "the fake lost the answer")
+		return
+	}
 	reply(w, http.StatusAccepted, map[string]any{"ok": true, "type": "sandbox.forking", "id": s.id, "status": "forking", "sandbox": s.view()})
 }
 

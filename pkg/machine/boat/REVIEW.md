@@ -7,6 +7,12 @@
   sandbox still there, since another commit of the VM may have deleted it.
   (PR #289 review: a 503 after the delete, and two commits at once, each
   lost the VM.)
+- **A create or fork whose outcome is unknown is looked for by its
+  token.** Every one labels its sandbox `ai.discobox.vm.made-by` with a
+  token of its own, and a failure that isn't a 4xx goes through
+  `Driver.made`, which finds it in the listing so the caller removes it
+  (`TestACallWhoseAnswerIsLostLeavesNothing`: a lost answer to a create,
+  a commit's fork and a copy's fork each leave nothing).
 - **Only a resume whose outcome is unknown is taken back.** A resume Boat
   refused (a 4xx, such as the 409 `sandbox_not_stopped` Boat's OpenAPI
   documents, or 429 at the cap) did nothing, and a stop then could stop

@@ -463,3 +463,89 @@ func TestACommitKeepsItsForkOnceAnotherDeletedTheOldSandbox(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = d.Destroy(context.Background(), vm) })
 }
+
+// TestACallWhoseAnswerIsLostLeavesNothing: Boat takes a create or fork and
+// its answer is lost (a 502), so the driver has no ID for what it made. It
+// finds the sandbox by the token it labeled it with, behind a lagging
+// listing, and removes it: a failed create, copy or commit leaves nothing
+// but the VM as it was.
+func TestACallWhoseAnswerIsLostLeavesNothing(t *testing.T) {
+	if testing.Short() {
+		t.Skip("boots the fake's guests")
+	}
+	f := newFakeAPI(t, t.TempDir())
+	f.lag = 50 * time.Millisecond
+	d := f.driver(t, "p")
+	ctx := context.Background()
+	lose := func() {
+		f.mu.Lock()
+		f.loseAnswer = true
+		f.mu.Unlock()
+	}
+	// only waits out the listing's lag, so a sandbox left is listed.
+	only := func(name, want string) {
+		t.Helper()
+		time.Sleep(3 * f.lag)
+		all, err := d.listed(ctx, d.poolLabels(name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ids []string
+		for _, sb := range all {
+			ids = append(ids, sb.ID)
+		}
+		if want == "" && len(ids) != 0 || want != "" && (len(ids) != 1 || ids[0] != want) {
+			t.Fatalf("VM %s's sandboxes are %v; want %q alone", name, ids, want)
+		}
+	}
+
+	lose()
+	if _, err := d.Create(ctx, machine.InstanceSpec{Name: "fresh"}); err == nil {
+		t.Fatal("a create whose answer was lost succeeded")
+	}
+	only("fresh", "")
+
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "vm"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.Destroy(context.Background(), inst) })
+	lose()
+	if _, err := d.Commit(ctx, inst); err == nil || strings.Contains(err.Error(), "is kept") {
+		t.Fatalf("a commit whose fork's answer was lost: %v, want it failed with its fork removed", err)
+	}
+	only("vm", inst.ID)
+
+	committed, err := d.Commit(ctx, inst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.Destroy(context.Background(), committed) })
+	lose()
+	if _, err := d.Create(ctx, machine.InstanceSpec{Name: "copy", From: &committed}); err == nil {
+		t.Fatal("a copy whose fork's answer was lost succeeded")
+	}
+	only("copy", "")
+	only("vm", committed.ID)
+
+	for _, c := range f.requestsTo(http.MethodPost, "/fork") {
+		if c.Header.Get("Idempotency-Key") == "" {
+			t.Fatalf("a fork sent no idempotency key")
+		}
+	}
+}
+
+// TestARefusedCreateLooksForNothing: a create Boat refused made nothing,
+// so the driver reads no listing for it.
+func TestARefusedCreateLooksForNothing(t *testing.T) {
+	f := newFakeAPI(t, t.TempDir())
+	d := f.driver(t, "p")
+	cause := &apiError{Status: http.StatusBadRequest, Code: "invalid_request"}
+	id, err := d.made(context.Background(), "vm", "token", statusError(cause))
+	if id != "" || err == nil {
+		t.Fatalf("made = %q, %v; want nothing and the refusal", id, err)
+	}
+	if lists := f.requestsTo(http.MethodGet, "/sandboxes"); len(lists) != 0 {
+		t.Fatalf("a refused create read %d listings", len(lists))
+	}
+}
