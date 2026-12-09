@@ -98,6 +98,9 @@ type fakeAPI struct {
 	// evictedMiddle skip nothing but say it did after the first: each
 	// announced by a warning event, as Daytona's retention is.
 	evictedHead, evictedMiddle atomic.Bool
+	// refuseSignal answers every process signal 500, the process running
+	// on.
+	refuseSignal atomic.Bool
 	// dropCreate makes the next create's sandbox and answers it 503, and
 	// failStdin refuses every write of stdin data after the first.
 	dropCreate, failStdin atomic.Bool
@@ -1289,6 +1292,10 @@ func (f *fakeAPI) processSignal(w http.ResponseWriter, r *http.Request) {
 	p.mu.Unlock()
 	if done {
 		fail(w, http.StatusConflict, "PROCESS_TERMINAL", "the process has exited")
+		return
+	}
+	if f.refuseSignal.Load() {
+		fail(w, http.StatusInternalServerError, "INTERNAL", "the signal was not delivered")
 		return
 	}
 	p.cancel()

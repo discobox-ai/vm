@@ -484,3 +484,46 @@ func TestAForkThatMayHaveHappenedLeavesNothing(t *testing.T) {
 		t.Fatalf("left %v, want %s alone", left, c.inst.ID)
 	}
 }
+
+// TestExecCloseSaysWhetherTheProcessIsGone: Close of a running process is
+// nil once Daytona kills it, and of one that exited too; a kill Daytona
+// refuses is Close's error, the process possibly still running, and every
+// Close's after it (machine.Process.Close).
+func TestExecCloseSaysWhetherTheProcessIsGone(t *testing.T) {
+	f, d, inst := startedVM(t)
+	m, err := d.Attach(t.Context(), inst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := m.Exec(t.Context(), machine.ExecRequest{Argv: []string{"sleep", "30"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Close(); err != nil {
+		t.Fatalf("Close of a running process: %v", err)
+	}
+	p, err = m.Exec(t.Context(), machine.ExecRequest{Argv: []string{"true"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = p.CloseStdin()
+	if code, err := p.Wait(io.Discard, io.Discard); err != nil || code != 0 {
+		t.Fatalf("Wait = %d, %v", code, err)
+	}
+	if err := p.Close(); err != nil {
+		t.Fatalf("Close of an exited process: %v", err)
+	}
+
+	f.refuseSignal.Store(true)
+	t.Cleanup(func() { f.refuseSignal.Store(false) })
+	p, err = m.Exec(t.Context(), machine.ExecRequest{Argv: []string{"sleep", "30"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := p.Close(); err == nil || !strings.Contains(err.Error(), "the signal was not delivered") {
+			t.Fatalf("Close = %v, want Daytona's refusal of the kill", err)
+		}
+	}
+	f.refuseSignal.Store(false)
+}
