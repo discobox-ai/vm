@@ -112,10 +112,13 @@ the URL, with no `Cookie` header in its place.
    fails on a plan Boat reports without network controls, naming the
    option. A create waits until Boat's host enforces the policy, and so
    does a start, since a stopped sandbox's change is applied as it
-   starts. A fork without a policy keeps its source's, so a commit's fork
-   runs with the VM's fence and is set to its environment's (open) once
-   stopped, and a VM made from a committed VM is sent its own spec's
-   policy, or its environment's. The driver holds `none` and `allow`, not
+   starts. A fork without a policy keeps its source's, so a commit writes
+   none and the committed VM keeps the VM's fence, which a commit cut
+   short then leaves on the VM; a VM made from a committed VM is sent its
+   own spec's policy, or its environment's where the committed VM holds
+   one. No policy is written where none is needed, so VMs that never had
+   a fence work on any plan. Only Boat's `enforced` counts, and a policy
+   read back other than the one asked fails the call. The driver holds `none` and `allow`, not
    `close-dns`: under an allow list of addresses alone, the guest resolves
    any name. It never names the inbound side, since `inbound: boat-only`
    stops the SSH the driver reaches the guest over. Checked on Boat on Dec

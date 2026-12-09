@@ -40,6 +40,7 @@ embeds the driver passes the same values in `machine.Config` instead (ADR
 |---|---|---|
 | `BOAT_API_KEY` | yes | A Boat API key, sent as a bearer token to Boat's API alone. Never commit it. |
 | `BOAT_BASE_URL` | no | Another API in place of Boat's, for a test. It is sent the key. |
+| `BOAT_NETWORK_CONTROLS` | no | `false` turns egress fences off, for a plan below Boat's $500/month one. On when unset (below). |
 
 There is no base and no region: a fresh VM is Boat's Ubuntu, and Boat
 places it (in Germany, Finland or France, by Boat's own account).
@@ -50,10 +51,13 @@ resume, fork, delete, `ssh`, which installs the driver's SSH key, and
 fails the first start at once, naming the refusal; one without `host`
 fails every `url` (and `Service`) with Boat's 403
 `api_key_action_forbidden`, "This API key cannot perform host" (seen on
-Boat by #289's author, Dec 9, 2026).
-`account.read` is optional: with it, `Check` also asks Boat whether the
-account may start a sandbox now; without it, a plan that refuses starts
-fails at the first create. Checked on Boat on Dec 9, 2026.
+Boat by #289's author, Dec 9, 2026). With fences on (the default), it
+also needs `network.write`, which sets a policy; reading one needs only
+sandbox read. `account.read` is optional: with it, `Check` also asks Boat
+whether the account may start a sandbox now, and whether its plan has
+network controls; without it, a plan that refuses starts fails at the
+first create, and one without network controls at the first fenced
+create. Checked on Boat on Dec 9, 2026.
 
 ## What Boat is
 
@@ -101,9 +105,17 @@ a pool makes, not the default. An empty fence is `deny`, and a list is
 `example.com`), or public addresses and ranges. Boat refuses a private
 address. The key needs `network.write`, and the account Boat's $500/month
 plan or higher: below it every policy is refused with 403
-`plan_required`, and `Check` fails, saying so. On such a plan set
-`networkControls` to `false`; the driver then holds no fence and sends no
-policy.
+`plan_required`, and `Check` fails, saying so (with `account.read`). On
+such a plan set `networkControls` to `false`; the driver then holds no
+fence and sends no policy. A VM that never had a fence commits and copies
+on any plan either way: no policy is written where none is needed.
+
+A pool moving to a cheaper plan: Boat keeps enforcing the fences set
+before, and the driver still reports them with `networkControls` off, but
+can no longer change or lift them, and refuses a copy of a fenced
+committed VM, since the copy would keep the fence. `SetEgress` always
+sets a fence, so the driver lifts none: remove or recreate the fenced VMs
+and committed VMs before turning the option off, or keep it on.
 
 What the policy does, as seen on Boat on Dec 9, 2026:
 
@@ -131,9 +143,16 @@ What the policy does, as seen on Boat on Dec 9, 2026:
   Boat's `inbound: boat-only` stops SSH, which is how the driver reaches
   the guest. The service needs no inbound rule of its own: it listens on
   the guest's loopback and is reached through Boat's hosted port.
-- A fork keeps its source's policy unless it is sent one, so Commit drops
-  the fence of the stopped fork, and a VM made from a committed VM gets
-  its own.
+- A fork keeps its source's policy unless it is sent one. A commit writes
+  no policy, so the committed VM keeps the VM's fence: a commit cut short
+  that leaves the fork the VM leaves it fenced. A VM made from a committed
+  VM is sent its own spec's fence, or, where it has none and the
+  committed VM holds one, its environment's (open).
+- Only Boat's `enforced` counts for a fence, and its `none` for no fence;
+  any other status is waited out and then refused. The policy Boat
+  reports is compared with the one asked (entries in canonical form), and
+  a create or a `SetEgress` that gets another fails; the create removes
+  its sandbox.
 - Listing VMs reads each one's policy (`GET .../network`); a VM deleted
   between the listing and that read is left out.
 

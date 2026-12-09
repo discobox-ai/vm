@@ -108,10 +108,14 @@ copy-of-a-copy ones included, and nothing left behind.
   `features`), naming the option. A fence is enforced before a create, a
   start or `SetEgress` on a running VM returns: Boat saves a policy at
   once and its host applies it after (`pending`, then `enforced`). A fork
-  keeps its source's policy unless sent one, so a commit's fork runs with
-  the VM's fence and is set to its environment's once stopped, and a VM
-  made from a committed VM is always sent its own spec's policy or its
-  environment's. A read of a VM's fence is one more call per VM (`GET
+  keeps its source's policy unless sent one, so a commit writes none and
+  the committed VM keeps the VM's fence (REVIEW.md), and a VM made from a
+  committed VM is sent its own spec's policy, or its environment's where
+  the committed VM holds one; no policy is written where none is needed,
+  so VMs that never had a fence commit and copy on any plan. Only
+  `enforced` counts for a fence, and the policy read back must be the one
+  asked (REVIEW.md). A fence set before stays reported with
+  `networkControls` off, since Boat keeps enforcing it. A read of a VM's fence is one more call per VM (`GET
   .../network`); a listing leaves out a VM deleted before that read.
 - **No pause or install yet.** Each is refused (`ErrUnsupported`) and the
   conformance suite skips it.
