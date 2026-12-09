@@ -14,7 +14,7 @@ import (
 func TestRevokeCredentialByHandle(t *testing.T) {
 	ctx := context.Background()
 	f := newFakeAPI(t, t.TempDir())
-	d := f.driver(t, "pool", "", false)
+	d := f.driver(t, "pool", "")
 	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "vm"})
 	if err != nil {
 		t.Fatal(err)
@@ -58,8 +58,8 @@ func TestRevokeCredentialByHandle(t *testing.T) {
 func TestRevokeCredentialRefusesStrangers(t *testing.T) {
 	ctx := context.Background()
 	f := newFakeAPI(t, t.TempDir())
-	mine := f.driver(t, "mine", "", false)
-	other := f.driver(t, "other", "", false)
+	mine := f.driver(t, "mine", "")
+	other := f.driver(t, "other", "")
 	inst, err := other.Create(ctx, machine.InstanceSpec{Name: "vm"})
 	if err != nil {
 		t.Fatal(err)
@@ -92,7 +92,7 @@ func TestRevokeMembersReachCredential(t *testing.T) {
 	}
 	ctx := context.Background()
 	f := newFakeAPI(t, t.TempDir())
-	provider := f.driver(t, "provider", "", false)
+	provider := f.driver(t, "provider", "")
 	host, err := provider.Create(ctx, machine.InstanceSpec{Name: "pool1"})
 	if err != nil {
 		t.Fatal(err)

@@ -156,7 +156,7 @@ func TestAllowListRefuses(t *testing.T) {
 	c := client(t, dial, "v1")
 
 	caps := c.Capabilities()
-	if caps.Commit || caps.Pause || caps.Ports || len(caps.Volumes) > 0 || len(caps.Install) > 0 || caps.Keys.Mode != machine.KeysNone {
+	if caps.Commit || caps.Pause || caps.Ports || len(caps.Install) > 0 || caps.Keys.Mode != machine.KeysNone {
 		t.Fatalf("capabilities %+v, want commit, pause, ports, volumes, install, and keys narrowed away", caps)
 	}
 
@@ -169,7 +169,6 @@ func TestAllowListRefuses(t *testing.T) {
 	for name, spec := range map[string]machine.InstanceSpec{
 		"memory":  {Name: "refused", Memory: 1 << 30},
 		"from":    {Name: "refused", From: &inst},
-		"data":    {Name: "refused", Data: &machine.DataVolume{}},
 		"forward": {Name: "refused", Forwards: []machine.Forward{{Port: 9, Instance: "allowed", InstancePort: guest.AgentPort}}},
 	} {
 		if _, err := c.Create(ctx, spec); !errors.Is(err, served.ErrRefused) {

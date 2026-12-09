@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"reflect"
 	"runtime"
 	"slices"
 	"testing"
@@ -25,7 +24,7 @@ func TestCreateFencesAtTheEdge(t *testing.T) {
 		t.Skip("the fake Archil reads the driver's lines with sh")
 	}
 	f := newFakeAPI(t, t.TempDir())
-	d := f.driver(t, "p", "", false)
+	d := f.driver(t, "p", "")
 	spec := machine.InstanceSpec{Name: "dev", Egress: &machine.Egress{Allow: []string{"example.com"}, CloseDNS: true}}
 	inst, err := d.Create(context.Background(), spec)
 	if err != nil {
@@ -57,11 +56,11 @@ func TestSetEgress(t *testing.T) {
 		t.Skip("the fake Archil reads the driver's lines with sh")
 	}
 	f := newFakeAPI(t, t.TempDir())
-	d := f.driver(t, "p", "", true)
+	d := f.driver(t, "p", "")
 	ctx := t.Context()
 	off := machine.URLRequests{Ingress: machine.URLRequest{Mode: machine.URLOff, Strict: true}}
 	inst, err := d.Create(ctx, machine.InstanceSpec{
-		Name: "dev", Start: &machine.BootOptions{}, Data: &machine.DataVolume{}, URLs: off,
+		Name: "dev", Start: &machine.BootOptions{}, URLs: off,
 		Egress: memberFence("old.example.com"),
 	})
 	if err != nil {
@@ -119,13 +118,8 @@ func TestSetEgress(t *testing.T) {
 		t.Fatal(err)
 	}
 	if ingressOf(network) || !slices.Contains(network.Egress.Deny, deny) ||
-		len(network.Egress.Allow) != 1+len(mountHosts) {
+		len(network.Egress.Allow) != 1 {
 		t.Fatalf("changed unrelated rules: %+v", network.Egress)
-	}
-	for _, h := range mountHosts {
-		if !slices.ContainsFunc(network.Egress.Allow, func(a any) bool { return reflect.DeepEqual(a, h) }) {
-			t.Errorf("mount rule %s was lost", h)
-		}
 	}
 	for status, wantErr := range map[string]error{"paused": machine.ErrPaused, "stopped": machine.ErrNotRunning} {
 		f.mu.Lock()

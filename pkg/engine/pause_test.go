@@ -128,8 +128,6 @@ func TestPausedIsRefusedWhatNeedsItStopped(t *testing.T) {
 	e, _ := fakeEngine(t)
 	inst, err := e.Create(ctx, engine.CreateOptions{
 		From: "app", Name: "held",
-		Data:  &machine.DataVolume{},
-		Cache: &machine.CacheVolume{Key: "held"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -154,8 +152,6 @@ func TestPausedIsRefusedWhatNeedsItStopped(t *testing.T) {
 	refused("commit", err)
 	_, err = e.Upgrade(ctx, inst.Name, engine.UpgradeOptions{From: "app"})
 	refused("upgrade", err)
-	_, err = e.SaveCache(ctx, inst, engine.SaveOptions{})
-	refused("save the cache of", err)
 	if err := e.Remove(ctx, inst, true); err != nil {
 		t.Fatalf("remove a paused instance with force: %v", err)
 	}

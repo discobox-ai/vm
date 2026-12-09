@@ -91,18 +91,14 @@ embedder authenticates the channel; the handler authenticates no one.
 - **A hook on every create** (`Options.Create`), after the fields are
   checked and `From` found, before the driver: the embedder forces a fence,
   a size, a forward of its own, or a `From` of another pool there, or
-  refuses. There is no hook on an upgrade, so a client's upgrade with no
-  `From` goes to the driver's base, never the embedder's: no held driver
-  upgrades yet (vz and libkrun attach no data volume, and refuse it). An
-  upgrade hook comes with the first that does (vm#57, vm#61), or a darwin
-  sandbox the hook made from the server's base would be upgraded to the
-  Linux base and refused on its guest OS.
+  refuses. There is no hook on root replacement, which drivers refuse.
+  Create accepts no separate disk settings (ADR 26-12-09-169).
 - **Version.** Every request carries the client's (`Disco-Vm-Version`);
   another than `Options.Version` is refused with a `*VersionError` naming
   both, before the request is routed.
 
 Never served, whatever the list says: `Install`, `Boot` in the serving
-process, a window, host directories, caches, and keys. The client's `Boot`
+process, a window, host directories, and keys. The client's `Boot`
 is its `Start`, as boxd's is: the machine is the server's, held as its
 driver holds it, and outlives the client.
 

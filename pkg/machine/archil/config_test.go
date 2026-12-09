@@ -2,7 +2,6 @@ package archil
 
 import (
 	"encoding/json"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -16,7 +15,7 @@ func TestDecodeAppliesTheDefinitionsDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := map[string]string{"region": cfg.Region, "baseUrl": cfg.BaseURL, "dataDisk": strconv.FormatBool(cfg.DataDisk)}
+	got := map[string]string{"region": cfg.Region, "baseUrl": cfg.BaseURL}
 	for _, f := range Definition().ConfigFields {
 		if f.Required {
 			continue

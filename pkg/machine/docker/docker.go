@@ -30,7 +30,7 @@
 // The daemon owns a running guest, so every command attaches to the container
 // (Attach), and the daemon keeps everything the driver knows (ADR
 // 26-10-23-417): a VM is a container named dvm-<pool>--<name>, labeled
-// with its name, size, and volumes, and a committed VM a Docker image tagged
+// with its name and size, and a committed VM a Docker image tagged
 // disco-vm-vm:<pool>--<name>, labeled likewise. Nothing is kept on the
 // host.
 //
@@ -123,9 +123,6 @@ type Driver struct {
 	// Agent is the disco-vm binary Create puts in a base's image, and the
 	// helper image (helperRepo) runs.
 	Agent string
-	// Root is where the driver keeps volumes and caches on the daemon's host
-	// (ADR 26-11-03-782): Config.Root, or DefaultRoot.
-	Root string
 	// remote is a daemon on another host (Daemon.Remote), whose published
 	// port is no ingress URL of this process's.
 	remote bool
@@ -150,8 +147,7 @@ func New(cfg machine.Config) (*Driver, error) {
 // NewWithDaemon returns a driver for the daemon d, for cfg's pool
 // (machine.DefaultPool when empty), whose fresh VMs are readied from
 // cfg.Base, whose agent is the configured one, with no fallback,
-// and whose directories are under the configured root on the daemon's
-// host. A configuration that names a host is refused: the daemon is d. It
+// A configuration that names a host is refused: the daemon is d. It
 // dials nothing until it is used.
 func NewWithDaemon(cfg machine.Config, d Daemon) (*Driver, error) {
 	// Normalized first, as machine.New does, so a stored configuration
@@ -177,7 +173,7 @@ func newDriver(cfg machine.Config, conf Config, d Daemon) *Driver {
 	if pool == "" {
 		pool = machine.DefaultPool
 	}
-	return &Driver{api: newAPI(d), pool: pool, base: cfg.Base, Agent: conf.Agent, Root: conf.Root, remote: d.Remote}
+	return &Driver{api: newAPI(d), pool: pool, base: cfg.Base, Agent: conf.Agent, remote: d.Remote}
 }
 
 func (*Driver) Name() string { return "docker" }
@@ -193,7 +189,7 @@ func (d *Driver) Capabilities() machine.Capabilities {
 		Commit:  true,
 		Pause:   true,
 		Keys:    machine.KeyCapabilities{Mode: machine.KeysNone},
-		Volumes: []machine.Volume{machine.VolumeData, machine.VolumeCache},
+
 		// Ingress is the port the daemon publishes on its host's loopback,
 		// where the daemon is this host's; pool the container's address on
 		// its network.
@@ -479,12 +475,7 @@ func (d *Driver) create(ctx context.Context, spec machine.InstanceSpec) (machine
 		d.removeImage(base)
 		return machine.Instance{}, err
 	}
-	vols, err := d.prepareVolumes(ctx, spec)
-	if err != nil {
-		d.unstage(vols.staging)
-		d.removeImage(base)
-		return machine.Instance{}, err
-	}
+
 	labels := map[string]string{
 		labelInstance: spec.Name, labelPool: d.pool, labelFrom: fromName,
 		labelCPUs: strconv.Itoa(spec.CPUs), labelMemory: strconv.FormatUint(spec.Memory, 10),
@@ -492,15 +483,15 @@ func (d *Driver) create(ctx context.Context, spec machine.InstanceSpec) (machine
 		labelCommitted: "", labelImage: "", labelReplaces: "", labelReplacedImage: "",
 		labelData: "", labelCache: "", labelCacheBytes: "", labelGeneration: "",
 	}
-	maps.Copy(labels, vols.labels)
-	id, err := d.api.createContainer(ctx, name, d.vmConfig(image.ID, spec.Name, labels, vols.mounts))
+
+	id, err := d.api.createContainer(ctx, name, d.vmConfig(image.ID, spec.Name, labels))
 	if isConflict(err) {
-		d.unstage(vols.staging)
+
 		d.removeImage(base)
 		return machine.Instance{}, fmt.Errorf("docker: a VM named %q: %w", spec.Name, machine.ErrExists)
 	}
 	if err != nil {
-		d.unstage(vols.staging)
+
 		d.removeImage(base)
 		return machine.Instance{}, fmt.Errorf("docker: create %s: %w", name, err)
 	}
@@ -512,13 +503,10 @@ func (d *Driver) create(ctx context.Context, spec machine.InstanceSpec) (machine
 			err = fmt.Errorf("a VM named %q was committed meanwhile: %w", spec.Name, machine.ErrExists)
 		}
 	}
-	if err == nil {
-		// The container holds the name, so the directories are this VM's.
-		err = d.installVolumes(ctx, spec, vols)
-	}
+
 	if err != nil {
 		d.removeContainer(id)
-		d.unstage(vols.staging)
+
 		d.removeImage(base)
 		return machine.Instance{}, fmt.Errorf("docker: container %s: %w", name, err)
 	}
@@ -527,7 +515,7 @@ func (d *Driver) create(ctx context.Context, spec machine.InstanceSpec) (machine
 
 // vmConfig is a VM's container: of image, named for the VM, with its labels
 // and mounts.
-func (d *Driver) vmConfig(image, name string, labels map[string]string, mounts []mount) containerConfig {
+func (d *Driver) vmConfig(image, name string, labels map[string]string) containerConfig {
 	none := []string{}
 	return containerConfig{
 		Image:    image,
@@ -546,7 +534,6 @@ func (d *Driver) vmConfig(image, name string, labels map[string]string, mounts [
 			MaskedPaths:   &none,
 			ReadonlyPaths: &none,
 			Tmpfs:         map[string]string{relayDir: "mode=0700"},
-			Mounts:        mounts,
 		},
 	}
 }
@@ -723,7 +710,7 @@ func (d *Driver) Attach(ctx context.Context, inst machine.Instance) (machine.Mac
 }
 
 // Commit commits the stopped VM's container as its committed image,
-// vmRepo:<pool>--<name>, then removes the container, its volumes, and the
+// vmRepo:<pool>--<name>, then removes the container and the
 // image readied for it. A container a failed removal leaves is the committed
 // VM's: it is listed no more, and Destroy of the committed VM removes it.
 func (d *Driver) Commit(ctx context.Context, inst machine.Instance) (machine.Instance, error) {
@@ -811,29 +798,34 @@ func (d *Driver) Destroy(ctx context.Context, inst machine.Instance) error {
 	return nil
 }
 
-// destroyVM removes a VM's directories, then its containers cs (or, with
-// none, the container id, which may be gone already), then the named
-// volumes of a VM from before ADR 26-11-03-782, then the images the
-// containers ran where nothing else needs them. Directories go first, so a
-// Destroy that fails leaves the VM listed, and a second one finds them; a
-// VM whose containers are gone has none left.
+// destroyVM removes the VM's containers and unused base images after
+// checking that it has no legacy storage.
 func (d *Driver) destroyVM(ctx context.Context, name string, cs []containerInfo, id string) error {
-	if slices.ContainsFunc(cs, hasDirs) {
-		if _, err := d.runDirs(ctx, dirsRequest{Op: opRemove, Name: name}, ""); err != nil {
+
+	if len(cs) == 0 {
+		c, err := d.api.inspectContainer(ctx, id)
+		if isNotFound(err) {
+			return d.removeImages(ctx, "", name)
+		}
+		if err != nil {
 			return err
 		}
+		if !d.managed(c.Config.Labels) || c.Config.Labels[labelInstance] != name {
+			return fmt.Errorf("docker: container %s does not belong to VM %s: %w", id, name, machine.ErrNotFound)
+		}
+		cs = []containerInfo{c}
 	}
-	if len(cs) == 0 {
-		cs = []containerInfo{{ID: id}}
+	for _, c := range cs {
+		if err := requireRoot(c); err != nil {
+			return err
+		}
 	}
 	for _, c := range cs {
 		if err := d.api.removeContainer(ctx, c.ID); err != nil {
 			return fmt.Errorf("docker: remove %s: %w", containerName(d.pool, name), err)
 		}
 	}
-	if err := d.removeOldVolumes(ctx, name); err != nil {
-		return err
-	}
+
 	for _, c := range cs {
 		for _, own := range []string{c.Image, c.Config.Labels[labelReplacedImage]} {
 			if err := d.removeImages(ctx, own, name); err != nil {

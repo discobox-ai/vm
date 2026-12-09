@@ -767,7 +767,7 @@ func TestUnavailable(t *testing.T) {
 func TestLabels(t *testing.T) {
 	f := newFakeAPI(t, t.TempDir())
 	ctx := context.Background()
-	p, q := f.driver(t, "p", "debian:sid", true), f.driver(t, "q", "debian:sid", true)
+	p, q := f.driver(t, "p", "debian:sid"), f.driver(t, "q", "debian:sid")
 	a, err := p.Create(ctx, machine.InstanceSpec{Name: "a"})
 	if err != nil {
 		t.Fatal(err)
@@ -776,33 +776,18 @@ func TestLabels(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c, err := p.Create(ctx, machine.InstanceSpec{Name: "c", Data: &machine.DataVolume{}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if c, err = p.Upgrade(ctx, c, &a); err != nil {
-		t.Fatal(err)
-	}
 	other, err := q.Create(ctx, machine.InstanceSpec{Name: "a"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := map[string]map[string]string{
-		"dvm-p--a": {labelPool: "p", labelInstance: "a"},
-		"dvm-p--b": {labelPool: "p", labelInstance: "b", labelFrom: "a"},
-		"dvm-q--a": {labelPool: "q", labelInstance: "a"},
+		"dvm-p--a": {labelPool: "p", labelInstance: "a", labelRootOnly: "true"},
+		"dvm-p--b": {labelPool: "p", labelInstance: "b", labelFrom: "a", labelRootOnly: "true"},
+		"dvm-q--a": {labelPool: "q", labelInstance: "a", labelRootOnly: "true"},
 	}
 	f.mu.Lock()
 	for _, s := range f.sandboxes {
 		if s.status == "deleted" {
-			continue
-		}
-		if s.id == c.ID {
-			// The upgrade's new sandbox, under a name of its own, names
-			// the one it replaced.
-			if !strings.HasPrefix(s.name, "dvm-p--c--") || s.labels[labelReplaces] == "" || s.labels[labelInstance] != "c" || s.labels[labelFrom] != "a" {
-				t.Errorf("the upgraded sandbox %s is labeled %v", s.name, s.labels)
-			}
 			continue
 		}
 		if !maps.Equal(s.labels, want[s.name]) {
@@ -811,7 +796,7 @@ func TestLabels(t *testing.T) {
 	}
 	f.mu.Unlock()
 
-	listed, err := f.driver(t, "p", "", false).Instances(ctx)
+	listed, err := f.driver(t, "p", "").Instances(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -819,12 +804,12 @@ func TestLabels(t *testing.T) {
 	for _, inst := range listed {
 		from[inst.Name] = inst.From
 	}
-	if !maps.Equal(from, map[string]string{"a": "", "b": "a", "c": "a"}) {
+	if !maps.Equal(from, map[string]string{"a": "", "b": "a"}) {
 		t.Errorf("listed with From %v", from)
 	}
 
 	// A pool's VMs, found by label, are the ones the driver lists.
-	for d, insts := range map[*Driver][]machine.Instance{p: {a, b, c}, q: {other}} {
+	for d, insts := range map[*Driver][]machine.Instance{p: {a, b}, q: {other}} {
 		byLabel, err := d.api.sandboxes(ctx, url.Values{"label": {labelPool + "=" + d.pool}})
 		if err != nil {
 			t.Fatal(err)
@@ -850,7 +835,7 @@ func TestLabels(t *testing.T) {
 		}
 	}
 	f.mu.Unlock()
-	for _, inst := range []machine.Instance{b, c, a} {
+	for _, inst := range []machine.Instance{b, a} {
 		if err := p.Destroy(ctx, inst); err != nil {
 			t.Fatal(err)
 		}
@@ -867,7 +852,7 @@ func TestLabels(t *testing.T) {
 func TestUnlabeledSandboxesAreNoVMs(t *testing.T) {
 	f := newFakeAPI(t, t.TempDir())
 	ctx := context.Background()
-	d := f.driver(t, "p", "debian:sid", false)
+	d := f.driver(t, "p", "debian:sid")
 	if _, err := d.Create(ctx, machine.InstanceSpec{Name: "old"}); err != nil {
 		t.Fatal(err)
 	}

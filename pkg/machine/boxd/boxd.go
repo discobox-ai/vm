@@ -260,9 +260,6 @@ func (d *Driver) Create(ctx context.Context, spec machine.InstanceSpec) (machine
 		// Peers reach a machine on no networks at its ingress URL alone.
 		return machine.Instance{}, fmt.Errorf("boxd: a pool URL on no networks, with the ingress URL off: %w", machine.ErrUnsupported)
 	}
-	if spec.Data != nil || spec.Cache != nil {
-		return machine.Instance{}, fmt.Errorf("boxd: a data or cache volume: %w", machine.ErrUnsupported)
-	}
 	restore := spec.From != nil
 	if restore && len(spec.Networks) > 0 && !spec.Bare {
 		// A restore takes no networks: they are set once it is made, and a
@@ -770,9 +767,9 @@ func (d *Driver) Attach(ctx context.Context, inst machine.Instance) (machine.Mac
 }
 
 // Upgrade is not offered: boxd attaches no disk but a machine's root, so
-// there is no data volume for a new root to keep (ADR 26-11-03-782).
+// replacing its root would discard the workspace.
 func (*Driver) Upgrade(context.Context, machine.Instance, *machine.Instance) (machine.Instance, error) {
-	return machine.Instance{}, fmt.Errorf("boxd: an upgrade keeps a data volume, and boxd attaches none: %w", machine.ErrUnsupported)
+	return machine.Instance{}, fmt.Errorf("boxd: replacing the root would discard the workspace; rebuild it in place: %w", machine.ErrUnsupported)
 }
 
 // Commit boots the stopped VM from its disk, snapshots it under its name,

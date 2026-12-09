@@ -1,19 +1,9 @@
 # docker driver (Linux guests as containers that look like machines)
 
-**Scope:** `pkg/machine/docker`, and the hidden `disco-vm docker-init`
-command that is a guest container's PID 1, and `disco-vm docker-volumes`,
-which a helper container runs. Those commands are the one place above the
-`machine.Driver` seam that names the driver: `internal/cli` imports
-`pkg/machine/docker` for them, since the guest's init is the same binary (one
-binary, see [DESIGN.md](../../DESIGN.md#one-binary-three-roles)). It picks no behavior by OS or driver. Nothing else above
-the seam changed, and `internal/e2e` gained a `docker` target. Like
-boxd, the daemon owns a running guest, so there is no shim, and every
-command attaches to the container; and the daemon keeps everything the
-driver knows, on its images and containers (ADR 26-10-23-417). Only
-volumes and caches are kept on the daemon's host, in directories under
-`/var/lib/discobox` (ADR 26-11-03-782), which the driver reaches through
-helper containers: it needs that directory, or the one `$DISCO_VM_DOCKER_ROOT`
-names, writable on the daemon's host.
+**Scope:** `pkg/machine/docker` and the hidden `disco-vm docker-init`
+command, a guest container's PID 1. The daemon owns running guests,
+containers and images. Fresh and cloned workspaces live on the container
+root (ADR 26-12-09-169).
 
 **Done means:**
 
@@ -143,7 +133,7 @@ guests share it.
 | committed VM | a Docker image `disco-vm-vm:<pool>--<name>`, labeled `ai.discobox.vm.committed`, `.instance`, `.pool`, `.from`, `.cpus`, and `.memory` by the commit (`LABEL` changes, which also blank the volume labels the container carried). Its ID is the Docker image's, `sha256:...`, which is how the driver tells it from a container's bare hex ID; the seam reports no committed mark, which is the caller's to record (ADR 26-11-03-606). |
 | VM | `Instances` lists the pool's committed VMs' images and its containers; `Instance` inspects the committed VM's tag, then the container. A container whose name a committed VM holds is what a failed commit left, and is not listed. Containers and images from before ADR 26-11-03-606 are not read: a container whose `ai.discobox.vm.image` label names an image, which since then only a readying container (`base-<6 hex>`) carries, and the `disco-vm-layer:` and `disco-vm/` tags. Remove them with `docker`, a container's readied `disco-vm-layer:<pool>--base-*` image with it. |
 | `Service` | listen on `tcp:0.0.0.0:7302`; the ingress URL is `http://127.0.0.1:<published port>` while the container runs, and the pool URL `http://<the container's address on its network>:7302`, which another container dials. `Egress` is refused. |
-| `Boot`, `Start`, `Commit`, `SaveCache` of a committed VM | `ErrCommitted`: an image has no container to run. `Attach` and `Service` answer `ErrNotRunning`. |
+| `Boot`, `Start`, `Commit` of a committed VM | `ErrCommitted`: an image has no container to run. `Attach` and `Service` answer `ErrNotRunning`. |
 | `Boot`, `Start` | size the container (`docker update`: CPUs, and memory with no swap) and start it, or unpause one someone paused, then wait for the agent; a container that stops meanwhile (inspected every 2s) ends the wait. The daemon owns the container, so `Start` is `Boot`, but for a paused container, which `Start` unpauses and `Boot` refuses with `ErrPaused`. One unpaused whose agent does not answer is killed, as a container started is, and the error says it resumed and was stopped. |
 | `State` | inspect the container: one someone `docker pause`d is paused, one running is running, and stopped, gone, or committed is stopped. Reading it unpauses nothing. |
 | `Pause` | `docker pause`; one already paused is left so, and one not running is `ErrNotRunning`. A container shares its host's clock, so it is current once `Start` unpauses it (`Capabilities.Pause`). |
@@ -151,11 +141,10 @@ guests share it.
 | `Machine.Done` | waiting starts on the first `Done`, `Err`, or `Kill`, so a machine attached only to run a command leaves nothing running. The daemon's `wait` on the container: exit 0 is a power-off. A failed wait (the daemon restarted) inspects and waits again. |
 | `Machine.Kill` | SIGKILL to the container. |
 | `Machine` guest operations | the agent (`guest.Client`), each connection a docker exec of `disco-vm pipe unix:/run/disco-vm-relay/guest/run/disco-vm/agent.sock`, on the container's side. |
-| volumes | directories on the daemon's host under the root (`$DISCO_VM_DOCKER_ROOT`, default `/var/lib/discobox`): `Data` at `data/pools/<pool>/vms/<name>`, `Cache` at `cache/pools/<pool>/vms/<name>`, bind-mounted at `/.discobox/data` and `/.discobox/cache`. The container carries `ai.discobox.vm.data`, `.cache`, `.cache-bytes`, and `.generation`. Every step is a helper container of `disco-vm-helper:<sha256 prefix of the agent>`, an image imported (`POST /images/create?fromSrc=-`) of the agent alone, never removed by the driver (another disco-vm version on the daemon may use its own), with no network, bind-mounting the root at `/discobox` and running `disco-vm docker-volumes REQUEST` (JSON in its argument and on its stdout; exit 3 is `ErrCacheMoved`); copies keep owners, modes, times, symlinks, and hard links. Create makes the directories and stages the cache clone in `cache/pools/<pool>/vms/.<name>--<random>` before its container (a bind source must exist), and empties the data directory and renames the clone into place only once the container holds the name. docker-init chowns a root-owned `/.discobox` and each mount point into the guest's uids at every start, so on the host files keep the guest's shifted uids. A directory has no quota, so a size is a hint. A VM made before ADR 26-11-03-782 mounts named volumes `dvm-<pool>--<name>--data-<random>` and `--cache-<random>` instead: it boots with them, and `Upgrade` copies them into its directories and removes them. |
-| caches | a generation is `cache/pools/<pool>/keys/<key>/<generation>`, and the key's pointer `current.json` beside it (generation, size, when saved), replaced by a rename once its generation is whole and renamed into place, so no VM clones a partial one. `keys/<key>/.lock` is a flock every helper on the host shares: a clone holds it shared while it copies, and `SaveCache`'s guard, publish, and prune of the key's other generations hold it exclusive, after the copy, which goes to a hidden `.save-<generation>`, held by a flock on `.save-<generation>.lock` while the save lives, and is checked against the guard first too; a prune removes a copy whose lock nobody holds. `Caches` reads each key's pointer; `DeleteCache` removes the pointer, then the generations, and keeps the key's directory and lock. `SaveCache` of a VM from before the ADR reads its named cache volume. Generations saved as named volumes then are not read, so their keys start empty; `docker volume rm` removes them. |
-| `Upgrade` | refuse a committed VM (`ErrCommitted`), a running container, a `from` that is not one of the pool's committed VMs (`ErrNotFound`) or not linux, and a fresh root with no base (`ErrUnsupported`). Make the new container, of the committed VM's image or one readied from the base, with the VM's labels (`.from` the new one, `.replaces` the IDs it replaced, `.replaced-image` the image the old one ran) and its same directories, as `dvm-<pool>--<name>--upgrade`; remove the old container; rename the new one into place; remove the named volumes of a VM from before ADR 26-11-03-782, and the old image where nothing else needs it. The old container is checked stopped again once the new one is made. Caught between: the VM is the old container until it is removed, then the new one, which `Instance` and `Instances` find under the name; from the moment the new container exists `Boot`, `Start`, and `Commit` refuse the VM, `Upgrade` from the same `from` finishes it without reading that committed VM again (it may be gone), and `Destroy` removes both. An `Instance` whose container was replaced still names the VM, by `.replaces`. |
-| `Commit` | refuse a running container; empty its `/etc/machine-id`, so every VM created from it makes its own, `docker commit` it as `disco-vm-vm:<pool>--<name>`, then remove the container and its directories as `Destroy` does. `docker commit` never holds a bind mount. |
-| `Destroy` | of a VM: its directories, then `docker rm -f` of its container and an upgrade's new one, then the named volumes of a VM from before ADR 26-11-03-782, found by their labels (one a later VM of the name mounts is left), then the image the container ran if no tag names it any more, then the `disco-vm-base:<pool>--<name>--*` tag of the image the container ran, and every other one of the name older than 30 minutes that no container runs: what a Destroy that failed partway or a create that lost a race left, and never a create of the name still readying (no name has `--`, so another name's are never matched). Of a committed VM: a container a failed commit left, then its tag, removed with `force`, which the daemon turns into an untag where a container runs the image: a VM created from it stands alone, and its own `Destroy` removes the untagged image. |
+| volumes | The workspace is part of the root. Legacy volumes must be migrated. |
+| `Upgrade` | Refused with `ErrUnsupported`, since a root replacement would discard the workspace. |
+| `Commit` | refuse a running container; empty its `/etc/machine-id`, so every VM created from it makes its own, `docker commit` it as `disco-vm-vm:<pool>--<name>`, then remove the container as `Destroy` does. `docker commit` never holds a bind mount. |
+| `Destroy` | Removes the container or committed image and cleans up unused base images. Legacy volume-backed VMs must be migrated before removal. |
 
 The driver talks to the Docker Engine API over its `host` itself, not
 through the docker CLI or SDK, as boxd's does. A caller that embeds it can
@@ -206,15 +195,13 @@ The driver's own fields (`docker.Config`, ADR 26-11-11-215) are flags,
 environment variables, or `--driver-config` keys; `disco-vm --help=docker`
 lists them. The driver reads none of the variables itself: the command line
 does, and an embedder sets `machine.Config.DriverConfig`. `New` refuses a
-`host` that is not `unix://` or `tcp://`, and a `root` or an `agent` that is
+`host` that is not `unix://` or `tcp://`, and an `agent` that is
 not absolute; the agent is checked a regular ELF file before it is read.
-All three are privileged: they choose the daemon, host directories guests
-mount, and what runs as root in a guest.
+Both fields are privileged: they choose the daemon and what runs as root in a guest.
 
 | key | flag | env | default | |
 |---|---|---|---|---|
 | `host` | `--docker-host` | `DOCKER_HOST` | `unix:///var/run/docker.sock` | `unix://` or `tcp://` without TLS. Docker contexts, `ssh://`, and TLS are not read. |
-| `root` | `--docker-root` | `DISCO_VM_DOCKER_ROOT` | `/var/lib/discobox` | where volumes and caches are kept on the daemon's host |
 | `agent` | `--docker-agent` | `DISCO_VM_AGENT` | set by the command line: itself on linux, the linux disco-vm it carries elsewhere | the absolute path of the static linux disco-vm, for the daemon's CPU, that Create puts in the base |
 
 | env | default | |

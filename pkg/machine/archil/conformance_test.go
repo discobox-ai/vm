@@ -9,7 +9,6 @@ import (
 	"os"
 	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -32,41 +31,31 @@ func TestConformance(t *testing.T) {
 	if image == "" || os.Getenv(APIKeyEnv) == "" || os.Getenv(RegionEnv) == "" {
 		t.Skipf("set %s, %s (such as aws-us-east-1), and %s (an image, such as debian:sid) to run the conformance suite against Archil", APIKeyEnv, RegionEnv, ImageEnv)
 	}
-	for _, dataDisk := range []bool{false, true} {
-		t.Run(dataDisks(dataDisk), func(t *testing.T) {
-			values := machine.ConfigFromEnv("archil")
-			values["dataDisk"] = strconv.FormatBool(dataDisk)
-			config, err := machine.ConfigFromValues("archil", values)
-			if err != nil {
-				t.Fatal(err)
-			}
-			d, err := machine.New("archil", machine.Config{Pool: "conformance", Base: image, Keys: machine.KeyFromEnv("archil"), DriverConfig: config})
-			if err != nil {
-				t.Fatal(err)
-			}
-			machinetest.Run(t, d, machinetest.Config{
-				CPUs:        2,
-				Memory:      2 << 30,
-				Size:        d.(*Driver).size,
-				Timeout:     5 * time.Minute,
-				ScratchDir:  "/var/lib",
-				Credentials: d.(*Driver).honoredTokens,
-				Pause:       d.(*Driver).pause,
-				Members: func(pool string, host machine.PoolHost) (machine.Driver, error) {
-					return machine.New("archil", machine.Config{Pool: pool, Base: image, Keys: machine.KeyFromEnv("archil"), DriverConfig: config, Host: &host})
-				},
-				ProviderAPI: d.(*Driver).api.base,
-			})
-		})
+	values := machine.ConfigFromEnv("archil")
+	config, err := machine.ConfigFromValues("archil", values)
+	if err != nil {
+		t.Fatal(err)
 	}
-}
-
-// dataDisks names a conformance run by where its new VMs keep their data.
-func dataDisks(on bool) string {
-	if on {
-		return "data-disk"
+	d, err := machine.New("archil", machine.Config{Pool: "conformance", Base: image, Keys: machine.KeyFromEnv("archil"), DriverConfig: config})
+	if err != nil {
+		t.Fatal(err)
 	}
-	return "root"
+	t.Run("retained-disk", func(t *testing.T) {
+		exerciseRetainedDisk(t, d.(*Driver))
+	})
+	machinetest.Run(t, d, machinetest.Config{
+		CPUs:        2,
+		Memory:      2 << 30,
+		Size:        d.(*Driver).size,
+		Timeout:     5 * time.Minute,
+		ScratchDir:  "/var/lib",
+		Credentials: d.(*Driver).honoredTokens,
+		Pause:       d.(*Driver).pause,
+		Members: func(pool string, host machine.PoolHost) (machine.Driver, error) {
+			return machine.New("archil", machine.Config{Pool: pool, Base: image, Keys: machine.KeyFromEnv("archil"), DriverConfig: config, Host: &host})
+		},
+		ProviderAPI: d.(*Driver).api.base,
+	})
 }
 
 // size reads the size Archil holds a VM's sandbox to, as someone with
@@ -110,15 +99,6 @@ func TestConformanceFakeAPI(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("the fake Archil's guests run on the host, and Archil's guests are linux")
 	}
-	for _, dataDisk := range []bool{false, true} {
-		t.Run(dataDisks(dataDisk), func(t *testing.T) {
-			conformanceFakeAPI(t, dataDisk)
-		})
-	}
-}
-
-// conformanceFakeAPI is one run of TestConformanceFakeAPI.
-func conformanceFakeAPI(t *testing.T, dataDisk bool) {
 	t.Helper()
 	f := newFakeAPI(t, t.TempDir())
 	// Registered first, so it runs once the suite's own cleanups have.
@@ -137,7 +117,7 @@ func conformanceFakeAPI(t *testing.T, dataDisk bool) {
 			}
 		}
 	})
-	d := f.driver(t, machine.DefaultPool, "debian:sid", dataDisk)
+	d := f.driver(t, machine.DefaultPool, "debian:sid")
 	machinetest.Run(t, d, machinetest.Config{
 		// Not Archil's default size, so a size not kept shows.
 		CPUs:       3,
@@ -164,7 +144,7 @@ func TestFreshVMsUseTheConfiguredImage(t *testing.T) {
 	f := newFakeAPI(t, t.TempDir())
 	ctx := context.Background()
 	for _, c := range []struct{ base, want string }{{"", fakeDefaultImage}, {"debian:sid", "debian:sid"}} {
-		d := f.driver(t, "images", c.base, false)
+		d := f.driver(t, "images", c.base)
 		inst, err := d.Create(ctx, machine.InstanceSpec{Name: "fresh"})
 		if err != nil {
 			t.Fatal(err)
@@ -216,7 +196,7 @@ func TestCommandLinesAreWhatShRuns(t *testing.T) {
 func TestStateReadsPausedAndWakesNothing(t *testing.T) {
 	f := newFakeAPI(t, t.TempDir())
 	ctx := context.Background()
-	d := f.driver(t, "states", "debian:sid", false)
+	d := f.driver(t, "states", "debian:sid")
 	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "vm"})
 	if err != nil {
 		t.Fatal(err)
@@ -250,7 +230,7 @@ func TestStateReadsPausedAndWakesNothing(t *testing.T) {
 func TestPauseWaitsOutPausingAndReturnsARefusal(t *testing.T) {
 	f := newFakeAPI(t, t.TempDir())
 	ctx := context.Background()
-	d := f.driver(t, "pauses", "debian:sid", false)
+	d := f.driver(t, "pauses", "debian:sid")
 	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "vm"})
 	if err != nil {
 		t.Fatal(err)
@@ -299,7 +279,7 @@ func TestPauseWaitsOutPausingAndReturnsARefusal(t *testing.T) {
 func TestKillReturnsAStopArchilRefuses(t *testing.T) {
 	f := newFakeAPI(t, t.TempDir())
 	ctx := context.Background()
-	d := f.driver(t, "kills", "debian:sid", false)
+	d := f.driver(t, "kills", "debian:sid")
 	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "vm"})
 	if err != nil {
 		t.Fatal(err)
@@ -335,7 +315,7 @@ func TestKillReturnsAStopArchilRefuses(t *testing.T) {
 func TestKillIsBoundedWhenTheSandboxNeverStops(t *testing.T) {
 	f := newFakeAPI(t, t.TempDir())
 	ctx := context.Background()
-	d := f.driver(t, "kills", "debian:sid", false)
+	d := f.driver(t, "kills", "debian:sid")
 	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "vm"})
 	if err != nil {
 		t.Fatal(err)
@@ -372,7 +352,7 @@ func TestKillIsBoundedWhenTheSandboxNeverStops(t *testing.T) {
 func TestStopAndWaitReturnsAStopArchilRefuses(t *testing.T) {
 	f := newFakeAPI(t, t.TempDir())
 	ctx := context.Background()
-	d := f.driver(t, "stops", "debian:sid", false)
+	d := f.driver(t, "stops", "debian:sid")
 	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "vm"})
 	if err != nil {
 		t.Fatal(err)

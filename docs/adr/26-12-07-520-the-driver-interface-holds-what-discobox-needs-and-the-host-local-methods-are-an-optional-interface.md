@@ -49,7 +49,7 @@ At `344f541`:
   `SharedDirectories` and `MaxRunning` sit with `Commit`, `Pause` and
   `Members`.
 - **discobox, at its pin `7fddeeda143a`**, calls none of `Install`, `Boot`,
-  `View`, `ViewInstall`, `Machine.Dial`, the forwards or the cache methods,
+  `View`, `ViewInstall`, `Machine.Dial`, the forwards,
   and reads none of those capability fields (worked out from the type
   checker's record of every disco-vm object its non-test code uses). It
   links boxd and archil, and hcs on Windows, whose every pool it refuses.
@@ -74,10 +74,9 @@ requires no window, install, host-held boot or guest port.
 
 `machine.Driver` keeps `Name`, `Capabilities`, `Check`, `Create`,
 `Instance`, `Instances`, `Destroy`, `Start`, `State`, `Attach`, `Commit`,
-`Upgrade`, `Listen`, `Service`, `Reach`, the cache methods and the key
-methods. `machine.Machine` keeps `Guest`, `Kill`, `Pause`, `Done` and `Err`.
+`Upgrade`, `Listen`, `Service`, `Reach`, the key methods. `machine.Machine` keeps `Guest`, `Kill`, `Pause`, `Done` and `Err`.
 
-`Upgrade`, the cache methods and the key methods are not host-local, so they
+`Upgrade` and the key methods are not host-local, so they
 stay here, though discobox's interface leaves them out (discobox ADR
 26-12-07-232 §1). Whether they leave the core is a separate decision.
 
@@ -104,7 +103,7 @@ type LocalMachine interface {
 - **`LocalCapabilities`** takes `Display`, `View`, `Ports`, `AcrossPools`,
   `Agent`, `Install`, `SharedDirectories` and `MaxRunning` out of
   `Capabilities`. `Capabilities` keeps `GuestOS`, `MaxMachines`, `Commit`,
-  `Pause`, `Keys`, `Bare`, `Networks`, `Egress`, `Volumes`, `URLs`,
+  `Pause`, `Keys`, `Bare`, `Networks`, `Egress`, `URLs`,
   `Members` and `HostAccount`.
 - **Implemented by** the drivers whose VMs run on this host: the `local`
   package's (vz, hcs, fake), libkrun, and docker for what it does.

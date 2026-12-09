@@ -178,8 +178,7 @@ file fails is removed, so `run` leaves a running VM or none (ADR
   launch daemon that runs the agent each boot attaches on a drive (vz's
   macOS, ADR 26-11-13-318).
 
-`Engine.Commit` (`commit VM`) freezes a stopped VM under its name: its data
-volume and cache clone go, and its disk is what VMs are created from. A
+`Engine.Commit` (`commit VM`) freezes a stopped VM under its name: its root is what VMs are created from. A
 running VM is refused. On a driver that does not report
 `Capabilities.Commit` (ADR 26-11-03-868), the engine refuses `Commit`, a
 `From`, and an upgrade's `--from` with an error wrapping `machine.ErrUnsupported` that names the
@@ -293,42 +292,12 @@ guests: a driver enforces `Capabilities.MaxRunning` across every pool
 (`machine.ErrCapacity`).
 
 
-## An instance's volumes, and a cache saved only on request
+## The workspace stays on the root
 
-`create` and `run` give an instance a data volume (`--data SIZE`) and a
-cache volume (`--cache KEY`, `--cache-size SIZE`), at
-`machine.VolumePath` (ADR 26-11-02-180;
-[pkg/machine](../machine/DESIGN.md#two-volumes-at-fixed-paths-and-a-cache-is-saved-only-on-request)).
-`Engine.Create` refuses, with `ErrUnsupported`, a volume the driver does not
-list in `Capabilities.Volumes`, and never makes a directory on the root disk
-in its place; it refuses a negative size and a key that is not one
-(`machine.ValidateCacheKey`), before it finds the `From`.
-
-`Engine.SaveCache` (`cache save INSTANCE [KEY]`) publishes a stopped
-instance's cache volume as a new generation of a key, the instance's own by
-default, and keeps the instance; one not found stopped is refused, as
-`Commit` refuses it. A save to the key the instance started from is
-guarded by the generation it was cloned from (`Instance.Cache.Generation`),
-so a run that began from an older cache never replaces a newer one; another
-key is saved unguarded, and `SaveOptions.Force` (`--force`) drops the guard.
-`Engine.Caches` (`cache ls`) and `Engine.DeleteCache` (`cache rm`) are the
-driver's. A second guarded save from one instance is refused too, since the
-key has moved to its own first save: force it, or save from a new instance.
-
-`Engine.Upgrade` (`upgrade VM [--from COMMITTED]`) gives a stopped VM a new
-root, a copy of a committed VM or fresh from the base, and keeps its name,
-settings, data volume, and cache clone (ADR 26-11-03-782;
-[pkg/machine](../machine/DESIGN.md#a-data-volume-is-its-vms-and-upgrade-gives-it-a-new-root)).
-It refuses, before the driver, a VM with no data volume on a driver that
-does not list `VolumeData` (one with a data volume is upgraded whatever its
-driver lists now, ADR 26-11-28-860 §3), a
-`--from` on a driver that does not report `Commit`, a VM
-not found stopped, and a `--from` that is the VM itself, another guest OS,
-or running. A `--from` it does not find goes to the driver by name, which
-finishes an interrupted upgrade without it where it can and refuses it
-(`ErrNotFound`) where it cannot. The old root is gone for good: a caller that wants a
-way back commits the VM first. This is how a caller rebuilds a VM and keeps
-its data; `rm` is the only way the data goes, besides `commit`.
+Create and run leave workspace placement on the root (ADR 26-12-09-169).
+The driver refuses root replacement through `Upgrade`; a client can
+rebuild in place. Before moving a legacy disk-backed placement to this
+lifecycle, export and restore its data to a root-backed VM.
 
 ## disco-vm does not converge guests
 

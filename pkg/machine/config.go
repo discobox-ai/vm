@@ -353,6 +353,10 @@ func Normalize(driver string, config json.RawMessage) (json.RawMessage, error) {
 }
 
 func unknownField(driver, key string, def Definition) error {
+	if (driver == "archil" && key == "dataDisk") || (driver == "docker" && key == "root") {
+		return fmt.Errorf("%s: configuration: %s was removed; migrate any legacy workspace to a root-backed VM before removing this setting", driver, key)
+	}
+
 	if len(def.Current()) == 0 {
 		return fmt.Errorf("%s: configuration: unknown field %q: the driver takes none", driver, key)
 	}

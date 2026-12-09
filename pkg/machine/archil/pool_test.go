@@ -37,7 +37,7 @@ func TestAMemberReachesItsHostAlone(t *testing.T) {
 	}
 	ctx := context.Background()
 	f := newFakeAPI(t, t.TempDir())
-	provider := f.driver(t, "provider", "", false)
+	provider := f.driver(t, "provider", "")
 	host, err := provider.Create(ctx, machine.InstanceSpec{Name: "pool1"})
 	if err != nil {
 		t.Fatal(err)
@@ -47,24 +47,11 @@ func TestAMemberReachesItsHostAlone(t *testing.T) {
 	if caps := d.Capabilities(); !caps.HoldsMember(machine.Linux) || caps.HostAccount {
 		t.Fatalf("archil holds linux members, and its host holds nothing of the account; it reports %v and %t", caps.Members, caps.HostAccount)
 	}
-	// A member has no data volume, however the driver is configured.
-	disks, err := New(machine.Config{
-		Pool: "pool3", Keys: machine.StaticKey(machine.Key{Driver: "archil", Secret: "key-fake"}), Host: &machine.PoolHost{Pool: "provider", Name: "pool1"},
-		DriverConfig: json.RawMessage(fmt.Sprintf(`{"region":"aws-us-east-1","baseUrl":%q,"dataDisk":true}`, f.srv.URL)),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if v := disks.Capabilities().Volumes; len(v) != 0 {
-		t.Errorf("a members' driver configured for data disks attaches %v", v)
-	}
-
 	for name, spec := range map[string]machine.InstanceSpec{
 		"networks": {Name: "m0", Networks: []string{"n"}},
 		"a fence":  {Name: "m0", Egress: &machine.Egress{Allow: []string{"example.com"}}},
 		"a strip":  {Name: "m0", Bare: true},
 		"ingress":  {Name: "m0", URLs: machine.URLRequests{Ingress: machine.URLRequest{Mode: machine.URLOn}}},
-		"data":     {Name: "m0", Data: &machine.DataVolume{Bytes: 1 << 30}},
 	} {
 		if _, err := d.Create(ctx, spec); !errors.Is(err, machine.ErrUnsupported) {
 			t.Errorf("a member's create that names %s: %v, not ErrUnsupported", name, err)
@@ -175,7 +162,7 @@ func TestAMemberReachesItsHostAlone(t *testing.T) {
 
 	// A VM of the pool made before it had its host, its ingress URL on, is
 	// handed no reach, and nothing is minted for it.
-	before := f.driver(t, "pool1", "", false)
+	before := f.driver(t, "pool1", "")
 	old, err := before.Create(ctx, machine.InstanceSpec{Name: "old"})
 	if err != nil {
 		t.Fatal(err)

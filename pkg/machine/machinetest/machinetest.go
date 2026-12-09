@@ -28,14 +28,11 @@
 // guest's agent port is dialed through an attached machine and no port but
 // the agent's and the service's is, and a guest reaches a peer's agent port
 // through a forward and no other of its ports, or the driver refuses both; a
-// data volume
-// is kept across a boot and never in a committed VM; a cache volume is a
-// private clone of its key's generation, which only a save moves; an
-// upgrade gives a stopped VM a new root and keeps its name, settings, and
-// volumes, or the driver refuses it; and a key
+// workspace stays on the root across a boot and a refused root replacement;
+// and a key
 // the driver issues runs the pool's machines, cannot issue another, and
 // works no more once it is revoked. That a VM is committed is the caller's
-// to record, so the suite never boots one again. Every VM and cache the suite
+// to record, so the suite never boots one again. Every VM the suite
 // makes it removes, a removal that fails fails the case that made it, and
 // the suite ends by failing on, and removing, any of its run still in a pool
 // it used.
@@ -116,8 +113,7 @@ type Config struct {
 	// stand-in whose guest is this host's process, on its network and its
 	// mounts. The suite then looks from inside it for nothing only a machine
 	// of its own shows: no resolver answering a guest whose fence closes DNS
-	// (Egress.CloseDNS), and a data volume that is a mount. The fence and
-	// the volume are still checked as the driver reports them.
+	// (Egress.CloseDNS). The fence is still checked as the driver reports it.
 	HostGuest string
 	// GuestAgent is where the disco-vm agent is in the guest, which the
 	// suite runs as `dial-host` to reach a peer through a forward. Empty
@@ -211,9 +207,6 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 			pools = append(pools, sweptPool{members, func(string) bool { return true }})
 		}
 		sweep(suite, pools)
-		if caps.Attaches(machine.VolumeCache) {
-			sweepCaches(suite, driver, pools[0].ours)
-		}
 	})
 	names := 0
 	newName := func() string {
@@ -353,7 +346,7 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 		}
 		suiteOwned[inst.Name] = true
 		suite.Cleanup(func() { remove(suite, driver, committed) })
-		if committed.Name != inst.Name || committed.GuestOS != inst.GuestOS || committed.Data != nil || committed.Cache != nil {
+		if committed.Name != inst.Name || committed.GuestOS != inst.GuestOS {
 			t.Fatalf("committed %+v from %+v", committed, inst)
 		}
 		found, err := driver.Instance(ctx, inst.Name)
@@ -1244,16 +1237,6 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 				}
 				t.Fatalf("a forward to another pool's instance, on a driver that does not list AcrossPools: %v, want ErrUnsupported", err)
 			}
-			if caps.Commit && caps.Attaches(machine.VolumeData) {
-				spec := copied
-				spec.Data = &machine.DataVolume{}
-				inst := create(t, spec)
-				from := committed
-				from.Pool = other
-				if _, err := driver.Upgrade(ctx, inst, &from); !errors.Is(err, machine.ErrUnsupported) {
-					t.Fatalf("an upgrade to another pool's committed VM, on a driver that does not list AcrossPools: %v, want ErrUnsupported", err)
-				}
-			}
 			t.Skip("the driver reaches no other pool")
 		}
 		if cfg.Pool == nil {
@@ -1319,23 +1302,6 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 					remove(t, driver, inst)
 				}
 				t.Fatalf("a key the driver issued forwarded to pool %s: %v, want ErrUnauthorized", other, err)
-			}
-			if caps.Attaches(machine.VolumeData) {
-				spec := copied
-				spec.Data = &machine.DataVolume{}
-				inst := create(t, spec)
-				if _, err := keyed.Upgrade(ctx, inst, &from); !errors.Is(err, machine.ErrUnauthorized) {
-					t.Fatalf("a key the driver issued upgraded a VM to pool %s's: %v, want ErrUnauthorized", other, err)
-				}
-			}
-		}
-		if caps.Attaches(machine.VolumeData) {
-			spec := copied
-			spec.Data = &machine.DataVolume{}
-			inst := create(t, spec)
-			upgraded, err := driver.Upgrade(ctx, inst, &from)
-			if err != nil || upgraded.From != from.Name || upgraded.FromPool != other {
-				t.Fatalf("an upgrade to pool %s's committed VM: %+v, %v", other, upgraded, err)
 			}
 		}
 		spec := machine.InstanceSpec{From: &from}
@@ -1490,21 +1456,19 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 		}
 	})
 
-	// A fresh VM created started, fenced and with a data volume, returns
+	// A fresh VM created started, fenced and with a workspace on the root, returns
 	// running with the volume mounted (asked of a linux guest), and reports the fence as asked once
 	// created, once stopped, and booted again, when the write to the volume
 	// is still there: a provider that mounts the volume at the create or a
 	// boot may add to the fence for it, and that is not the fence's.
-	t.Run("created-started-fenced-with-data", func(t *testing.T) {
+	t.Run("created-started-fenced", func(t *testing.T) {
 		spec := machine.InstanceSpec{
 			CPUs: cfg.CPUs, Memory: cfg.Memory, Start: &machine.BootOptions{},
-			Data: &machine.DataVolume{}, Egress: &machine.Egress{Allow: []string{"example.com"}},
+			Egress: &machine.Egress{Allow: []string{"example.com"}},
 		}
 		switch {
 		case !caps.Fences(spec.Egress):
 			t.Skip("the driver holds no list")
-		case !caps.Attaches(machine.VolumeData):
-			t.Skip("the driver attaches no data volume")
 		}
 		spec.Name = newName()
 		createCtx, cancel := context.WithTimeout(ctx, cfg.Timeout)
@@ -1514,7 +1478,7 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 			t.Skipf("the driver has no base: %v", err)
 		}
 		if err != nil {
-			t.Fatalf("create %s started, fenced, with a data volume: %v", spec.Name, err)
+			t.Fatalf("create %s started, fenced, with a workspace on the root: %v", spec.Name, err)
 		}
 		t.Cleanup(func() {
 			if m, err := driver.Attach(context.Background(), inst); err == nil {
@@ -1528,9 +1492,6 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 			if err != nil || got.Egress == nil || !slices.Equal(got.Egress.Allow, spec.Egress.Allow) {
 				t.Fatalf("an instance fenced to %q %s reports %+v: %v", spec.Egress.Allow, when, got.Egress, err)
 			}
-			if got.Data == nil {
-				t.Fatalf("an instance created with a data volume %s reports none", when)
-			}
 		}
 		wantState(t, driver, inst, machine.StateRunning, "created started")
 		fenced("once created started")
@@ -1539,23 +1500,16 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 			t.Fatalf("attach to a VM created started: %v", err)
 		}
 		reachable(t, m)
-		dir := machine.VolumePath(inst.GuestOS, machine.VolumeData)
-		if inst.GuestOS == machine.Linux && cfg.HostGuest == "" {
-			// A write kept across a boot could be the root's: the volume
-			// is a mount of its own.
-			if out := guestOutput(t, m, []string{"/bin/sh", "-c", "cut -d ' ' -f 2 /proc/mounts | grep -qxF " + dir + " && echo mounted"}); out != "mounted" {
-				t.Fatalf("the data volume of a VM created started is not mounted at %s: %q", dir, out)
-			}
-		}
+		dir := marker
 		if err := m.CopyTo(ctx, dir, tarOf(t, "data.txt", "kept")); err != nil {
-			t.Fatalf("write to the data volume of a VM created started: %v", err)
+			t.Fatalf("write to the workspace of a VM created started: %v", err)
 		}
 		shutdown(t, m)
 		fenced("once it stops")
 		m = boot(t, inst)
 		fenced("booted again")
 		if got := readMarker(t, m, dir+"/data.txt"); got != "kept" {
-			t.Fatalf("the data volume of a VM created started reads %q after a stop and a boot", got)
+			t.Fatalf("the workspace of a VM created started reads %q after a stop and a boot", got)
 		}
 		shutdown(t, m)
 	})
@@ -1915,343 +1869,25 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 		}
 	})
 
-	// A data volume is the instance's: empty at Create, kept across a stop
-	// and a boot, gone with the instance, and never in a committed VM, where
-	// the driver commits. A driver that attaches none refuses it.
-	t.Run("a-data-volume", func(t *testing.T) {
-		spec := start
-		spec.Data = &machine.DataVolume{}
-		if !caps.Attaches(machine.VolumeData) {
-			spec.Name = fmt.Sprintf("conformance-%s-data", run)
-			if inst, err := driver.Create(ctx, spec); !errors.Is(err, machine.ErrUnsupported) {
-				if err == nil {
-					remove(t, driver, inst)
-				}
-				t.Fatalf("a driver that attaches no data volume made an instance with one: %v, want ErrUnsupported", err)
-			}
-			t.Skip("the driver attaches no data volume")
-		}
-		dir := machine.VolumePath(guestOS, machine.VolumeData)
-		inst := create(t, spec)
-		if got, err := driver.Instance(ctx, inst.Name); err != nil || got.Data == nil {
-			t.Fatalf("an instance with a data volume reports %+v: %v", got.Data, err)
-		}
+	t.Run("root-replacement-refused", func(t *testing.T) {
+		inst := create(t, copied)
 		m := boot(t, inst)
-		if err := m.CopyTo(ctx, dir, tarOf(t, "data.txt", "kept")); err != nil {
-			t.Fatalf("write to the data volume: %v", err)
+		if err := m.CopyTo(ctx, marker, tarOf(t, "workspace.txt", "on the root")); err != nil {
+			t.Fatal(err)
 		}
 		shutdown(t, m)
-		m = boot(t, inst)
-		if got := readMarker(t, m, dir+"/data.txt"); got != "kept" {
-			t.Fatalf("the data volume reads %q after a stop and a boot", got)
+		if _, err := driver.Upgrade(ctx, inst, nil); !errors.Is(err, machine.ErrUnsupported) {
+			t.Fatalf("root replacement: %v, want ErrUnsupported", err)
+		}
+		got, err := driver.Instance(ctx, inst.Name)
+		if err != nil || got.ID != inst.ID {
+			t.Fatalf("root replacement changed the VM: %+v, %v", got, err)
+		}
+		m = boot(t, got)
+		if got := readMarker(t, m, marker+"/workspace.txt"); got != "on the root" {
+			t.Fatalf("workspace after refused root replacement: %q", got)
 		}
 		shutdown(t, m)
-		gone := start
-		gone.Name, gone.Data = fmt.Sprintf("conformance-%s-data-gone", run), &machine.DataVolume{}
-		destroyed, err := driver.Create(ctx, gone)
-		if err != nil {
-			t.Fatalf("create %s: %v", gone.Name, err)
-		}
-		t.Cleanup(func() { remove(t, driver, destroyed) })
-		m = boot(t, destroyed)
-		if err := m.CopyTo(ctx, dir, tarOf(t, "data.txt", "destroyed")); err != nil {
-			t.Fatalf("write to the data volume: %v", err)
-		}
-		shutdown(t, m)
-		if err := driver.Destroy(ctx, destroyed); err != nil {
-			t.Fatalf("destroy %s: %v", gone.Name, err)
-		}
-		reborn, err := driver.Create(ctx, gone)
-		if err != nil {
-			t.Fatalf("create %s again: %v", gone.Name, err)
-		}
-		t.Cleanup(func() { remove(t, driver, reborn) })
-		m = boot(t, reborn)
-		absent(t, m, dir+"/data.txt", "a new instance of a destroyed one's name")
-		shutdown(t, m)
-		if !caps.Commit {
-			return
-		}
-		img := commit(t, inst)
-		again := of(img)
-		again.Data = &machine.DataVolume{}
-		m = boot(t, create(t, again))
-		absent(t, m, dir+"/data.txt", "the data volume of a VM created from a committed one")
-		shutdown(t, m)
-		bare := create(t, of(img))
-		if got, err := driver.Instance(ctx, bare.Name); err != nil || got.Data != nil {
-			t.Fatalf("a VM created from a committed one, with no volume, reports data %+v: %v", got.Data, err)
-		}
-		m = boot(t, bare)
-		absent(t, m, dir+"/data.txt", "a committed VM")
-	})
-
-	// A cache volume is a private clone of its key's current generation,
-	// which only a save moves: a write is seen by no live peer and by no
-	// later instance until it is saved; a guarded save is refused once the
-	// key has moved; another key sees nothing; and an instance keeps its
-	// clone once its key is removed; and a committed VM has no cache, where
-	// the driver commits. A driver that attaches none refuses it.
-	t.Run("a-cache-volume", func(t *testing.T) {
-		key, other := "conformance-"+run, "conformance-"+run+"-other"
-		withCache := func(key string) machine.InstanceSpec {
-			spec := start
-			spec.Cache = &machine.CacheVolume{Key: key}
-			return spec
-		}
-		if !caps.Attaches(machine.VolumeCache) {
-			spec := withCache(key)
-			spec.Name = fmt.Sprintf("conformance-%s-cache", run)
-			if inst, err := driver.Create(ctx, spec); !errors.Is(err, machine.ErrUnsupported) {
-				if err == nil {
-					remove(t, driver, inst)
-				}
-				t.Fatalf("a driver that attaches no cache volume made an instance with one: %v, want ErrUnsupported", err)
-			}
-			if caches, err := driver.Caches(ctx); err != nil || len(caches) != 0 {
-				t.Fatalf("a driver that attaches no cache volume lists caches %+v: %v", caches, err)
-			}
-			if err := driver.DeleteCache(ctx, key); !errors.Is(err, machine.ErrUnsupported) {
-				t.Fatalf("a driver that attaches no cache volume deletes one: %v, want ErrUnsupported", err)
-			}
-			t.Skip("the driver attaches no cache volume")
-		}
-		t.Cleanup(func() {
-			deleteCache(t, driver, key)
-			deleteCache(t, driver, other)
-		})
-		dir := machine.VolumePath(guestOS, machine.VolumeCache)
-		cached := func(t *testing.T, key string) machine.Instance {
-			t.Helper()
-			inst := create(t, withCache(key))
-			got, err := driver.Instance(ctx, inst.Name)
-			if err != nil || got.Cache == nil || got.Cache.Key != key {
-				t.Fatalf("an instance with cache %s reports %+v: %v", key, got.Cache, err)
-			}
-			return got
-		}
-
-		first := cached(t, key)
-		if first.Cache.Generation != "" {
-			t.Fatalf("an instance of a key never saved was cloned from generation %q", first.Cache.Generation)
-		}
-		m := boot(t, first)
-		if err := m.CopyTo(ctx, dir, tarOf(t, "cache.txt", "first")); err != nil {
-			t.Fatalf("write to the cache volume: %v", err)
-		}
-		peer := boot(t, cached(t, key))
-		absent(t, peer, dir+"/cache.txt", "a live peer's cache volume")
-		shutdown(t, peer)
-		shutdown(t, m)
-		if _, err := driver.SaveCache(ctx, first, machine.CacheSave{Key: key, Guarded: true, IfGeneration: "x"}); !errors.Is(err, machine.ErrCacheMoved) {
-			t.Fatalf("a save guarded on a generation the key never held: %v, want ErrCacheMoved", err)
-		}
-		saved, err := driver.SaveCache(ctx, first, machine.CacheSave{Key: key, Guarded: true})
-		if err != nil || saved.Key != key || saved.Generation == "" {
-			t.Fatalf("save the first instance's cache: %+v, %v", saved, err)
-		}
-		if _, err := driver.SaveCache(ctx, first, machine.CacheSave{Key: key, Guarded: true}); !errors.Is(err, machine.ErrCacheMoved) {
-			t.Fatalf("a save guarded on no generation once the key holds one: %v, want ErrCacheMoved", err)
-		}
-		caches, err := driver.Caches(ctx)
-		if err != nil || !slices.ContainsFunc(caches, func(c machine.Cache) bool { return c.Key == key && c.Generation == saved.Generation }) {
-			t.Fatalf("caches %+v do not list %s at %s: %v", caches, key, saved.Generation, err)
-		}
-
-		second := cached(t, key)
-		if second.Cache.Generation != saved.Generation {
-			t.Fatalf("an instance of %s was cloned from %q, want %q", key, second.Cache.Generation, saved.Generation)
-		}
-		m = boot(t, second)
-		if got := readMarker(t, m, dir+"/cache.txt"); got != "first" {
-			t.Fatalf("a clone of the saved generation reads %q", got)
-		}
-		if err := m.CopyTo(ctx, dir, tarOf(t, "cache.txt", "second")); err != nil {
-			t.Fatalf("write to the cache volume: %v", err)
-		}
-		shutdown(t, m)
-		m = boot(t, cached(t, other))
-		absent(t, m, dir+"/cache.txt", "another key's cache volume")
-		shutdown(t, m)
-
-		if err := driver.DeleteCache(ctx, key); err != nil {
-			t.Fatalf("delete cache %s: %v", key, err)
-		}
-		if err := driver.DeleteCache(ctx, key); err != nil {
-			t.Fatalf("delete cache %s again: %v", key, err)
-		}
-		caches, err = driver.Caches(ctx)
-		if err != nil || slices.ContainsFunc(caches, func(c machine.Cache) bool { return c.Key == key }) {
-			t.Fatalf("caches %+v still list %s once it is deleted: %v", caches, key, err)
-		}
-		m = boot(t, second)
-		if got := readMarker(t, m, dir+"/cache.txt"); got != "second" {
-			t.Fatalf("an instance's cache volume reads %q once its key is deleted", got)
-		}
-		shutdown(t, m)
-		saved, err = driver.SaveCache(ctx, second, machine.CacheSave{Key: other})
-		if err != nil || saved.Key != other {
-			t.Fatalf("save an instance's cache to another key: %+v, %v", saved, err)
-		}
-		m = boot(t, cached(t, other))
-		if got := readMarker(t, m, dir+"/cache.txt"); got != "second" {
-			t.Fatalf("a clone of %s reads %q", other, got)
-		}
-		shutdown(t, m)
-		if !caps.Commit {
-			return
-		}
-		img := commit(t, second)
-		bare := create(t, of(img))
-		if got, err := driver.Instance(ctx, bare.Name); err != nil || got.Cache != nil || got.Data != nil {
-			t.Fatalf("a VM created from a committed one, with no volume, reports cache %+v and data %+v: %v", got.Cache, got.Data, err)
-		}
-		m = boot(t, bare)
-		absent(t, m, dir+"/cache.txt", "a committed VM that had a cache volume")
-	})
-
-	// An upgrade gives a stopped VM a new root, a copy of a committed VM or
-	// a fresh one from the base, and keeps its name, its settings, its data
-	// volume, and its cache clone: what it wrote to its root is gone, and
-	// what it wrote to its volumes is not. It is refused while the VM runs,
-	// for a committed VM the provider does not have, and from one of another
-	// guest OS, changing nothing. A driver that does not commit upgrades
-	// only to a fresh root, and refuses every from with ErrUnsupported (ADR
-	// 26-11-03-868). A driver that attaches no data volume refuses to
-	// upgrade a VM with none, which every VM it makes is (a VM made with one
-	// before, which it upgrades, is its own test's: ADR 26-11-28-860 §3).
-	t.Run("an-upgrade", func(t *testing.T) {
-		// to is the committed VM the suite upgrades to, where the driver
-		// commits; else every upgrade is to a fresh root.
-		var to *machine.Instance
-		if caps.Commit {
-			to = &committed
-		}
-		if !caps.Attaches(machine.VolumeData) {
-			inst := create(t, copied)
-			if _, err := driver.Upgrade(ctx, inst, to); !errors.Is(err, machine.ErrUnsupported) {
-				t.Fatalf("a driver that attaches no data volume upgraded a VM: %v, want ErrUnsupported", err)
-			}
-			if got, err := driver.Instance(ctx, inst.Name); err != nil || got.ID != inst.ID {
-				t.Fatalf("a refused upgrade changed the VM: %+v, %v; was %+v", got, err, inst)
-			}
-			t.Skip("the driver attaches no data volume")
-		}
-		key := "conformance-" + run + "-upgrade"
-		spec := copied
-		spec.Data = &machine.DataVolume{}
-		if caps.Attaches(machine.VolumeCache) {
-			spec.Cache = &machine.CacheVolume{Key: key}
-			t.Cleanup(func() { deleteCache(t, driver, key) })
-		}
-		data := machine.VolumePath(guestOS, machine.VolumeData)
-		cache := machine.VolumePath(guestOS, machine.VolumeCache)
-		before := create(t, spec)
-		m := boot(t, before)
-		if err := m.CopyTo(ctx, data, tarOf(t, "data.txt", "kept")); err != nil {
-			t.Fatalf("write to the data volume: %v", err)
-		}
-		if spec.Cache != nil {
-			if err := m.CopyTo(ctx, cache, tarOf(t, "cache.txt", "kept")); err != nil {
-				t.Fatalf("write to the cache volume: %v", err)
-			}
-		}
-		if err := m.CopyTo(ctx, marker, tarOf(t, "root.txt", "old root")); err != nil {
-			t.Fatalf("write to the root: %v", err)
-		}
-		shutdown(t, m)
-		// Started, as a caller's VM runs, so another call sees it running.
-		startCtx, cancel := context.WithTimeout(ctx, cfg.Timeout)
-		m, err := driver.Start(startCtx, before, machine.BootOptions{})
-		cancel()
-		if err != nil {
-			t.Fatalf("start %s: %v", before.Name, err)
-		}
-		t.Cleanup(func() { _ = m.Kill(context.Background()) })
-		if _, err := driver.Upgrade(ctx, before, to); err == nil {
-			t.Fatal("upgraded a running VM")
-		}
-		shutdown(t, m)
-		gone := machine.Instance{ID: "conformance-gone", Name: fmt.Sprintf("conformance-%s-gone", run), GuestOS: guestOS}
-		if !caps.Commit {
-			// A copy of a committed VM is what a driver that does not commit
-			// never makes (ADR 26-11-03-868).
-			if _, err := driver.Upgrade(ctx, before, &gone); !errors.Is(err, machine.ErrUnsupported) {
-				t.Fatalf("an upgrade from a committed VM on a driver that does not commit: %v, want ErrUnsupported", err)
-			}
-		} else {
-			if _, err := driver.Upgrade(ctx, before, &gone); !errors.Is(err, machine.ErrNotFound) {
-				t.Fatalf("an upgrade from a committed VM the provider does not have: %v, want ErrNotFound", err)
-			}
-			alien := gone
-			alien.GuestOS = machine.Windows
-			if guestOS == machine.Windows {
-				alien.GuestOS = machine.Linux
-			}
-			if _, err := driver.Upgrade(ctx, before, &alien); err == nil {
-				t.Fatalf("upgraded a %s VM from a %s one", guestOS, alien.GuestOS)
-			}
-		}
-		if got, err := driver.Instance(ctx, before.Name); err != nil || got.ID != before.ID {
-			t.Fatalf("a refused upgrade changed the VM: %+v, %v; was %+v", got, err, before)
-		}
-
-		// check finds the upgraded VM as it should be, then boots it, by
-		// what Upgrade returned and by the Instance from before, which
-		// still names it, and finds its volumes kept and its root new:
-		// root is the committed VM's marker, or empty for a fresh root.
-		check := func(t *testing.T, upgraded machine.Instance, from, root string) {
-			t.Helper()
-			if upgraded.Name != before.Name || upgraded.GuestOS != before.GuestOS || upgraded.CPUs != before.CPUs || upgraded.Memory != before.Memory {
-				t.Fatalf("upgraded %+v from %+v", upgraded, before)
-			}
-			if upgraded.From != "" && upgraded.From != from {
-				t.Fatalf("upgraded from %q, the VM reports it is from %q", from, upgraded.From)
-			}
-			if upgraded.Data == nil || (spec.Cache != nil && (upgraded.Cache == nil || *upgraded.Cache != *before.Cache)) {
-				t.Fatalf("upgraded volumes %+v and %+v, were %+v and %+v", upgraded.Data, upgraded.Cache, before.Data, before.Cache)
-			}
-			if found, err := driver.Instance(ctx, before.Name); err != nil || found.ID != upgraded.ID {
-				t.Fatalf("the upgraded VM is found as %+v, %v; upgraded %+v", found, err, upgraded)
-			}
-			if list, err := driver.Instances(ctx); err != nil || len(slices.DeleteFunc(list, func(i machine.Instance) bool { return i.Name != before.Name })) != 1 {
-				t.Fatalf("the upgraded VM is listed as %+v: %v", list, err)
-			}
-			for _, inst := range []machine.Instance{upgraded, before} {
-				m := boot(t, inst)
-				if got := readMarker(t, m, data+"/data.txt"); got != "kept" {
-					t.Fatalf("the data volume reads %q after an upgrade", got)
-				}
-				if spec.Cache != nil {
-					if got := readMarker(t, m, cache+"/cache.txt"); got != "kept" {
-						t.Fatalf("the cache volume reads %q after an upgrade", got)
-					}
-				}
-				absent(t, m, marker+"/root.txt", "an upgraded VM's new root")
-				if root == "" {
-					absent(t, m, marker+"/proof.txt", "a fresh root")
-				} else if got := readMarker(t, m, marker+"/proof.txt"); got != root {
-					t.Fatalf("the new root reads %q, want %q from the committed VM", got, root)
-				}
-				shutdown(t, m)
-			}
-		}
-		upgraded := before
-		if caps.Commit {
-			upgraded, err = driver.Upgrade(ctx, before, &committed)
-			if err != nil {
-				t.Fatalf("upgrade %s from %s: %v", before.Name, committed.Name, err)
-			}
-			check(t, upgraded, committed.Name, "committed")
-		}
-		switch fresh, err := driver.Upgrade(ctx, upgraded, nil); {
-		case errors.Is(err, machine.ErrUnsupported) && start.From != nil:
-			t.Logf("the driver has no base to upgrade to: %v", err)
-		case err != nil:
-			t.Fatalf("upgrade %s to a fresh root: %v", before.Name, err)
-		default:
-			check(t, fresh, "", "")
-		}
 	})
 
 	// A committed copy of a committed VM keeps both writes, and outlives the
@@ -2396,15 +2032,6 @@ func remove(t *testing.T, d machine.Driver, inst machine.Instance) {
 	}
 }
 
-// deleteCache deletes a cache key the suite saved, and fails t where the
-// driver could not.
-func deleteCache(t *testing.T, d machine.Driver, key string) {
-	t.Helper()
-	if err := d.DeleteCache(context.Background(), key); err != nil && !errors.Is(err, machine.ErrNotFound) {
-		t.Errorf("delete cache %s: %v", key, err)
-	}
-}
-
 // revoke revokes a key the suite issued, and fails t where the driver
 // could not.
 func revoke(t *testing.T, d machine.Driver, key machine.Key) {
@@ -2458,33 +2085,6 @@ func sweep(t *testing.T, pools []sweptPool) {
 			return
 		}
 		left = kept
-	}
-}
-
-// sweepCaches fails t for every cache key of d's pool that ours names, and
-// deletes it.
-func sweepCaches(t *testing.T, d machine.Driver, ours func(key string) bool) {
-	t.Helper()
-	caches, err := d.Caches(context.Background())
-	if err != nil {
-		t.Errorf("list the pool for caches the suite left behind: %v", err)
-		return
-	}
-	for _, c := range caches {
-		if ours(c.Key) {
-			t.Errorf("the suite left cache %s behind", c.Key)
-			deleteCache(t, d, c.Key)
-		}
-	}
-}
-
-// absent fails unless the guest has nothing at path.
-func absent(t *testing.T, g machine.Guest, path, what string) {
-	t.Helper()
-	stream, err := g.CopyFrom(context.Background(), path)
-	if err == nil {
-		stream.Close()
-		t.Fatalf("%s has %s", what, path)
 	}
 }
 

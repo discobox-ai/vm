@@ -111,11 +111,6 @@ type CreateOptions struct {
 	// before Create returns (machine.InstanceSpec); nil is the provider's
 	// default. The driver must hold the fence (Capabilities.Fences).
 	Egress *machine.Egress
-	// Data and Cache are the instance's volumes, mounted at
-	// machine.VolumePath; nil is none. The driver must list each in
-	// Capabilities.Volumes. Cache.Generation is the driver's to report.
-	Data  *machine.DataVolume
-	Cache *machine.CacheVolume
 	// Start asks for the VM running when Create returns, as Start with
 	// these options leaves it, its guest told where its service listens;
 	// nil leaves it stopped. Its Timeout bounds the whole create.
@@ -156,18 +151,9 @@ func (e *Engine) Create(ctx context.Context, opts CreateOptions) (Instance, erro
 		}
 		return Instance{}, fmt.Errorf("driver %s cannot fence an instance's egress to a list: %w", e.Driver.Name(), machine.ErrUnsupported)
 	}
-	if err := e.checkVolumes(opts.Data, opts.Cache); err != nil {
-		return Instance{}, err
-	}
 	spec := machine.InstanceSpec{
 		Name: opts.Name, CPUs: opts.CPUs, Memory: opts.Memory, Forwards: e.Forwards,
 		Bare: opts.Bare, Networks: opts.Networks, URLs: opts.URLs, Egress: opts.Egress,
-	}
-	if opts.Data != nil {
-		spec.Data = &machine.DataVolume{Bytes: opts.Data.Bytes}
-	}
-	if opts.Cache != nil {
-		spec.Cache = &machine.CacheVolume{Key: opts.Cache.Key, Bytes: opts.Cache.Bytes}
 	}
 	if opts.From != "" {
 		if !e.Driver.Capabilities().Commit {
@@ -831,7 +817,7 @@ func (e *Engine) Install(ctx context.Context, name string, opts InstallOptions) 
 }
 
 // Commit freezes a stopped VM under its name, so VMs are created from it
-// (ADR 26-11-03-606): its data volume and cache clone are removed. The
+// (ADR 26-11-03-606). The
 // caller records that it is committed, and never starts it again; to
 // change it, create a VM from it, change that, and commit it under a new
 // name. A driver that does not report Capabilities.Commit is refused with
@@ -860,14 +846,7 @@ type UpgradeOptions struct {
 	From string
 }
 
-// Upgrade gives the stopped VM name a new root, and keeps its name, its
-// settings, its data volume, and its cache clone (ADR 26-11-03-782): its old
-// root is removed for good. A caller that wants to go back commits the VM
-// first and upgrades to that. An upgrade that was interrupted is finished by
-// upgrading again with the same From. The VM must have a data volume, or
-// the driver list machine.VolumeData (ADR 26-11-28-860 §3: a VM made with
-// one keeps it when its driver no longer gives new VMs one), and the driver
-// report Capabilities.Commit for a From.
+// Upgrade asks the driver whether it can replace the root of a stopped VM.
 func (e *Engine) Upgrade(ctx context.Context, name string, opts UpgradeOptions) (Instance, error) {
 	if opts.From != "" && !e.Driver.Capabilities().Commit {
 		return Instance{}, fmt.Errorf("driver %s cannot give a VM the root of a committed one; upgrade it to a fresh root instead: %w", e.Driver.Name(), machine.ErrUnsupported)
@@ -883,14 +862,11 @@ func (e *Engine) Upgrade(ctx context.Context, name string, opts UpgradeOptions) 
 	if err != nil {
 		return Instance{}, err
 	}
-	if inst.Data == nil && !e.Driver.Capabilities().Attaches(machine.VolumeData) {
-		return Instance{}, fmt.Errorf("driver %s attaches no data volume, and instance %s has none, which an upgrade keeps; rebuild the VM in place instead: %w", e.Driver.Name(), inst.Name, machine.ErrUnsupported)
-	}
 	if state := e.State(ctx, inst); state != Stopped {
 		return Instance{}, fmt.Errorf("instance %s is %s; stop it to upgrade it", inst.Name, state)
 	}
 	if from != nil && from.GuestOS != inst.GuestOS {
-		return Instance{}, fmt.Errorf("instance %s is a %s guest, and %s a %s one: a data volume is read by its guest's OS", inst.Name, inst.GuestOS, from.Name, from.GuestOS)
+		return Instance{}, fmt.Errorf("instance %s is a %s guest, and %s a %s one", inst.Name, inst.GuestOS, from.Name, from.GuestOS)
 	}
 	if opts.From != "" {
 		src, err := e.Get(ctx, opts.From)
@@ -907,7 +883,7 @@ func (e *Engine) Upgrade(ctx context.Context, name string, opts UpgradeOptions) 
 			return Instance{}, fmt.Errorf("instance %s cannot be upgraded from itself", inst.Name)
 		}
 		if src.GuestOS != inst.GuestOS {
-			return Instance{}, fmt.Errorf("instance %s is a %s guest, and %s a %s one: a data volume is read by its guest's OS", inst.Name, inst.GuestOS, src.Name, src.GuestOS)
+			return Instance{}, fmt.Errorf("instance %s is a %s guest, and %s a %s one", inst.Name, inst.GuestOS, src.Name, src.GuestOS)
 		}
 		// One not found has no state, and is the driver's to refuse.
 		if src.ID != "" {

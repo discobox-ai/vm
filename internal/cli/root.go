@@ -134,9 +134,18 @@ variables, and --driver-config keys are shown by --help=DRIVER, such as
 		commitCommand(g), upgradeCommand(g),
 		createCommand(g), runCommand(g), startCommand(g), stopCommand(g), pauseCommand(g), rmCommand(g),
 		lsCommand(g), inspectCommand(g), urlCommand(g), reachCommand(g), dialCommand(g), guiCommand(g), execCommand(g), cpCommand(g),
-		infoCommand(g), keyCommand(g), cacheCommand(g),
-		guestCommand(), displayHostCommand(), pipeCommand(), passwordIsNameCommand(), shimCommand(g), dialHostCommand(), dockerInitCommand(), dockerVolumesCommand(),
+		infoCommand(g), keyCommand(g),
+		guestCommand(), displayHostCommand(), pipeCommand(), passwordIsNameCommand(), shimCommand(g), dialHostCommand(), dockerInitCommand(),
 	)
+	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
+		switch err.Error() {
+		case "unknown flag: --data", "unknown flag: --cache", "unknown flag: --cache-size",
+			"unknown flag: --archil-data-disk", "unknown flag: --docker-root":
+			return fmt.Errorf("%w; separate disks were removed. Migrate legacy workspaces to root-backed VMs before dropping this option", err)
+		default:
+			return err
+		}
+	})
 	root.SetArgs(args)
 	err := root.ExecuteContext(ctx)
 	var exit exitError

@@ -27,7 +27,7 @@ const peekLife = time.Minute
 // hostDriver is the driver of the pool's host's pool, on the same API: the
 // one lookup of the host a member's driver makes, read-only.
 func (d *Driver) hostDriver() *Driver {
-	return &Driver{api: d.api, pool: d.host.Pool, base: d.base, dataDisks: d.dataDisks}
+	return &Driver{api: d.api, pool: d.host.Pool, base: d.base}
 }
 
 // hostOf is the pool's host, refused where it is gone or is not Linux.
@@ -59,11 +59,6 @@ func (d *Driver) memberSpec(spec machine.InstanceSpec) (machine.InstanceSpec, er
 	if err := spec.CheckMember(d.Capabilities(), os); err != nil {
 		return spec, fmt.Errorf("archil: %w", err)
 	}
-	if spec.Data != nil {
-		// Archil allows its mount hosts to a sandbox with a mount: the
-		// member would reach more than its host.
-		return spec, fmt.Errorf("archil: a pool's member with a data volume, whose mount Archil allows hosts of its own for: %w", machine.ErrUnsupported)
-	}
 	spec.URLs.Ingress = machine.URLRequest{Mode: machine.URLOff, Strict: true}
 	return spec, nil
 }
@@ -80,6 +75,9 @@ func (d *Driver) hostHostname(ctx context.Context) (string, error) {
 	sb, err := hd.sandboxOf(ctx, host)
 	if err != nil {
 		return "", fmt.Errorf("archil: pool %s's host %s: %w", d.pool, d.host, err)
+	}
+	if err := hd.requireRoot(ctx, host.Name, sb); err != nil {
+		return "", err
 	}
 	t, err := d.api.mintToken(ctx, sb.ID, guest.ServicePort, peekLife)
 	if err != nil {
@@ -108,12 +106,8 @@ func (d *Driver) checkMemberEgress(ctx context.Context, inst machine.Instance, s
 		had == nil || len(had.Allow) != 1 || !had.CloseDNS || ingressOf(p) || len(sb.Mounts) > 0 || slices.ContainsFunc(p.Egress.Allow, isMountHost) {
 		return refused
 	}
-	disk, err := d.dataDisk(ctx, inst.Name)
-	if err != nil {
+	if err := d.requireRoot(ctx, inst.Name, sb); err != nil {
 		return err
-	}
-	if disk != "" {
-		return refused
 	}
 	hostname, err := d.hostHostname(ctx)
 	if err != nil {
@@ -152,11 +146,11 @@ func (d *Driver) Reach(ctx context.Context, member machine.Instance) (machine.Re
 	}
 	// What the fence is read without: a member's ingress URL is off, and it
 	// has no data disk, whose mount Archil allows hosts of its own for.
-	disk, err := d.dataDisk(ctx, member.Name)
+	err = d.requireRoot(ctx, member.Name, sb)
 	if err != nil {
 		return machine.Reach{}, err
 	}
-	if ingressOf(p) || len(sb.Mounts) > 0 || disk != "" {
+	if ingressOf(p) {
 		return machine.Reach{}, fmt.Errorf("archil: VM %s is not a member the boundary holds (ingress off, no data volume): make it again: %w", member.Name, machine.ErrUnsupported)
 	}
 	service, revoke, err := hd.service(ctx, host)

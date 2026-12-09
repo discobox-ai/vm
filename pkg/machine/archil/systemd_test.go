@@ -27,8 +27,8 @@ func TestABaseWithoutSystemdIsRefused(t *testing.T) {
 		t.Skip("the fake Archil's guests run on the host, and Archil's guests are linux")
 	}
 	f := newFakeAPI(t, t.TempDir())
-	d := f.driver(t, "nosystemd", "alpine:3", true)
-	_, err := d.Create(context.Background(), machine.InstanceSpec{Name: "dev", Data: &machine.DataVolume{}})
+	d := f.driver(t, "nosystemd", "alpine:3")
+	_, err := d.Create(context.Background(), machine.InstanceSpec{Name: "dev"})
 	if err == nil || !strings.Contains(err.Error(), "/lib/systemd/systemd") {
 		t.Fatalf("Create of a base without systemd: %v, want an error naming /lib/systemd/systemd", err)
 	}
@@ -51,7 +51,7 @@ func TestAStartRegistersNothing(t *testing.T) {
 	t.Cleanup(func() { launchLimit = limit })
 	f := newFakeAPI(t, t.TempDir())
 	ctx := context.Background()
-	d := f.driver(t, "nostart", "debian:sid", false)
+	d := f.driver(t, "nostart", "debian:sid")
 	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "dev"})
 	if err != nil {
 		t.Fatal(err)
@@ -88,7 +88,7 @@ func TestCreateAndStartWaitOnlyForSystemdToLaunch(t *testing.T) {
 	f := newFakeAPI(t, t.TempDir())
 	f.launchDelay = time.Second
 	ctx := context.Background()
-	d := f.driver(t, "booting", "debian:sid", false)
+	d := f.driver(t, "booting", "debian:sid")
 	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "dev"})
 	if err != nil {
 		t.Fatalf("Create of a VM whose systemd is still booting: %v", err)
@@ -139,7 +139,7 @@ func TestSystemdInAContainer(t *testing.T) {
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 	defer cancel()
-	d := f.driver(t, "ctr", image, true)
+	d := f.driver(t, "ctr", image)
 
 	run := func(t *testing.T, m machine.Machine, argv ...string) string {
 		t.Helper()
@@ -181,7 +181,7 @@ func TestSystemdInAContainer(t *testing.T) {
 		}
 	}
 
-	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "dev", Data: &machine.DataVolume{}})
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "dev"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -291,8 +291,8 @@ func TestSystemdServiceEndsAtItsStopSignal(t *testing.T) {
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
-	d := f.driver(t, "sig", image, true)
-	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "dev", Data: &machine.DataVolume{}})
+	d := f.driver(t, "sig", image)
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "dev"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -396,8 +396,8 @@ func TestAStopKillsSystemdThenFlushes(t *testing.T) {
 	}
 	ctx := context.Background()
 	f := newFakeAPI(t, t.TempDir())
-	d := f.driver(t, "halt", "debian:sid", true)
-	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "dev", Data: &machine.DataVolume{}})
+	d := f.driver(t, "halt", "debian:sid")
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "dev"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -421,22 +421,11 @@ func TestAStopKillsSystemdThenFlushes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	data := machine.VolumePath(machine.Linux, machine.VolumeData)
-	if err := os.WriteFile(filepath.Join(root, fakeSyncFails), nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := m.Shutdown(ctx, false); err == nil || !strings.Contains(err.Error(), "archil sync") {
-		t.Errorf("Shutdown whose flush fails: %v, want archil sync's error", err)
-	}
-	stops(t, "halt", "stop")
-	if err := os.Remove(filepath.Join(root, fakeSyncFails)); err != nil {
-		t.Fatal(err)
-	}
 	if err := m.Shutdown(ctx, false); err != nil {
 		t.Fatal(err)
 	}
 	<-m.Done()
-	stops(t, "halt", "stop", "halt_"+data, "stop")
+	stops(t, "halt", "stop", "halt", "stop")
 
 	if m, err = d.Start(ctx, inst, machine.BootOptions{}); err != nil {
 		t.Fatal(err)
@@ -444,7 +433,7 @@ func TestAStopKillsSystemdThenFlushes(t *testing.T) {
 	if err := m.Kill(ctx); err != nil {
 		t.Fatal(err)
 	}
-	stops(t, "halt", "stop", "halt_"+data, "stop", "halt", "stop")
+	stops(t, "halt", "stop", "halt", "stop", "halt", "stop")
 
 	// A start whose systemd is not launched stops the sandbox it started,
 	// its data volume mounted.
@@ -457,7 +446,7 @@ func TestAStopKillsSystemdThenFlushes(t *testing.T) {
 	if _, err := d.Start(ctx, inst, machine.BootOptions{}); err == nil {
 		t.Fatal("Start of a VM whose systemd does not run succeeded")
 	}
-	stops(t, "halt", "stop", "halt_"+data, "stop", "halt", "stop", "halt_"+data, "stop")
+	stops(t, "halt", "stop", "halt", "stop", "halt", "stop", "halt", "stop")
 }
 
 // TestAGuestOperationWithoutSystemdIsAnError: once a running VM's systemd is
@@ -470,7 +459,7 @@ func TestAGuestOperationWithoutSystemdIsAnError(t *testing.T) {
 	}
 	f := newFakeAPI(t, t.TempDir())
 	ctx := context.Background()
-	d := f.driver(t, "gone", "debian:sid", false)
+	d := f.driver(t, "gone", "debian:sid")
 	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "dev"})
 	if err != nil {
 		t.Fatal(err)

@@ -22,8 +22,7 @@ a committed VM from media, with the release the media resolved to
 (`Instance.Release`, which every VM created from it or upgraded to it
 carries, so an embedder keys a base on what `latest` was: discobox ADR
 26-10-09-106 §5); Commit, which freezes a stopped VM under its
-name; Upgrade, which gives a stopped VM a new root and keeps its volumes
-([below](#a-data-volume-is-its-vms-and-upgrade-gives-it-a-new-root)); Instance, Instances, and Destroy, as its provider keeps them ([the root DESIGN.md](../../DESIGN.md#the-engine-keeps-no-state-and-a-driver-keeps-it-in-its-provider)).
+name; Upgrade, which refuses root replacement; Instance, Instances, and Destroy, as its provider keeps them ([the root DESIGN.md](../../DESIGN.md#the-engine-keeps-no-state-and-a-driver-keeps-it-in-its-provider)).
 That a VM is committed is the caller's to record, since not every provider
 can tell (Archil keeps a committed sandbox as a stopped one): a driver
 refuses one only where its provider has no machine left to run
@@ -66,7 +65,7 @@ a `Capabilities` field, never a faked method:
 | base (`Config.Base`: what a fresh VM starts from) | **none** | Linux: a guest image, `DefaultLinuxBase` by default | an image, boxd's default by default | an image; **none** unless configured | Linux: a guest image's libkrun kernel and root, `DefaultBase` by default | a name, `scratch` by default | an OCI image; Archil's default by default | an OCI image, pulled into the project once; Daytona's default image unless configured |
 | commit (`Commit`: `Driver.Commit` and `InstanceSpec.From`) | yes | yes | yes | yes | yes | yes, unless made with `NoCommit` (a test option) | yes | yes |
 | sizes (`Definition.Sizes`: applies `InstanceSpec.CPUs` and `Memory`) | yes: the compute system's processors and memory, at every boot | yes: the configuration's CPU count and memory, at every boot | yes: `VmConfig` at create, and a boot resizes a machine of another size | yes: `docker update` (`NanoCpus`, `Memory`, no swap) before every start | yes: libkrun's vCPUs and memory, at every boot | yes: recorded at every boot (`fake.Size`) | yes: `vcpu_count` and `mem_size_mib` at create, and from a committed VM | yes: `cpu` and `cores_max`, `memory_mib` and `memory_max_mib`, at create; a copy keeps its source's |
-| a committed VM (`Commit`) | its record and disk, left in place | its record and bundle, left in place | a snapshot `dvm-<pool>--<name>`; the machine deleted | an image `disco-vm-vm:<pool>--<name>`; the container removed | its record and bundle, left in place | its record and tree, left in place | the stopped sandbox `dvm-<pool>--<name>`, its mounts and data disk dropped; nothing marks it committed | a fork of the stopped sandbox, labeled as the VM, the sandbox itself deleted (Daytona revokes no token, so old ones reach nothing) |
+| a committed VM (`Commit`) | its record and disk, left in place | its record and bundle, left in place | a snapshot `dvm-<pool>--<name>`; the machine deleted | an image `disco-vm-vm:<pool>--<name>`; the container removed | its record and bundle, left in place | its record and tree, left in place | the stopped sandbox `dvm-<pool>--<name>`, nothing marks it committed | a fork of the stopped sandbox, labeled as the VM, the sandbox itself deleted (Daytona revokes no token, so old ones reach nothing) |
 | disks chain below the seam (`local.Hypervisor.Chains`) | yes: a copy is a differencing VHDX over the committed VM's | no | no | no | no: a reflink, else a sparse copy | no | yes: a copy forks the committed VM's sandbox, which Archil keeps while it has forks (`ErrInUse`) | no: a copy is a fork of the committed VM's disk, which stands on its own |
 | keys (`Capabilities.Keys`) | none (`ErrNoKey`) | none (`ErrNoKey`) | **issue**, scope `org`, from a `boxd login` session only; `ErrCannotIssue` from an API key | none (`ErrNoKey`) | none (`ErrNoKey`) | issue, scope `pool` | none (`ErrCannotIssue`: an Archil token never expires) | none (`ErrCannotIssue`): v2 makes a key only for a signed-in person's session |
 | bare (`Bare`: a machine holding nothing of the account) | never | never | **strip**: boxd's `isolated` | never | never | never | **always**: nothing of the account is in a sandbox | never, not yet |
@@ -78,9 +77,7 @@ a `Capabilities` field, never a faked method:
 | URLs (`URLs`: given never, when asked, or always) | ingress when asked (its default), pool always | ingress when asked (its default), pool always | ingress when asked (the default proxy, its default); pool always on networks (direct), on none the ingress one, so none with that off | both always (ingress never for a daemon on another host) | ingress when asked (its default), pool always | both always (with `noLoopback`, as vz) | ingress when asked (its default), pool always | ingress when asked (its default), pool always |
 | paused (`State`: `paused`, which Start resumes) | by `Pause` | by `Pause` | `suspended`, `standby`, or `hibernated`, by `Pause` or someone else's `SuspendVm` (the driver turns boxd's idle timers off) | a container `Pause` or someone `docker pause`d | never | by `Pause`, or at its test hook, `fake.Pause` | at a sandbox's 24-hour session limit, or at Archil's pause, `Pause`'s too (`paused`, `pausing`) | `paused` or `pausing`, by `Pause` or Daytona's own at the 24 h lifecycle timeout, which Start resumes |
 | pause (`Capabilities.Pause`: `Machine.Pause`, which Start resumes) | yes: `HcsPauseComputeSystem`, through the shim; the clock stepped at resume | yes: the framework's pause, through the shim; the clock stepped at resume | yes: `SuspendVm`, waited out to `suspended` | yes: `docker pause` | no: libkrun has no pause | yes: a mark its guest runs on under (unless `noPause`) | yes: Archil's caller pause, waited out to `paused` | yes: Daytona's pause, which keeps memory and processes; the clock within a second at resume |
-| volumes (`Volumes`: `Data`, `Cache`) | none yet | none yet | none: no disk but the root | `data` and `cache`: host directories under `/var/lib/discobox` | none yet | `data` and `cache`: directories in the guest's root | none by default, a new VM's data on its root; with `dataDisk`, `data`: a disk, `dvm-<pool>--<name>--data`, which a VM that has one keeps either way | none |
 | members (`Members`: the member OSes the driver holds a pool's boundary for; `HostAccount`: a host holds the account) | none | none | **linux**: isolated on the pool's network, fenced to none, its proxy closed; the host holds the account | none | none | none | **linux**: fenced to the host's port hostname with DNS closed, ingress off; the host holds nothing of the account | none |
-| upgrade (`Upgrade`; listed as `VolumeData`) | refused | refused | refused | a new container under the name, bind-mounting the same directories | refused | a new root beside the old, its volumes moved into it | a new sandbox made, then the old one deleted, mounting the same data disk; a VM with no data disk is refused, its root all it has | refused |
 
 A driver enforces `MaxRunning` across every pool it keeps, and refuses a
 boot past it with `ErrCapacity`; `local` does for hcs, vz, libkrun, and fake
@@ -352,78 +349,13 @@ and nothing at a commit, so its credentials carry no ID, `RevokeCredential`
 is `ErrUnsupported`, and a commit only gives the VM a new sandbox, which an
 old token does not name. Token life stays fixed.
 
-## Two volumes, at fixed paths, and a cache is saved only on request
+## The VM root holds its workspace
 
-An instance can have a data volume and a cache volume (`InstanceSpec.Data`,
-`Cache`; ADR 26-11-02-180), and nothing else beside its root disk. Every
-driver mounts each at `machine.VolumePath`: `/.discobox/data` and
-`/.discobox/cache`, and `C:\.discobox\...` on Windows, before Boot or Start
-returns. A driver lists what it attaches in `Capabilities.Volumes` and
-refuses the rest with `ErrUnsupported`; nothing falls back to a directory on
-the root disk. A size is a cap where the provider sizes storage and a hint
-where it grows on demand (docker, fake).
-
-- **A data volume is the instance's**: made empty at Create, kept across stop
-  and start and across Upgrade, removed by Destroy, and never in a committed
-  VM, since Commit keeps the root disk alone. It is never listed, named,
-  attached, or removed apart from its VM (ADR 26-11-03-782).
-- **A cache key points at a generation**, an immutable snapshot of a cache
-  volume; each pool has its own keys. Create
-  clones the key's current generation into the instance's own volume (empty
-  where the key has none), which no other machine mounts and nothing
-  refreshes; `Instance.Cache.Generation` names it.
-- **Only `SaveCache` publishes**, from a stopped instance, to the key it
-  names, keeping the instance. A guarded save (`CacheSave.Guarded`) refuses
-  with `ErrCacheMoved` once the key holds another generation than the one it
-  expects, checked before it copies and again before it moves the key; two
-  saves in the same moment may both pass, and one of them wins (local: the
-  last to move the key); docker holds a lock on the key on the daemon's host
-  from the second check to the move, so a guarded save it passes is never
-  lost. The engine
-  guards a save to the key the instance started from, by the generation it
-  was cloned from, unless forced (`SaveOptions.Force`, `cache save --force`).
-- **A key moved off a generation removes it**, once nothing needs it;
-  `DeleteCache` drops the key and its generation, and instances keep their
-  clones.
-
-### A data volume is its VM's, and Upgrade gives it a new root
-
-A data volume's only purpose is to carry one VM's state onto a new root
-(ADR 26-11-03-782). `Upgrade(inst, from)` gives a stopped VM a new root
-disk, a copy of the committed VM `from` or a fresh one from the base (`from`
-nil), and removes the old root for good. The VM keeps its name, its data
-volume and its cache clone as they are (the clone is not cloned again from
-its key), and what its spec set; its `ID`, `From`, and `Created` may change,
-and an `Instance` from before still names it. It refuses a running VM, a
-`from` of another guest OS, gone (`ErrNotFound`) or running, a fresh root
-with no base, a `from` where `Capabilities.Commit` is false (ADR
-26-11-03-868: such a driver upgrades only to a fresh root), and a VM with
-no data volume where `Capabilities.Volumes` lacks `VolumeData`
-(`ErrUnsupported`): a data volume and its upgrade are one capability. A VM
-that has a data volume upgrades whatever its driver lists now, since a
-driver may stop giving new VMs one and keep the ones that have it (archil's
-`dataDisk`, ADR 26-11-28-860 §3). On a driver that lists `VolumeData`, a VM
-with no data volume upgrades too, but on archil, whose root is all such a
-VM has.
-
-An upgrade interrupted at any step leaves the VM listed under its name with
-its volumes, refused by Boot, Start, and Commit until `Upgrade` again with
-the same `from` finishes it or `Destroy` removes it; no volume is ever left
-that no listed VM owns. Finishing reads that committed VM only if the new
-root is not made yet, so one removed in between does not strand the VM
-(the engine passes a `from` it does not find to the driver, to say).
-
-An install whose process ended before it finished (killed, or crashed) is
-listed under its name as `Instance.Interrupted`, refused by Boot, Start,
-Commit, Upgrade, and a Create from it, and removed by `Destroy` with
-whatever it laid down and granted; its name stays taken until then (on the
-local drivers, an install an older disco-vm left may have lost it, and is
-removed by its ID). A driver that installs nothing never sets it.
-
-A driver lists every guest OS it boots in `Capabilities.GuestOS`, and the
-ones it installs from media in `Capabilities.Install`; a caller asks for a
-guest OS by creating from a committed VM of it, or fresh from a base of it
-(ADR 26-10-31-990). vz boots macOS, installed, and Linux, from its base.
+Every driver creates VMs and copies without separate data and cache disks
+(ADR 26-12-09-169). `Upgrade` refuses root replacement with
+`ErrUnsupported`; rebuild on the existing root. Legacy disk-backed VMs must
+be exported and migrated before automated lifecycle changes. A disk of a
+reused name is neither attached nor removed by fresh create.
 
 ## Ports, not GUIDs
 

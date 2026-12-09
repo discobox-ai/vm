@@ -9,13 +9,13 @@ import (
 )
 
 // A VM whose ingress URL is asked off has only its pool URL, through an
-// upgrade too, and a VM made from it asks for its own.
+// commit; a VM made from it asks for its own.
 func TestIngressOff(t *testing.T) {
 	f := newFakeAPI(t, t.TempDir())
 	ctx := context.Background()
-	d := f.driver(t, "ingress", "", true)
+	d := f.driver(t, "ingress", "")
 	off := machine.URLRequests{Ingress: machine.URLRequest{Mode: machine.URLOff, Strict: true}}
-	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "off", URLs: off, Data: &machine.DataVolume{}, Egress: &machine.Egress{Allow: []string{"example.com"}, CloseDNS: true}})
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "off", URLs: off, Egress: &machine.Egress{Allow: []string{"example.com"}, CloseDNS: true}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -28,15 +28,7 @@ func TestIngressOff(t *testing.T) {
 		}
 	}
 	service(inst, false, "asked off")
-	upgraded, err := d.Upgrade(ctx, inst, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	service(upgraded, false, "upgraded")
-	if got, err := d.Instance(ctx, "off"); err != nil || got.Egress == nil || !got.Egress.CloseDNS || !got.Bare {
-		t.Fatalf("upgraded: %+v, %v; want its fence closing DNS, bare", got, err)
-	}
-	committed, err := d.Commit(ctx, upgraded)
+	committed, err := d.Commit(ctx, inst)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +48,7 @@ func TestIngressOff(t *testing.T) {
 // one that closes DNS is refused nowhere it is held.
 func TestCloseDNSAllowsNoResolver(t *testing.T) {
 	f := newFakeAPI(t, t.TempDir())
-	d := f.driver(t, "dns", "", false)
+	d := f.driver(t, "dns", "")
 	_, err := d.Create(context.Background(), machine.InstanceSpec{Name: "leaky", Egress: &machine.Egress{Allow: []string{"8.8.8.8"}, CloseDNS: true}})
 	if err == nil {
 		t.Fatal("a fence closing DNS and allowing 8.8.8.8 was made")
@@ -73,7 +65,7 @@ func TestCloseDNSAllowsNoResolver(t *testing.T) {
 func TestForkRevokesItsSourcesTokens(t *testing.T) {
 	f := newFakeAPI(t, t.TempDir())
 	ctx := context.Background()
-	d := f.driver(t, "fork", "", false)
+	d := f.driver(t, "fork", "")
 	src, err := d.Create(ctx, machine.InstanceSpec{Name: "src"})
 	if err != nil {
 		t.Fatal(err)

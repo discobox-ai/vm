@@ -99,9 +99,6 @@ func (d *Driver) Install(context.Context, machine.InstallSpec, string) (machine.
 // volume is refused: caches are not served; and a window, as Start refuses
 // one.
 func (d *Driver) Create(ctx context.Context, spec machine.InstanceSpec) (machine.Instance, error) {
-	if spec.Cache != nil {
-		return machine.Instance{}, fmt.Errorf("served: caches are never served: %w", machine.ErrUnsupported)
-	}
 	if spec.Start != nil && spec.Start.GUI {
 		return machine.Instance{}, fmt.Errorf("served: a window is never served: %w", machine.ErrUnsupported)
 	}
@@ -111,7 +108,7 @@ func (d *Driver) Create(ctx context.Context, spec machine.InstanceSpec) (machine
 	}
 	req := createRequest{
 		Name: spec.Name, CPUs: spec.CPUs, Memory: spec.Memory, Forwards: spec.Forwards,
-		Networks: spec.Networks, Egress: spec.Egress, Data: spec.Data,
+		Networks: spec.Networks, Egress: spec.Egress,
 		// A driver whose every machine is bare needs no request of it.
 		Bare:  spec.Bare && d.Capabilities().Bare != machine.BareAlways,
 		Start: spec.Start != nil,
@@ -271,19 +268,6 @@ func (d *Driver) Reach(ctx context.Context, inst machine.Instance) (machine.Reac
 // server grants it.
 func (d *Driver) RevokeCredential(ctx context.Context, id string) error {
 	return d.call(ctx, http.MethodDelete, "/v1/credentials/"+url.PathEscape(id), nil, nil)
-}
-
-// Caches lists none: caches are never served.
-func (d *Driver) Caches(context.Context) ([]machine.Cache, error) { return nil, nil }
-
-// SaveCache is never served.
-func (d *Driver) SaveCache(context.Context, machine.Instance, machine.CacheSave) (machine.Cache, error) {
-	return machine.Cache{}, fmt.Errorf("served: caches are never served: %w", machine.ErrUnsupported)
-}
-
-// DeleteCache is never served.
-func (d *Driver) DeleteCache(context.Context, string) error {
-	return fmt.Errorf("served: caches are never served: %w", machine.ErrUnsupported)
 }
 
 // IssueKey is never served: the channel is the client's credential.

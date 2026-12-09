@@ -76,8 +76,7 @@ func commitCommand(g *globals) *cobra.Command {
 	return &cobra.Command{
 		Use:   "commit VM...",
 		Short: "Freeze stopped VMs under their names, to create VMs from",
-		Long: `Freeze a stopped VM under its name: its data volume and cache clone are
-removed, and VMs are created from it with ` + "`create --from VM`" + `. Never start
+		Long: `Freeze a stopped VM under its name. Create VMs from it with ` + "`create --from VM`" + `. Never start
 it again; to change it, create a VM from it, change that, and commit it under
 a new name. Some drivers cannot tell a committed VM from a stopped one, so
 keep your own record of which VMs you committed. A driver that cannot commit
@@ -97,16 +96,9 @@ func upgradeCommand(g *globals) *cobra.Command {
 	var from string
 	cmd := &cobra.Command{
 		Use:   "upgrade VM [--from COMMITTED]",
-		Short: "Give a stopped VM a new root, keeping its name, settings, and volumes",
-		Long: `Give the stopped VM a new root: a copy of the committed VM --from, or a
-fresh one from the driver's base. It keeps its name, its settings, its data
-volume, and its cache clone; what it wrote to its old root is removed for
-good, so commit it first to keep a way back. An upgrade that was interrupted
-is finished by running it again with the same --from. A VM with no data
-volume is upgraded only where its driver attaches one (` + "`disco-vm info`" + ` lists
-its volumes), and never on archil, whose root is all such a VM has; a VM
-with one is upgraded whatever its driver lists now.`,
-		Args: cobra.ExactArgs(1),
+		Short: "Check whether a VM can be given a new root",
+		Long:  "Root-backed VMs keep their workspace on the root. Rebuild an existing VM in place.",
+		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			e, err := g.engine()
 			if err != nil {

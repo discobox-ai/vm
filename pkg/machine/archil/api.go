@@ -270,14 +270,9 @@ func (a *api) sandboxes(ctx context.Context, filter url.Values) ([]sandbox, erro
 	}
 }
 
-// start cold-starts a stopped sandbox, with mounts in place of its own
-// when mounts is not nil (an empty list removes them).
-func (a *api) start(ctx context.Context, id string, mounts []mount) error {
-	var body any
-	if mounts != nil {
-		body = map[string]any{"mounts": mounts}
-	}
-	return a.call(ctx, http.MethodPost, "/api/sandboxes/"+url.PathEscape(id)+"/start", nil, body, nil)
+// start cold-starts a root-backed sandbox.
+func (a *api) start(ctx context.Context, id string) error {
+	return a.call(ctx, http.MethodPost, "/api/sandboxes/"+url.PathEscape(id)+"/start", nil, nil, nil)
 }
 
 func (a *api) stop(ctx context.Context, id string) error {
@@ -442,23 +437,4 @@ func (a *api) disks(ctx context.Context, name string) ([]disk, error) {
 		}
 		query.Set("cursor", next)
 	}
-}
-
-// createDisk makes a disk of a name, or answers the one of that name, which
-// Archil does rather than refuse it: made is whether it made it (201, not
-// 200; seen 2026-11-24).
-func (a *api) createDisk(ctx context.Context, name string) (id string, made bool, err error) {
-	var out struct {
-		DiskID string `json:"diskId"`
-	}
-	_, code, err := a.do(ctx, http.MethodPost, "/api/disks", nil, map[string]string{"name": name}, &out)
-	return out.DiskID, code == http.StatusCreated, err
-}
-
-func (a *api) deleteDisk(ctx context.Context, id string) error {
-	err := a.call(ctx, http.MethodDelete, "/api/disks/"+url.PathEscape(id), nil, nil, nil)
-	if isNotFound(err) {
-		return nil
-	}
-	return err
 }

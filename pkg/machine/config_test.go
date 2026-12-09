@@ -81,7 +81,7 @@ func TestPrivileged(t *testing.T) {
 		"archil":  {"baseUrl"},
 		"boxd":    {"addr", "inMachine", "tokenUrl"},
 		"daytona": {"baseUrl"},
-		"docker":  {"agent", "host", "root"},
+		"docker":  {"agent", "host"},
 		"fake":    {"agent"},
 		"hcs":     nil,
 		"libkrun": {"agent", "base", "runtime"},
@@ -152,7 +152,8 @@ func TestValidateRefusesWhatTheDriverDoesNotTake(t *testing.T) {
 		{"fake", `[]`, "configuration"},
 		{"fake", `{} {}`, "not one JSON object"},
 		{"docker", `{"host":"ssh://h"}`, "host: only unix:// and tcp://"},
-		{"docker", `{"root":"relative"}`, "root: not an absolute path"},
+		{"docker", `{"root":"relative"}`, "root was removed"},
+		{"archil", `{"dataDisk":true}`, "dataDisk was removed"},
 		{"boxd", `{"region":"fra","addr":"no-port"}`, "addr: not HOST:PORT"},
 		{"boxd", `{"region":"fra","tokenUrl":"http://example.com/t"}`, "tokenUrl: a URL the key is sent to is https"},
 		{"boxd", `{}`, "region is required"},
@@ -246,9 +247,8 @@ func TestConfigFromEnvAndValues(t *testing.T) {
 	if len(values) != 1 || values["host"] != "tcp://h:2375" {
 		t.Fatalf("docker's configuration in the environment: %v", values)
 	}
-	values["root"] = "/srv"
 	raw, err := machine.ConfigFromValues("docker", values)
-	if err != nil || string(raw) != `{"host":"tcp://h:2375","root":"/srv"}` {
+	if err != nil || string(raw) != `{"host":"tcp://h:2375"}` {
 		t.Fatalf("%s, %v", raw, err)
 	}
 	if raw, err := machine.ConfigFromValues("fake", map[string]string{"noCommit": "1", "maxRunning": "2"}); err != nil || string(raw) != `{"maxRunning":2,"noCommit":true}` {
@@ -274,7 +274,6 @@ func TestConfigEnvDisagrees(t *testing.T) {
 	for config, want := range map[string][]string{
 		`{"host":"tcp://h:2375"}`: nil,
 		`{}`:                      {"DOCKER_HOST"},
-		`{"host":"tcp://h:2375","root":"/srv/docker"}`: {"DISCO_VM_DOCKER_ROOT"},
 	} {
 		if got := machine.ConfigEnvDisagrees("docker", json.RawMessage(config)); !slices.Equal(got, want) {
 			t.Errorf("%s: %v, want %v", config, got, want)

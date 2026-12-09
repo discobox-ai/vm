@@ -177,9 +177,6 @@ func (s *server) capabilities() machine.Capabilities {
 	if s.field(FieldEgress) {
 		out.Egress = caps.Egress
 	}
-	if s.field(FieldData) && caps.Attaches(machine.VolumeData) {
-		out.Volumes = []machine.Volume{machine.VolumeData}
-	}
 	return out
 }
 
@@ -248,7 +245,7 @@ func (s *server) create(w http.ResponseWriter, r *http.Request) {
 	}
 	spec := machine.InstanceSpec{
 		Name: req.Name, CPUs: req.CPUs, Memory: req.Memory, Forwards: req.Forwards,
-		Bare: req.Bare, Networks: req.Networks, Egress: req.Egress, Data: req.Data,
+		Bare: req.Bare, Networks: req.Networks, Egress: req.Egress,
 	}
 	if req.Start {
 		spec.Start = &machine.BootOptions{}

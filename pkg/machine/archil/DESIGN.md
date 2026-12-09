@@ -33,34 +33,12 @@ nothing on the host, and the guest runs systemd (ADR 26-11-20-447):
   that finds an older sandbox of the VM once its own is made removes its own
   and is `ErrExists`. A sandbox's name is at most 63 characters, so a pool
   and a name are at most 57 together.
-- **A new VM keeps its data on its root** unless the driver is configured
-  `dataDisk` (ADR 26-11-28-860 §1): off, the default, `Capabilities` lists
-  no volume and Create refuses `Data`, so a copy is the fork alone and
-  boots once (§4). The setting decides only what a new VM is made with:
-  whether a VM has a data disk is the VM's, read from Archil, and a VM that
-  has one is started with it, upgraded with it, and destroyed with it
-  either way (§2).
-- **The data volume is the disk `dvm-<pool>--<name>--data`**, mounted at
-  each start; disks take no labels. A create makes it only once no sandbox
-  but its own is the VM, so a disk Archil answers 200 for, not 201, is left
-  from a VM removed midway, and is deleted and made again: no VM sees
-  another's data. A fresh VM asked to start has it made first and mounted
-  by its sandbox's create, where Archil made it for this create (201); one
-  already there may be a racing create's, so it is left, and the VM is made
-  as a copy is: a copy asked to start with a data volume is stopped and
-  started once with it mounted, since Archil's fork takes no mounts (ADR
-  26-11-23-458 §2, ADR 26-11-24-905 §6). Destroy deletes it after the
-  sandboxes, so a destroy refused for forks keeps it.
-- **Upgrade** (ADR 26-11-03-782, ADR 26-11-24-905 §4) refuses a VM with
-  no data disk, `ErrUnsupported`, whatever the setting: a new root would
-  delete its data (ADR 26-11-28-860 §3). It makes the new sandbox first, fresh or a fork, at the VM's size, fence, and ingress,
-  named `dvm-<pool>--<name, cut to fit>--<hex>` and labeled as replacing the
-  old, with systemd launched, and stopped; only then revokes the old one's
-  tokens and deletes it. A failure before that removes the new one and
-  leaves the VM as it was. One stopped in between leaves a new sandbox
-  nothing lists, which the next Upgrade or Destroy removes, after any a
-  create of the name left. An Instance from before an upgrade still names
-  the VM, which is found by its labels.
+- **Every VM keeps its workspace on its root** (ADR 26-12-09-169). A fresh
+  create or fork labels its sandbox root-only. No create mounts or deletes
+  a disk found by name. Start, cloning, Commit, Destroy and member reach
+  refuse a legacy sandbox bearing a mount or, for a sandbox without the
+  root-only label, a matching legacy disk. Migrate its workspace first.
+  Upgrade refuses to replace the root.
 - **A fresh VM** is a sandbox of `Config.Base`, an OCI image, or of
   Archil's default image. **A VM created from another** is a fork of its
   sandbox, which must be stopped and have no mounts, since a fork boots with
@@ -68,11 +46,8 @@ nothing on the host, and the guest runs systemd (ADR 26-11-20-447):
   way Create sets the spec's fence and ingress mark and reads them back,
   exposes no port, and stops the sandbox, or, asked to, leaves it running;
   a fork has every token it carried revoked first.
-- **Commit** leaves the stopped sandbox as it stands, with no mounts, no
-  data disk, and no port token: a sandbox with mounts is started once with none and stopped,
-  since only a start changes mounts. Nothing records the commit, and Archil
-  can't tell a committed VM from a stopped one, so Start does not refuse
-  one: the caller never starts it.
+- **Commit** revokes the stopped sandbox's port tokens and leaves its root
+  intact. Nothing records the commit; the caller never starts it again.
 - **Copies chain.** A fork pins its source, so Destroy of a VM with forks is
   `machine.ErrInUse`, as hcs's chain is.
 - **Every guest runs systemd** (`systemd.go`), as PID 1 of a PID and mount
@@ -113,10 +88,6 @@ nothing on the host, and the guest runs systemd (ADR 26-11-20-447):
   `machine.ErrGuestNotRunning` and what it said, whatever its exit status:
   a command can exit 125 itself, so the status cannot tell them apart. One
   killed, or whose output Archil dropped, fails as before.
-- **An upgrade sees its new root once it boots,** before the old sandbox
-  is deleted: a fresh one of a base without systemd, fenced from its
-  mirror, fails there, as a base that does not pull does, and leaves the VM
-  as it was.
 - **The guest's operations are Archil's process API** (`process.go`,
   `guest.go`), ported from Archil's MIT TypeScript SDK, since the protocol is
   not in its OpenAPI document: a WebSocket per process, stdin as binary

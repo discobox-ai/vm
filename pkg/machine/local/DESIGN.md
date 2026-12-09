@@ -16,11 +16,11 @@ directory) is the driver's, as `/var/lib/docker` is Docker's:
 
 - `instances/<id>/machine` (the hypervisor's) and `instance.json` (pool,
   name, the name and ID of the VM it was created from, guest OS, size,
-  forwards, fence, volumes, and `noIngress` for a VM whose ingress URL was
+  forwards, fence, and `noIngress` for a VM whose ingress URL was
   asked off), and while a shim holds it, `shim.json`, `shim.sock`,
   `service.sock` (vz and libkrun), and `shim.log`, and `shim.refused` once a shim was refused
   for capacity. A committed VM (ADR 26-11-03-606) is the
-  same, left where it is with its volumes gone: nothing marks it committed,
+  same, left where it is as it was: nothing marks it committed,
   which is the caller's to record. A record from before that ADR, of an
   image or a base (`imageID`, `layer`, `base`), is not read: its disk may
   difference over an image this driver no longer knows. While a VM is
@@ -42,23 +42,13 @@ directory) is the driver's, as `/var/lib/docker` is Docker's:
   listed under the name beside that VM, and removed by its ID. An install
   an older disco-vm is still running holds no lock, and reads as
   interrupted, but its boot lock refuses its removal;
-- while an upgrade runs, `instances/<id>/machine.next` (the new disk),
-  `next.ready` (written once it is whole), and `machine.old` (the old disk,
-  once the new one is in place), [below](#an-upgrade-swaps-a-vms-disk-in-its-directory);
+- legacy root replacement artifacts, `machine.next`, `machine.old` and
+  `next.ready`, are kept for [migration](#legacy-storage-records);
 - `instances/<id>/boot.lock`, locked by the process holding the VM's
   machine, `shim.lock`, locked by a shim from its machine's boot until the
   shim exits, and `running/<hypervisor>/<os>/<n>`, a slot of a capped guest
   OS, [below](#a-boot-is-admitted-across-every-pool);
 - `instances/.names/<pool>/<name>`, the name's claim, holding the ID;
-- `caches/<pool>/<key>.json`, a cache key, naming its current
-  generation, and `caches/generations/<id>/payload` (the hypervisor's copy
-  of a cache volume, which `Hypervisor.SaveCache` writes and `Prepare` clones
-  from `InstanceSpec.CacheFrom`) and `generation.json` (pool, key, size,
-  when it was saved). A generation is published by renaming it into place,
-  and a key moves by replacing its file; the generation it moved off is
-  renamed out of reach and removed, and a Create cloning it in that moment
-  is retried once with the new one. Every instance's cache volume is its own
-  copy, so nothing but a key needs a generation;
 - `cache/<hypervisor>/`, what the hypervisor downloads: media it installs
   from, and, for vz and libkrun, Linux guest images pulled per digest
   (`cache/<hypervisor>/linux/<digest>`, `pkg/machine/linuximage`), and
@@ -73,7 +63,7 @@ directory) is the driver's, as `/var/lib/docker` is Docker's:
 Nothing but a boot takes a lock
 ([below](#a-boot-is-admitted-across-every-pool)):
 
-- **A record is replaced by a rename**, as Commit drops its volumes.
+- **A record is replaced by a rename**.
 - **A name is claimed by creating its file exclusively.** A claim with no
   instance behind it for ten minutes is what a crash left, and is taken.
 - **An instance's record goes in last when it is made, and out last when it
@@ -130,33 +120,11 @@ refusal `local` derives on its own. A VM whose chain was removed behind the driv
 not found at boot, and is still removed. vz, libkrun, and fake get the committed VM
 alone, at Prepare only.
 
-## An upgrade swaps a VM's disk in its directory
+## Legacy storage records
 
-`Upgrade` (ADR 26-11-03-782), for a hypervisor that lists `VolumeData`
-(fake), keeps the VM's ID, directory, record, and name's claim, so nothing
-else is ever listed. Its record names the new root (`upgrading`: the
-committed VM's name and ID, or none for a fresh one) before any disk is
-touched, and while it does Boot, Start (through `runnable`), and Commit
-refuse the VM, and a removal of that committed VM is `ErrInUse` on a
-hypervisor that chains. Then each step not yet taken:
-
-1. `Prepare` makes the new disk in `machine.next` with no volumes, after a
-   `Destroy` of whatever an interrupted upgrade left there, and `next.ready`
-   is written;
-2. `Hypervisor.MoveVolumes` moves the volumes from the old disk to the new,
-   keeping what an interrupted call moved;
-3. `machine` is renamed to `machine.old`, then `machine.next` to `machine`;
-4. the old disk is destroyed, `next.ready` removed, and the record written
-   with its new `from` and no `upgrading`.
-
-`next.ready` with no `machine.next` is a swap already done. Upgrading again
-from the recorded root reads its committed VM only to make a new disk that
-is not whole yet, so one removed since does not keep it from finishing. An
-upgrade to another root replaces the recorded one while the new disk is not
-whole (the old disk is untouched until then), and is refused after, until
-this one is finished;
-`Destroy` removes `machine.next` and `machine.old` with the rest. hcs and vz
-attach no volume yet, so they refuse it.
+Older records with separate storage or an unfinished root replacement stay
+in the store. Boot, clone, commit and removal refuse them until the owner
+exports and migrates the workspace (ADR 26-12-09-169).
 
 ## Keys are the fake's, and checked on every call
 

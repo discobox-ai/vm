@@ -20,7 +20,6 @@ package archil
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -47,8 +46,6 @@ type Driver struct {
 	pool string
 	// base is the OCI image a fresh VM runs; empty is Archil's default.
 	base string
-	// dataDisks gives each new VM a data disk (Config.DataDisk).
-	dataDisks bool
 	// host is the pool's host (machine.Config.Host): every VM the driver
 	// makes is then a member (pool.go). Nil is none.
 	host *machine.PoolHost
@@ -73,25 +70,16 @@ func New(cfg machine.Config) (*Driver, error) {
 	if pool == "" {
 		pool = machine.DefaultPool
 	}
-	return &Driver{api: newAPI(conf, cfg.Keys, cfg.HTTPTransport()), pool: pool, base: cfg.Base, dataDisks: conf.DataDisk, host: cfg.Host}, nil
+	return &Driver{api: newAPI(conf, cfg.Keys, cfg.HTTPTransport()), pool: pool, base: cfg.Base, host: cfg.Host}, nil
 }
 
 func (*Driver) Name() string { return "archil" }
 
 func (d *Driver) Capabilities() machine.Capabilities {
-	// A new VM has a data disk only where the driver is configured for
-	// one; else its data is on its root (ADR 26-11-28-860 §1). A VM that
-	// has one keeps it either way. A pool's member has none (pool.go), so
-	// a driver with a host attaches none, however it is configured.
-	var volumes []machine.Volume
-	if d.dataDisks && d.host == nil {
-		volumes = []machine.Volume{machine.VolumeData}
-	}
 	return machine.Capabilities{
 		GuestOS: []machine.OS{machine.Linux},
 		Keys:    machine.KeyCapabilities{Mode: machine.KeysNone},
 		Egress:  []machine.EgressFence{machine.EgressNone, machine.EgressAllow, machine.EgressCloseDNS},
-		Volumes: volumes,
 		// A committed VM is its stopped sandbox, and a copy a fork of it.
 		Commit: true,
 		// A pause is Archil's caller pause (POST .../pause), which keeps
@@ -171,7 +159,7 @@ func (d *Driver) stopAndWait(ctx context.Context, id string) error {
 		fallthrough
 	case "paused", "running", "pending":
 		if s.Status == "running" {
-			d.api.haltQuietly(ctx, id, s.Name, machine.VolumePath(machine.Linux, machine.VolumeData))
+			d.api.haltQuietly(ctx, id, s.Name, s.legacyWorkspace())
 		}
 		if err := d.api.stopAccepted(ctx, id); err != nil {
 			return fmt.Errorf("archil: stop %s: %w", s.Name, err)
@@ -183,16 +171,8 @@ func (d *Driver) stopAndWait(ctx context.Context, id string) error {
 
 func stopped(s sandbox) bool { return s.Status == "stopped" || s.Status == "exited" }
 
-// Create makes the VM's sandbox, of the base or forked from spec.From,
-// labeled as the VM, with its fence in place and no port exposed, and its
-// data volume, where the driver is configured for one (ADR 26-11-28-860
-// §1), and stops it, or, with spec.Start, leaves it running, systemd
-// launched, as Start does (ADR 26-11-23-458 §2). Archil runs a sandbox as
-// soon as it is made, so a fresh one asked to start is started once: its
-// data disk is made first and mounted by its create. A fork takes no
-// mounts, so one asked to start with a data volume is stopped and started
-// once with it mounted (ADR 26-11-24-905 §6); one with none is the fork
-// alone, and boots once (ADR 26-11-28-860 §4).
+// Create makes or forks a root-backed sandbox, sets its fence, and waits
+// for systemd. It returns stopped unless spec.Start asks it to stay running.
 func (d *Driver) Create(ctx context.Context, spec machine.InstanceSpec) (machine.Instance, error) {
 	if err := machine.ValidateName(spec.Name); err != nil {
 		return machine.Instance{}, err
@@ -218,10 +198,6 @@ func (d *Driver) Create(ctx context.Context, spec machine.InstanceSpec) (machine
 		return machine.Instance{}, fmt.Errorf("archil: networks: %w", machine.ErrUnsupported)
 	case !d.Capabilities().Fences(spec.Egress):
 		return machine.Instance{}, fmt.Errorf("archil: a fence of %+v: %w", *spec.Egress, machine.ErrUnsupported)
-	case spec.Cache != nil:
-		return machine.Instance{}, fmt.Errorf("archil: a cache volume: %w", machine.ErrUnsupported)
-	case spec.Data != nil && !d.Capabilities().Attaches(machine.VolumeData):
-		return machine.Instance{}, fmt.Errorf("archil: a data volume, where the driver keeps a new VM's data on its root: %w", machine.ErrUnsupported)
 	}
 	if err := spec.URLs.Check(d.Capabilities().URLs); err != nil {
 		return machine.Instance{}, fmt.Errorf("archil: %w", err)
@@ -250,11 +226,10 @@ func (d *Driver) Create(ctx context.Context, spec machine.InstanceSpec) (machine
 	return inst, nil
 }
 
-// made is what a Create or an Upgrade has made so far, removed if it fails.
+// made records the sandbox Create must remove if it fails.
 type made struct {
 	d       *Driver
 	sandbox string
-	disk    string
 }
 
 func (m *made) undo() {
@@ -265,9 +240,6 @@ func (m *made) undo() {
 		// A fork may carry its source's tokens.
 		_ = m.d.revokeTokens(ctx, m.sandbox)
 		_ = m.d.api.deleteSandbox(ctx, m.sandbox)
-	}
-	if m.disk != "" {
-		_ = m.d.api.deleteDisk(ctx, m.disk)
 	}
 }
 
@@ -288,81 +260,16 @@ func (d *Driver) create(ctx context.Context, spec machine.InstanceSpec, made *ma
 		}
 		src = &from
 	}
-	// A fresh VM asked to start mounts its data disk in its sandbox's
-	// create, so the disk is made before the sandbox takes the name: only
-	// one Archil made for it (201) is, since a disk of the name already
-	// there may be another create's, racing this one, as well as a removed
-	// VM's, and only a create that holds the name may delete it. Otherwise,
-	// and for a fork, which takes no mounts, the sandbox is made first and
-	// started once more with the disk mounted.
-	diskFirst := false
-	var mounts []mount
-	if spec.Start != nil && spec.Data != nil && src == nil {
-		id, fresh, err := d.api.createDisk(ctx, d.dataDiskName(spec.Name))
-		if err != nil {
-			return machine.Instance{}, fmt.Errorf("archil: create the data volume: %w", err)
-		}
-		if fresh {
-			diskFirst = true
-			mounts = []mount{{DiskID: id, Path: machine.VolumePath(machine.Linux, machine.VolumeData)}}
-			made.disk = id
-		}
-	}
-	restart := spec.Start != nil && spec.Data != nil && !diskFirst
-	sb, fence, err := d.makeSandbox(ctx, spec, d.sandboxName(spec.Name), d.labels(spec), src, mounts, spec.Start != nil && !restart, made)
+	sb, fence, err := d.makeSandbox(ctx, spec, d.sandboxName(spec.Name), d.labels(spec), src, spec.Start != nil, made)
 	if err != nil {
-		// A disk this create made is never another's: a create mounts only
-		// one Archil made for it, and replaces any other once it holds the
-		// name. So it goes with this create's sandbox, by its ID.
 		return machine.Instance{}, err
 	}
-	switch {
-	case spec.Data != nil && !diskFirst:
-		id, err := d.makeDataDisk(ctx, spec.Name)
-		if err != nil {
-			return machine.Instance{}, err
-		}
-		made.disk = id
-	case spec.Data == nil:
-		// A VM has a data disk if one of its name is there, so a disk left
-		// from a removed VM of the name would be this one's, mounted at
-		// its next start, now that the sandbox holds the name and no other
-		// create can be making one for it (ADR 26-11-28-860 §2).
-		if err := d.removeDataDisk(ctx, spec.Name); err != nil {
-			return machine.Instance{}, err
-		}
-	}
-	inst := d.instance(spec.Name, sb, spec.Data != nil)
+	inst := d.instance(spec.Name, sb)
 	inst.Egress = fence
 	if spec.From != nil {
 		inst.From = spec.From.Name
 	}
-	if restart {
-		if _, err := d.Start(ctx, inst, *spec.Start); err != nil {
-			return machine.Instance{}, err
-		}
-	}
 	return inst, nil
-}
-
-// makeDataDisk makes a VM's data disk, once the create's sandbox is the VM
-// and no other is: one Archil answers is there already (200, not 201) is
-// left from a VM removed midway, so it is deleted and made again, and no VM
-// sees another's data (ADR 26-11-24-905 §5).
-func (d *Driver) makeDataDisk(ctx context.Context, name string) (string, error) {
-	id, made, err := d.api.createDisk(ctx, d.dataDiskName(name))
-	if err == nil && !made {
-		if err = d.api.deleteDisk(ctx, id); err == nil {
-			id, made, err = d.api.createDisk(ctx, d.dataDiskName(name))
-		}
-		if err == nil && !made {
-			err = fmt.Errorf("archil: %s was there again once deleted", d.dataDiskName(name))
-		}
-	}
-	if err != nil {
-		return "", fmt.Errorf("archil: create the data volume: %w", err)
-	}
-	return id, nil
 }
 
 // source is the sandbox of the committed VM a VM is made from, refused
@@ -380,14 +287,11 @@ func (d *Driver) source(ctx context.Context, from machine.Instance, cpus int, me
 		return sb, err
 	case !stopped(sb):
 		return sb, fmt.Errorf("archil: a VM is made from a stopped one; %s is %s", from.Name, sb.Status)
-	case len(sb.Mounts) > 0:
-		// A fork boots with its source's mounts: it would share the
-		// source's data volume. A commit drops them.
-		return sb, fmt.Errorf("archil: %s has a data volume mounted: commit it first", from.Name)
+
 	case (cpus != 0 && cpus != sb.VCPUs) || (memory != 0 && memory>>20 != sb.MemoryMiB):
 		return sb, fmt.Errorf("archil: a VM made from %s has its size, %d vCPUs and %d MiB: %w", from.Name, sb.VCPUs, sb.MemoryMiB, machine.ErrUnsupported)
 	}
-	return sb, nil
+	return sb, d.requireRoot(ctx, from.Name, sb)
 }
 
 // makeSandbox makes the sandbox name, labeled labels, fresh from the base
@@ -400,13 +304,13 @@ func (d *Driver) source(ctx context.Context, from machine.Instance, cpus int, me
 // fence, and waits until it is launched, not until it settles; and leaves
 // it stopped, or running where running asks. It returns
 // the sandbox and the fence Archil holds.
-func (d *Driver) makeSandbox(ctx context.Context, spec machine.InstanceSpec, name string, labels map[string]string, src *sandbox, mounts []mount, running bool, made *made) (sandbox, *machine.Egress, error) {
+func (d *Driver) makeSandbox(ctx context.Context, spec machine.InstanceSpec, name string, labels map[string]string, src *sandbox, running bool, made *made) (sandbox, *machine.Egress, error) {
 	var sb sandbox
 	var err error
 	if src == nil {
 		sb, err = d.api.createSandbox(ctx, createSandbox{
 			Name: name, BaseImage: d.base, VCPUs: spec.CPUs, MemoryMiB: spec.Memory >> 20,
-			Network: policy(spec.Egress), Labels: labels, Mounts: mounts,
+			Network: policy(spec.Egress), Labels: labels,
 		})
 		if err != nil {
 			return sb, nil, taken(spec.Name, fmt.Errorf("archil: create a sandbox of %s: %w", d.baseName(), err))
@@ -466,107 +370,9 @@ func (d *Driver) makeSandbox(ctx context.Context, spec machine.InstanceSpec, nam
 	return sb, fenceOf(got), nil
 }
 
-// Upgrade gives the stopped VM a new root (ADR 26-11-03-782, ADR
-// 26-11-24-905 §4): a new sandbox, fresh from the base or a fork of from,
-// labeled for the VM and as replacing its sandbox, at its size, fence, and
-// ingress, with systemd launched and stopped; then the old sandbox's port
-// tokens are revoked and it is deleted. Until then the old sandbox is the
-// VM, so a failure removes the new one and leaves the VM as it was, and an
-// upgrade stopped in between leaves a new sandbox nothing lists, which the
-// next Upgrade or Destroy removes. The data disk is mounted at each start
-// as before. A VM with no data disk is refused, ErrUnsupported, however the
-// driver is configured: its data is on the root an upgrade deletes (ADR
-// 26-11-28-860 §3).
-func (d *Driver) Upgrade(ctx context.Context, inst machine.Instance, from *machine.Instance) (machine.Instance, error) {
-	all, err := d.api.sandboxes(ctx, d.filter(inst.Name))
-	if err != nil {
-		return machine.Instance{}, err
-	}
-	old, ok := d.vms(all)[inst.Name]
-	switch {
-	case !ok:
-		return machine.Instance{}, fmt.Errorf("archil: VM %s: %w", inst.Name, machine.ErrNotFound)
-	case !stopped(old) && old.Status != "failed":
-		// failed is a guest that powered itself off, stopped: the engine
-		// reports it stopped, and Archil deletes it.
-		return machine.Instance{}, fmt.Errorf("archil: an upgrade needs a stopped VM; %s is %s", inst.Name, old.Status)
-	}
-	data, err := d.dataDisk(ctx, inst.Name)
-	if err != nil {
-		return machine.Instance{}, err
-	}
-	if data == "" {
-		return machine.Instance{}, fmt.Errorf("archil: %s keeps its data on its root, which a new root would delete; rebuild it in place instead: %w", inst.Name, machine.ErrUnsupported)
-	}
-	got, err := d.api.network(ctx, old.ID)
-	if err != nil {
-		return machine.Instance{}, err
-	}
-	spec := machine.InstanceSpec{
-		Name: inst.Name, From: from, CPUs: old.VCPUs, Memory: old.MemoryMiB << 20, Egress: fenceOf(got),
-	}
-	if !ingressOf(got) {
-		spec.URLs.Ingress = machine.URLRequest{Mode: machine.URLOff}
-	}
-	var src *sandbox
-	if from != nil {
-		if machine.OtherPool(from.Pool, d.pool) {
-			return machine.Instance{}, fmt.Errorf("archil: a root from another pool's VM (%s): %w", from.Pool, machine.ErrUnsupported)
-		}
-		if from.Name == inst.Name {
-			return machine.Instance{}, fmt.Errorf("archil: %s can't be upgraded from itself", inst.Name)
-		}
-		sb, err := d.source(ctx, *from, spec.CPUs, spec.Memory)
-		if err != nil {
-			return machine.Instance{}, err
-		}
-		src = &sb
-	}
-	// What an upgrade or a create of the name left behind goes first.
-	for _, sb := range all {
-		if live(sb) && sb.ID != old.ID && sb.Labels[labelPool] == d.pool {
-			if err := d.removeSandbox(ctx, sb); err != nil {
-				return machine.Instance{}, fmt.Errorf("archil: %s: %w", inst.Name, err)
-			}
-		}
-	}
-	labels := d.labels(spec)
-	labels[labelReplaces] = old.ID
-	root := &made{d: d}
-	sb, fence, err := d.makeSandbox(ctx, spec, d.upgradeName(inst.Name), labels, src, nil, false, root)
-	if errors.Is(err, machine.ErrExists) {
-		// The random end was another's: once more, with another.
-		root.undo()
-		root = &made{d: d}
-		sb, fence, err = d.makeSandbox(ctx, spec, d.upgradeName(inst.Name), labels, src, nil, false, root)
-	}
-	if err != nil {
-		root.undo()
-		return machine.Instance{}, fmt.Errorf("archil: upgrade %s, which is left as it was: %w", inst.Name, err)
-	}
-	if err := d.removeSandbox(ctx, old); err != nil {
-		// A delete Archil took before the call failed (a dropped
-		// connection, a cancel) leaves the new root the VM, so the new
-		// one is removed only while the old one is still seen to live. One
-		// that can't be read is left: while the old lives the new is no
-		// VM, and the next upgrade or destroy removes it.
-		readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
-		now, readErr := d.api.sandbox(readCtx, old.ID)
-		cancel()
-		switch {
-		case readErr == nil && live(now):
-			root.undo()
-			return machine.Instance{}, fmt.Errorf("archil: upgrade %s, which is left as it was: %w", inst.Name, err)
-		case readErr != nil && !isNotFound(readErr):
-			return machine.Instance{}, fmt.Errorf("archil: upgrade %s: its old root may or may not be deleted, and the new one is kept; upgrade it again: %w", inst.Name, errors.Join(err, readErr))
-		}
-	}
-	upgraded := d.instance(inst.Name, sb, true)
-	upgraded.Egress = fence
-	if from != nil {
-		upgraded.From = from.Name
-	}
-	return upgraded, nil
+// Upgrade refuses to replace the workspace root.
+func (*Driver) Upgrade(context.Context, machine.Instance, *machine.Instance) (machine.Instance, error) {
+	return machine.Instance{}, fmt.Errorf("archil: replacing the root would discard the workspace; rebuild it in place: %w", machine.ErrUnsupported)
 }
 
 func (d *Driver) baseName() string {
@@ -579,20 +385,15 @@ func (d *Driver) baseName() string {
 // instance is a VM as its sandbox reports it. Archil does not say which
 // sandbox a fork came from: From is its label's, empty on a sandbox made
 // before the driver labeled them.
-func (d *Driver) instance(name string, sb sandbox, data bool) machine.Instance {
+func (d *Driver) instance(name string, sb sandbox) machine.Instance {
 	inst := machine.Instance{
 		ID: sb.ID, Name: name, Pool: d.pool, From: sb.Labels[labelFrom], GuestOS: machine.Linux,
 		CPUs: sb.VCPUs, Memory: sb.MemoryMiB << 20, Created: sb.Created, Bare: true,
 	}
-	if data {
-		inst.Data = &machine.DataVolume{}
-	}
 	return inst
 }
 
-// instances reads the pool's VMs, a name's alone when name is not empty,
-// with their fences and data volumes: the sandbox that is each VM (vms), and
-// the data disk of its name.
+// instances reads the pool’s VMs and their fences from their sandboxes.
 func (d *Driver) instances(ctx context.Context, name string) ([]machine.Instance, error) {
 	all, err := d.api.sandboxes(ctx, d.filter(name))
 	if err != nil {
@@ -602,23 +403,9 @@ func (d *Driver) instances(ctx context.Context, name string) ([]machine.Instance
 	if len(vms) == 0 {
 		return nil, nil
 	}
-	query := ""
-	if name != "" {
-		query = d.dataDiskName(name)
-	}
-	disks, err := d.api.disks(ctx, query)
-	if err != nil {
-		return nil, fmt.Errorf("archil: list disks: %w", err)
-	}
-	data := map[string]bool{}
-	for _, dk := range disks {
-		if n := d.nameOfDisk(dk.Name); n != "" {
-			data[n] = true
-		}
-	}
 	var out []machine.Instance
 	for n, sb := range vms {
-		inst := d.instance(n, sb, data[n])
+		inst := d.instance(n, sb)
 		if p, err := d.api.network(ctx, sb.ID); err == nil {
 			inst.Egress = fenceOf(p)
 		} else if !isNotFound(err) {
@@ -669,12 +456,8 @@ func (d *Driver) sandboxOf(ctx context.Context, inst machine.Instance) (sandbox,
 	return sandbox{}, &apiError{Status: http.StatusNotFound, Message: fmt.Sprintf("VM %s is gone", inst.Name)}
 }
 
-// Destroy stops each sandbox labeled for the VM, revokes its port tokens,
-// and deletes it, then the data volume: the VM's own sandbox last, after
-// any an upgrade or a create of the name left (ADR 26-11-24-905 §§3-4).
-// Archil refuses a sandbox with forks, which is machine.ErrInUse: a VM
-// created from it still needs it, and it keeps its data volume. A VM with no
-// sandbox left still has its data volume removed.
+// Destroy stops and removes the VM's root-backed sandboxes after revoking
+// their tokens. It leaves legacy storage intact.
 func (d *Driver) Destroy(ctx context.Context, inst machine.Instance) error {
 	all, err := d.api.sandboxes(ctx, d.filter(inst.Name))
 	if err != nil {
@@ -691,11 +474,16 @@ func (d *Driver) Destroy(ctx context.Context, inst machine.Instance) error {
 		order = append(order, vm)
 	}
 	for _, sb := range order {
+		if err := d.requireRoot(ctx, inst.Name, sb); err != nil {
+			return err
+		}
+	}
+	for _, sb := range order {
 		if err := d.removeSandbox(ctx, sb); err != nil {
 			return fmt.Errorf("archil: %s: %w", inst.Name, err)
 		}
 	}
-	return d.removeDataDisk(ctx, inst.Name)
+	return nil
 }
 
 // removeSandbox stops a sandbox, revokes its port tokens, and deletes it.
@@ -731,18 +519,6 @@ func (d *Driver) dataDisk(ctx context.Context, name string) (string, error) {
 	return "", nil
 }
 
-// removeDataDisk deletes a VM's data volume, if it has one.
-func (d *Driver) removeDataDisk(ctx context.Context, name string) error {
-	id, err := d.dataDisk(ctx, name)
-	if err != nil || id == "" {
-		return err
-	}
-	if err := d.api.deleteDisk(ctx, id); err != nil {
-		return fmt.Errorf("archil: delete the data volume %s: %w", d.dataDiskName(name), err)
-	}
-	return nil
-}
-
 // Start starts the sandbox with its data volume mounted, or resumes one
 // Archil paused, and waits until systemd, which
 // Archil's supervisor starts, runs in it (waitLaunched), not for its boot
@@ -757,6 +533,9 @@ func (d *Driver) Start(ctx context.Context, inst machine.Instance, opts machine.
 	if err != nil {
 		return nil, err
 	}
+	if err := d.requireRoot(ctx, inst.Name, sb); err != nil {
+		return nil, err
+	}
 	if sb.Status == "stopping" || sb.Status == "pausing" {
 		if sb, err = d.api.waitFor(ctx, sb.ID, "stopped", "exited", "paused"); err != nil {
 			return nil, err
@@ -769,15 +548,7 @@ func (d *Driver) Start(ctx context.Context, inst machine.Instance, opts machine.
 		}
 	case "running", "pending":
 	default:
-		mounts := []mount{}
-		id, err := d.dataDisk(ctx, inst.Name)
-		if err != nil {
-			return nil, err
-		}
-		if id != "" {
-			mounts = append(mounts, mount{DiskID: id, Path: machine.VolumePath(machine.Linux, machine.VolumeData)})
-		}
-		if err := d.api.start(ctx, sb.ID, mounts); err != nil {
+		if err := d.api.start(ctx, sb.ID); err != nil {
 			return nil, fmt.Errorf("archil: start %s: %w", inst.Name, err)
 		}
 	}
@@ -858,11 +629,7 @@ func (d *Driver) Attach(ctx context.Context, inst machine.Instance) (machine.Mac
 	return newMachine(d.api, sb.ID, inst.Name), nil
 }
 
-// Commit leaves the stopped VM's sandbox as it stands, with no mounts, no
-// data volume, and no port token: what is in it is the caller's. A sandbox with mounts is
-// started once with none and stopped, since only a start changes a sandbox's
-// mounts and a fork boots with its source's, and a fork of a disk deleted
-// fails. Nothing records the commit (ADR 26-11-03-606).
+// Commit revokes the stopped sandbox's tokens and keeps its root for forks.
 func (d *Driver) Commit(ctx context.Context, inst machine.Instance) (machine.Instance, error) {
 	sb, err := d.sandboxOf(ctx, inst)
 	if err != nil {
@@ -871,28 +638,13 @@ func (d *Driver) Commit(ctx context.Context, inst machine.Instance) (machine.Ins
 	if !stopped(sb) {
 		return machine.Instance{}, fmt.Errorf("archil: commit needs a stopped VM; %s is %s", inst.Name, sb.Status)
 	}
-	data, err := d.dataDisk(ctx, inst.Name)
-	if err != nil {
+	if err := d.requireRoot(ctx, inst.Name, sb); err != nil {
 		return machine.Instance{}, err
-	}
-	if len(sb.Mounts) > 0 || data != "" {
-		if err := d.api.start(ctx, sb.ID, []mount{}); err != nil {
-			return machine.Instance{}, fmt.Errorf("archil: start %s to drop its mounts: %w", inst.Name, err)
-		}
-		if _, err := d.api.waitFor(ctx, sb.ID, "running"); err != nil {
-			return machine.Instance{}, err
-		}
-		if err := d.stopAndWait(ctx, sb.ID); err != nil {
-			return machine.Instance{}, err
-		}
 	}
 	// A committed VM never runs, and a request to it with a token would
 	// start it.
 	if err := d.revokeTokens(ctx, sb.ID); err != nil {
 		return machine.Instance{}, fmt.Errorf("archil: %s: %w", inst.Name, err)
-	}
-	if err := d.removeDataDisk(ctx, inst.Name); err != nil {
-		return machine.Instance{}, err
 	}
 	return d.Instance(ctx, inst.Name)
 }
@@ -911,13 +663,20 @@ func (*Driver) RevokeKey(context.Context, machine.Key) error {
 	return fmt.Errorf("archil: it issues no keys: %w", machine.ErrCannotIssue)
 }
 
-// Caches lists none: the cache volume is deferred (ADR 26-11-02-180).
-func (*Driver) Caches(context.Context) ([]machine.Cache, error) { return nil, nil }
-
-func (*Driver) SaveCache(context.Context, machine.Instance, machine.CacheSave) (machine.Cache, error) {
-	return machine.Cache{}, fmt.Errorf("archil: a cache volume: %w", machine.ErrUnsupported)
-}
-
-func (*Driver) DeleteCache(context.Context, string) error {
-	return fmt.Errorf("archil: a cache volume: %w", machine.ErrUnsupported)
+// requireRoot blocks lifecycle changes to legacy disk-backed sandboxes.
+// A disk with a reused name is unrelated to a root-only sandbox.
+func (d *Driver) requireRoot(ctx context.Context, name string, sb sandbox) error {
+	if len(sb.Mounts) == 0 {
+		if sb.Labels[labelRootOnly] == "true" {
+			return nil
+		}
+		id, err := d.dataDisk(ctx, name)
+		if err != nil {
+			return err
+		}
+		if id == "" {
+			return nil
+		}
+	}
+	return fmt.Errorf("archil: VM %s has legacy storage; export its workspace and migrate to a root-backed VM: %w", name, machine.ErrUnsupported)
 }

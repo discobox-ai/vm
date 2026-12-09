@@ -110,18 +110,6 @@ func (*Hypervisor) Commit(_ context.Context, inst local.InstanceSpec) error {
 	return bundle(inst.Dir).freeze()
 }
 
-// MoveVolumes is unsupported: libkrun attaches no volume yet, so a VM has no
-// upgrade (ADR 26-11-03-782).
-func (*Hypervisor) MoveVolumes(context.Context, local.InstanceSpec, local.InstanceSpec) error {
-	return fmt.Errorf("libkrun: moving volumes: %w", machine.ErrUnsupported)
-}
-
-// SaveCache is unsupported: libkrun attaches no volume yet (ADR
-// 26-11-03-530, Deferred).
-func (*Hypervisor) SaveCache(context.Context, local.InstanceSpec, local.Layer) error {
-	return fmt.Errorf("libkrun: a cache volume: %w", machine.ErrUnsupported)
-}
-
 func (*Hypervisor) Destroy(_ context.Context, inst local.InstanceSpec) error {
 	return os.RemoveAll(inst.Dir)
 }

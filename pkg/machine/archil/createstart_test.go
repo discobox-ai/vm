@@ -3,13 +3,10 @@ package archil
 import (
 	"context"
 	"errors"
-	"os"
-	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
 
-	"github.com/discobox-ai/vm/pkg/guest"
 	"github.com/discobox-ai/vm/pkg/machine"
 )
 
@@ -25,7 +22,7 @@ func TestCreateStartedStartsOnce(t *testing.T) {
 	}
 	f := newFakeAPI(t, t.TempDir())
 	ctx := context.Background()
-	d := f.driver(t, "p", "debian:sid", true)
+	d := f.driver(t, "p", "debian:sid")
 	sandboxOf := func(name string) fakeSandbox {
 		t.Helper()
 		f.mu.Lock()
@@ -39,7 +36,6 @@ func TestCreateStartedStartsOnce(t *testing.T) {
 		return fakeSandbox{}
 	}
 	start := &machine.BootOptions{}
-	data := &machine.DataVolume{}
 
 	src, err := d.Create(ctx, machine.InstanceSpec{Name: "src"})
 	if err != nil {
@@ -59,9 +55,7 @@ func TestCreateStartedStartsOnce(t *testing.T) {
 		boots, stops int
 	}{
 		{"fresh", machine.InstanceSpec{Start: start}, 1, 0},
-		{"fresh-data", machine.InstanceSpec{Start: start, Data: data}, 1, 0},
 		{"fork", machine.InstanceSpec{Start: start, From: &committed}, 1, 0},
-		{"fork-data", machine.InstanceSpec{Start: start, From: &committed, Data: data}, 2, 1},
 	} {
 		c.spec.Name = c.name
 		inst, err := d.Create(ctx, c.spec)
@@ -75,15 +69,6 @@ func TestCreateStartedStartsOnce(t *testing.T) {
 		}
 		if state, err := d.State(ctx, inst); err != nil || state != machine.StateRunning {
 			t.Errorf("create %s started: state %s, %v", c.name, state, err)
-		}
-		if (inst.Data != nil) != (c.spec.Data != nil) {
-			t.Errorf("create %s started: data volume %+v, asked %+v", c.name, inst.Data, c.spec.Data)
-		}
-		if c.spec.Data != nil {
-			mounted := guest.Resolve(s.root, machine.VolumePath(machine.Linux, machine.VolumeData))
-			if _, err := os.Stat(filepath.Join(mounted, ".")); err != nil {
-				t.Errorf("create %s started: its data volume is not mounted: %v", c.name, err)
-			}
 		}
 	}
 }
@@ -99,7 +84,7 @@ func TestCreateStartedMakesNothingWhenRefused(t *testing.T) {
 	}
 	f := newFakeAPI(t, t.TempDir())
 	ctx := context.Background()
-	d := f.driver(t, "p", "debian:sid", true)
+	d := f.driver(t, "p", "debian:sid")
 	counts := func() (int, int) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
@@ -122,18 +107,18 @@ func TestCreateStartedMakesNothingWhenRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = d.Destroy(context.Background(), taken) })
-	if _, err := d.Create(ctx, machine.InstanceSpec{Name: "taken", Start: start, Data: &machine.DataVolume{}}); !errors.Is(err, machine.ErrExists) {
+	if _, err := d.Create(ctx, machine.InstanceSpec{Name: "taken", Start: start}); !errors.Is(err, machine.ErrExists) {
 		t.Fatalf("a create started of a name taken: %v, want ErrExists", err)
 	}
 	if sandboxes, disks := counts(); sandboxes != 1 || disks != 0 {
 		t.Fatalf("a refused create left %d sandboxes and %d disks; want the VM of the name's alone and no disk", sandboxes, disks)
 	}
-	if inst, err := d.Instance(ctx, "taken"); err != nil || inst.Data != nil {
+	if inst, err := d.Instance(ctx, "taken"); err != nil {
 		t.Fatalf("the VM of the name: %+v, %v; want it with no data volume", inst, err)
 	}
 
-	nosystemd := f.driver(t, "p", "alpine:3", true)
-	if _, err := nosystemd.Create(ctx, machine.InstanceSpec{Name: "nosystemd", Start: start, Data: &machine.DataVolume{}}); err == nil || !strings.Contains(err.Error(), "/lib/systemd/systemd") {
+	nosystemd := f.driver(t, "p", "alpine:3")
+	if _, err := nosystemd.Create(ctx, machine.InstanceSpec{Name: "nosystemd", Start: start}); err == nil || !strings.Contains(err.Error(), "/lib/systemd/systemd") {
 		t.Fatalf("a create started of a base without systemd: %v, want it refused", err)
 	}
 	if sandboxes, disks := counts(); sandboxes != 1 || disks != 0 {
