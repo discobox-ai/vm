@@ -7,8 +7,9 @@ import (
 )
 
 // exited reports whether p exited though a kill of it failed: Windows
-// refuses to terminate a process that exited and is not reaped yet. Its
-// handle is still open until it is reaped, so its PID is not reused.
+// refuses to terminate a process that exited and is not reaped yet. Until
+// it is reaped the session holds its handle, so its PID is not reused; once
+// it is, killSession answers from the session's own reaping instead.
 func exited(p *os.Process) bool {
 	h, err := windows.OpenProcess(windows.SYNCHRONIZE, false, uint32(p.Pid))
 	if err != nil {
