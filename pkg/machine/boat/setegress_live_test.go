@@ -119,8 +119,15 @@ func TestFencesOnBoat(t *testing.T) {
 	want(vm, "https://example.org/", false)
 	// A name the guest hasn't looked up, so none of its resolver's cache
 	// answers.
-	if got := sh(vm, "getent hosts iana.org || echo none"); got != "none" {
-		t.Errorf("an empty fence resolves iana.org: %s", got)
+	got := ""
+	for range 3 {
+		// An empty answer is no answer (want), so ask again.
+		if got = sh(vm, "getent hosts iana.org || echo none"); got != "" {
+			break
+		}
+	}
+	if got != "none" {
+		t.Errorf("an empty fence resolves iana.org: %q", got)
 	}
 
 	// A pool's host: a VM whose guest serves a page on a port its own
@@ -140,7 +147,7 @@ func TestFencesOnBoat(t *testing.T) {
 	member := create("member", &machine.Egress{Allow: []string{addr}})
 	// The fence is enforced when the create returns; a moment more for the
 	// first connection across Boat's hosts.
-	var got string
+	got = ""
 	for range 6 {
 		if got = sh(member, "curl -sS --max-time 10 '"+url+"' 2>&1; echo \" rc=$?\""); strings.HasPrefix(got, "HOST-MARKER") {
 			break
