@@ -11,6 +11,9 @@ const (
 	APIKeyEnv = "BOAT_API_KEY" //nolint:gosec // G101: an environment variable's name, not a credential
 	// BaseURLEnv is where the command line reads Config.BaseURL from.
 	BaseURLEnv = "BOAT_BASE_URL"
+	// NetworkControlsEnv is where the command line reads
+	// Config.NetworkControls from.
+	NetworkControlsEnv = "BOAT_NETWORK_CONTROLS"
 	// defaultBaseURL is Boat's host, at which every path is below apiPath.
 	defaultBaseURL = "https://boat.dev"
 	// apiPath is where Boat's v1 API is on its host.
@@ -28,6 +31,12 @@ type Config struct {
 	// BaseURL is a host in place of Boat's, for a test, whose API is at
 	// /api/v1 below it, as Boat's is. It is sent the key.
 	BaseURL string `json:"baseUrl,omitempty"`
+	// NetworkControls turns on egress fences, as Boat's network policy
+	// (PUT /sandboxes/{id}/network). It needs a key with network.write and
+	// Boat's $500/month plan or higher, which a cheaper plan refuses (403
+	// plan_required, Dec 9, 2026), so it is off unless asked for: off, the
+	// driver holds no fence and sends no policy.
+	NetworkControls bool `json:"networkControls,omitempty"`
 }
 
 // Definition describes the boat driver and its configuration.
@@ -41,6 +50,8 @@ func Definition() machine.Definition {
 		ConfigFields: []machine.ConfigField{
 			{Key: "baseUrl", Label: "Base URL", Type: machine.ConfigString, Env: BaseURLEnv, Advanced: true, Privileged: true,
 				Description: "An API's URL in place of Boat's, for a test; it is sent the key."},
+			{Key: "networkControls", Label: "Network Controls", Type: machine.ConfigBoolean, Env: NetworkControlsEnv, Default: "false",
+				Description: "Egress fences, as Boat's network policy. Needs a key with network.write and Boat's $500/month plan or higher."},
 		},
 		Secrets: []machine.SecretField{{
 			Key: "apiKey", Label: "API Key", Type: machine.ConfigSecret, Env: []string{APIKeyEnv}, Placeholder: "boat_...",

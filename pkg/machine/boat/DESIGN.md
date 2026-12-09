@@ -102,11 +102,18 @@ copy-of-a-copy ones included, and nothing left behind.
 - **In an organization**, Boat's listing holds every sandbox the
   organization pays for, whoever made it, so two members using one pool
   name see each other's VMs. Use a pool of your own there.
-- **No egress fence, URLs, pause or install yet.** Each is refused
-  (`ErrUnsupported`) and the conformance suite skips it. Boat's network
-  policy needs a key with `network.write`, and its port URLs answer one
-  token per port that can't be revoked alone (ADR 26-12-08-916,
-  Deferred).
+- **Egress fences only with `networkControls`** (`fence.go`, ADR
+  26-12-08-916 §7), since Boat's network policy needs its $500/month plan.
+  A fence is enforced before a create, a start or `SetEgress` on a running
+  VM returns: Boat saves a policy at once and its host applies it after
+  (`pending`, then `enforced`). A fork keeps its source's policy unless
+  sent one, so a commit's fork runs with the VM's fence and is set to its
+  environment's once stopped, and a VM made from a committed VM is always
+  sent its own spec's policy or its environment's. A read of a VM's fence
+  is one more call per VM (`GET .../network`), only with fences on.
+- **No URLs, pause or install yet.** Each is refused (`ErrUnsupported`)
+  and the conformance suite skips it. Boat's port URLs answer one token per
+  port that can't be revoked alone (ADR 26-12-08-916, Deferred).
 
 ## The guest
 

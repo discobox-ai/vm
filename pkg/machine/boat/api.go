@@ -415,6 +415,9 @@ type createSandbox struct {
 	// ttlSeconds, 3600 by default, and null is never, so discobox decides
 	// when a VM stops. On a free trial it is trialAutoStop (api.expiring).
 	TTLSeconds *int `json:"ttlSeconds"`
+	// Network is the sandbox's fence, nil for none (the account's default,
+	// open), sent only with Config.NetworkControls.
+	Network *networkPolicy `json:"network,omitempty"`
 }
 
 func (a *api) createSandbox(ctx context.Context, body createSandbox, idempotency string) (sandbox, error) {
@@ -520,6 +523,9 @@ type forkSandbox struct {
 	NoEnv      bool `json:"noEnv"`
 	KeepFiles  bool `json:"keepFiles"`
 	TTLSeconds *int `json:"ttlSeconds"`
+	// Network is the fork's fence. Nil keeps its source's: Boat gives a
+	// fork without one the source's policy (seen Dec 9, 2026).
+	Network *networkPolicy `json:"network,omitempty"`
 }
 
 // fork makes a new sandbox of the newest snapshot of a sandbox's disk
@@ -609,4 +615,56 @@ func (a *api) limits(ctx context.Context) (limits, error) {
 	var l limits
 	err := a.call(ctx, http.MethodGet, "/limits", nil, nil, nil, &l)
 	return l, err
+}
+
+// Boat's outbound network modes (NetworkPolicyRequest.mode): deny opens no
+// connection, allow only those to the entries of allow, open any, and
+// environment drops a sandbox's own policy for its environment's, which is
+// open where the account sets none.
+const (
+	netDeny        = "deny"
+	netAllow       = "allow"
+	netOpen        = "open"
+	netEnvironment = "environment"
+)
+
+// netPending is a policy Boat has saved and the sandbox's host does not
+// enforce yet: a stopped sandbox's until its next start.
+const netPending = "pending"
+
+// networkPolicy is a sandbox's outbound policy as the driver sends it
+// (NetworkPolicyRequest): the inbound side is never named, so it stays as
+// Boat has it, and the driver's SSH keeps working (Boat stops SSH only for
+// an inbound of boat-only).
+type networkPolicy struct {
+	Mode  string   `json:"mode"`
+	Allow []string `json:"allow,omitempty"`
+}
+
+// sandboxNetwork is a sandbox's policy as Boat reports it (SandboxNetwork).
+type sandboxNetwork struct {
+	Mode   string   `json:"mode"`
+	Allow  []string `json:"allow"`
+	Status string   `json:"status"`
+}
+
+// network reads a sandbox's policy (GET /sandboxes/{id}/network).
+func (a *api) network(ctx context.Context, id string) (sandboxNetwork, error) {
+	var answer struct {
+		Network sandboxNetwork `json:"network"`
+	}
+	err := a.call(ctx, http.MethodGet, "/sandboxes/"+url.PathEscape(id)+"/network", nil, nil, nil, &answer)
+	return answer.Network, err
+}
+
+// setNetwork replaces a sandbox's outbound policy (PUT
+// /sandboxes/{id}/network), on a running or a stopped sandbox: a stopped
+// one's reads pending until its next start. Sending it again is the same
+// policy, so a retry is safe.
+func (a *api) setNetwork(ctx context.Context, id string, p networkPolicy) (sandboxNetwork, error) {
+	var answer struct {
+		Network sandboxNetwork `json:"network"`
+	}
+	err := a.call(ctx, http.MethodPut, "/sandboxes/"+url.PathEscape(id)+"/network", nil, nil, p, &answer)
+	return answer.Network, err
 }

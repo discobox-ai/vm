@@ -17,6 +17,8 @@ import (
 // A trial account runs two sandboxes at once and makes 25 an hour, which
 // the suite's creates may reach: a create past either waits or fails
 // (ErrCapacity), so run it on a paid plan, or with nothing else running.
+// BOAT_NETWORK_CONTROLS=true runs its fences too, which need a key with
+// network.write and Boat's $500/month plan.
 func TestConformance(t *testing.T) {
 	if os.Getenv(APIKeyEnv) == "" {
 		t.Skipf("set %s to run the conformance suite against Boat", APIKeyEnv)
@@ -72,6 +74,9 @@ func TestConformanceFakeAPI(t *testing.T) {
 		}
 	})
 	d := f.driver(t, machine.DefaultPool)
+	// With networkControls on, so the suite's fences run against the fake's
+	// policies.
+	d.fences = true
 	machinetest.Run(t, d, machinetest.Config{
 		CPUs:       2,
 		Memory:     4 << 30,

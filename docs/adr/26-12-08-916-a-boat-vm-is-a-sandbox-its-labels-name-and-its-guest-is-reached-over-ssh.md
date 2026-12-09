@@ -70,7 +70,26 @@ access token in the URL. Nothing revokes one token by itself.
    it, or Boat's default where none is asked. Any other size
    is refused, not rounded up, since the driver declares that it holds a VM
    to its size (`Definition.Sizes`). `Install` is not offered at first.
-7. **No egress fence and no URLs at first** (Deferred).
+7. **Egress fences are Boat's network policy, behind a config option.**
+   With `networkControls` on, an empty fence is `mode: deny` and any other
+   `mode: allow` with its entries (`PUT .../network`, and `network` on a
+   create or fork). It needs a key with `network.write` and Boat's
+   $500/month plan or higher: below it, every policy is refused with 403
+   `plan_required` (Dec 9, 2026). So it is off by default, and off, the
+   driver holds no fence and sends no policy, as the owner asked (Slack,
+   Dec 9, 2026): a pool turns it on or off. A create waits until Boat's
+   host enforces the policy, and so does a start, since a stopped
+   sandbox's change is applied as it starts. A fork without a policy
+   keeps its source's, so a commit's fork runs with the VM's fence and is
+   set to its environment's (open) once stopped, and a VM made from a
+   committed VM is sent its own spec's policy, or its environment's. The
+   driver holds `none` and `allow`, not `close-dns`: under an allow list of
+   addresses alone, the guest resolves any name. Checked on Boat on Dec 9,
+   2026: deny reached nothing, raw TCP included; allow reached its entries
+   alone; a change was enforced in about a second and held across a stop
+   and a start; and a sandbox fenced to another's address (Boat's `ip`,
+   IPv6, as its IPv4 takes no connection in) reached it and nothing else.
+8. **No URLs at first** (Deferred).
 
 ## Alternatives rejected
 
@@ -108,11 +127,6 @@ access token in the URL. Nothing revokes one token by itself.
 
 ## Deferred
 
-- **Egress fences**, as Boat's network policy (`PUT .../network`, modes
-  `deny` and `allow` with up to 100 domains, wildcards, IPs or CIDRs): the
-  key the driver was given is refused `network.write` (403
-  `api_key_action_forbidden`, Dec 8, 2026). Revisit with a key that has
-  it.
 - **URLs.** Boat's port URL (`POST .../host`) answers a token in its query
   or the `_port_auth` cookie it sets, and nothing else (a bearer header was
   refused, Dec 8, 2026). The token is the port's, one for every caller:

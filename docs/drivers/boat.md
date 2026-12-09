@@ -17,9 +17,10 @@ makes and installs at every start.
 Status: started on Dec 8, 2026. Create, start, stop, exec, copies, and
 commit as a fork are done. The conformance suite passes against Boat itself
 (Dec 8, 2026, a free trial: every subtest it runs, nothing left behind;
-again on Dec 9, 2026 at `9389a9f`, after the review of PR #289, 846 s)
-and against a fake of Boat's API. Egress fences and URLs are not done
-(below). See
+again on Dec 9, 2026 at `9389a9f`, after the review of PR #289, 846 s;
+and on Dec 9, 2026 with network controls on the $500 plan, 1230 s, 20
+passed, 14 skipped, its fences included) and against a fake of Boat's
+API. Egress fences work with `networkControls` (below); URLs are not done. See
 [pkg/machine/boat/DESIGN.md](../../pkg/machine/boat/DESIGN.md) for what it
 does, what was seen on Boat, and what is not done, and ADR
 [26-12-08-916](../adr/26-12-08-916-a-boat-vm-is-a-sandbox-its-labels-name-and-its-guest-is-reached-over-ssh.md).
@@ -70,16 +71,43 @@ sandboxes at once and makes 25 an hour; a create past the running cap is
 Every VM is made with `noEnv`, so it holds none of the account's secrets
 and can't act on the account or other sandboxes.
 
+## Egress fences
+
+Set `BOAT_NETWORK_CONTROLS=true` (config `networkControls`) to hold
+egress fences as Boat's network policy: an empty fence is `deny`, and a
+list is `allow` with up to 100 domains, wildcards (`*.example.com` also
+covers `example.com`), or public addresses and ranges. Boat refuses a
+private address. The key needs `network.write`, and the account Boat's
+$500/month plan or higher; below it every policy is refused with 403
+`plan_required`. Off by default, the driver holds no fence and sends no
+policy.
+
+What the policy does, as seen on Boat on Dec 9, 2026:
+
+- A change is enforced in about a second, and holds across a stop and a
+  start. A create, a start and `SetEgress` on a running VM return once it
+  is enforced.
+- Under `deny` nothing resolves and nothing connects, raw TCP included.
+  Plain HTTP gets Boat's own empty 403.
+- Under `allow`, a domain entry is matched by TLS SNI or HTTP `Host`, and
+  Boat connects by name: an allowed name pointed at another address still
+  reached the real host over plain HTTP.
+- An allow list of addresses alone leaves DNS open, so the driver doesn't
+  hold `close-dns`.
+- To fence a VM to another VM (a pool's host), allow the other sandbox's
+  `ip`, which is IPv6. Its IPv4 takes no connection in. Boat's guest runs
+  `ufw`, which drops connections in until a port is allowed.
+- The driver's policy never names the inbound side, which Boat leaves
+  open, so the driver's SSH keeps working.
+- A fork keeps its source's policy unless it is sent one, so Commit drops
+  the fence of the stopped fork, and a VM made from a committed VM gets
+  its own.
+
 These facts are from Boat's documents and from Boat itself, read and seen on
 2026-12-08.
 
 ## Not done
 
-- **Egress fences.** Boat's network policy (`PUT .../network`) needs a key
-  with `network.write` and Boat's $500/month plan or higher: below it, a
-  policy is refused with 403 `plan_required` (perk `networkControls`, seen
-  on the $20 plan on Dec 9, 2026). Waiting on the owner's decision on the
-  plan.
 - **URLs.** Boat's port URL answers one token per port, shared by every
   caller, that can't be revoked alone. The owner accepted that on Dec 9,
   2026, provided it's documented, as daytona's credentials are. Not built
