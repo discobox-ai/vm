@@ -866,3 +866,58 @@ func TestUnlabeledSandboxesAreNoVMs(t *testing.T) {
 		t.Fatalf("instances with an unlabeled sandbox: %+v, %v; want none", all, err)
 	}
 }
+
+// TestExecCloseReturnsARefusedKill: Close of a running process whose kill
+// Archil refuses says so, the process possibly still running, and so does
+// every Close after it (machine.Process.Close).
+func TestExecCloseReturnsARefusedKill(t *testing.T) {
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/sandboxes/sb1/connections":
+			if err := json.NewEncoder(w).Encode(map[string]any{"success": true, "data": map[string]string{"url": "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws"}}); err != nil {
+				t.Error(err)
+			}
+		case "/ws":
+			c, err := websocket.Accept(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer c.CloseNow()
+			ctx := r.Context()
+			_, first, err := c.Read(ctx)
+			if err != nil {
+				return
+			}
+			if strings.Contains(string(first), `"kill"`) {
+				_ = c.Write(ctx, websocket.MessageText, []byte(`{"type":"error","error":"internal","message":"the supervisor did not answer"}`))
+				return
+			}
+			_ = c.Write(ctx, websocket.MessageText, []byte(`{"type":"started","process_id":"p1"}`))
+			marker := []byte(leaseMarker + "1\x00" + enteredMarker)
+			out := make([]byte, 9+len(marker))
+			out[0] = 1
+			copy(out[9:], marker)
+			_ = c.Write(ctx, websocket.MessageBinary, out)
+			// The process runs on: no exit.
+			for {
+				if _, _, err := c.Read(ctx); err != nil {
+					return
+				}
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	m := newMachine(&api{base: srv.URL, keys: machine.StaticKey(machine.Key{Secret: "secret"}), http: srv.Client()}, "sb1", "dev")
+	p, err := m.Exec(context.Background(), machine.ExecRequest{Argv: []string{"sleep", "infinity"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := p.Close(); err == nil || !strings.Contains(err.Error(), "the supervisor did not answer") {
+			t.Fatalf("Close = %v, want Archil's refusal of the kill", err)
+		}
+	}
+}

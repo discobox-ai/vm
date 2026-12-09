@@ -151,8 +151,10 @@ func (m *guestMachine) Exec(ctx context.Context, req machine.ExecRequest) (machi
 
 // execProcess is a process as machine.Process.
 type execProcess struct {
-	p      *process
-	closed atomic.Bool
+	p *process
+
+	closeOnce sync.Once
+	closeErr  error
 }
 
 func (e *execProcess) Write(b []byte) (int, error)                { return e.p.Write(b) }
@@ -161,10 +163,8 @@ func (e *execProcess) Wait(stdout, stderr io.Writer) (int, error) { return e.p.W
 
 // Close kills the process if it still runs, and ends its connection.
 func (e *execProcess) Close() error {
-	if e.closed.Swap(true) {
-		return nil
-	}
-	return e.p.Kill()
+	e.closeOnce.Do(func() { e.closeErr = e.p.Kill() })
+	return e.closeErr
 }
 
 func (m *guestMachine) CopyTo(ctx context.Context, dir string, tarStream io.Reader) error {

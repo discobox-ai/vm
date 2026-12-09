@@ -94,7 +94,9 @@ nothing on the host, and the guest runs systemd (ADR 26-11-20-447):
   frames, output as framed stdout and stderr with offsets, kill and resize on
   a connection of their own. Each stream's unread output is held to 4 MiB,
   so a slow reader slows the process rather than the host filling up, and a
-  kill drops the rest. Exec is one quoted command line with the
+  kill drops the rest. A process's Close is Archil's kill, nil for one that
+  exited or that Archil answers `killed`, and every Close after the first
+  returns its answer (ADR 26-12-09-731). Exec is one quoted command line with the
   request's directory, variables, and terminal, and `runuser` (util-linux:
   Alpine has none, so `-u` fails there) for another
   account; copies are tar, a copy out writing one ready byte first and then

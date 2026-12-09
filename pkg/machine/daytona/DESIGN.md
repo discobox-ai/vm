@@ -160,7 +160,9 @@ driver was rewritten on it, along archil's lines.
   8 MiB faster than it is read fails: 100 MB at once always did, and 60 MB
   after a pause lost 19 to 33 MB. Copies out go a chunk at a time and are
   not affected. A write of stdin that fails kills the process before it can
-  read an end of input, and fails it.
+  read an end of input, and fails it. A process's Close is SIGKILL through
+  the toolbox, nil for one Daytona says is already terminal or gone, and
+  every Close after the first returns its answer (ADR 26-12-09-731).
 - **Copies** are tar over a process. A copy in is `copyin.Script` reading
   what `copyin.Stream` made of the tar, as boxd's and archil's (ADR
   26-12-03-849): tar is given no directory, so one the guest already had
