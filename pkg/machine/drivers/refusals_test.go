@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"maps"
 	"net"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/discobox-ai/vm/pkg/guest"
 	"github.com/discobox-ai/vm/pkg/machine"
 	_ "github.com/discobox-ai/vm/pkg/machine/drivers"
 )
@@ -19,7 +21,7 @@ import (
 // every connection, and asks it for what its Capabilities say it can't
 // do: a commit, an upgrade or a copy without Commit, an install without
 // Install, a window without View, each fence it doesn't hold (create and
-// SetEgress), a credential without one, Reach without Members, networks,
+// SetEgress, each on its own), a credential without one, Reach without Members, networks,
 // a display, a bare machine it can't strip, a forward without Ports,
 // another pool's VM or forward without AcrossPools, and a strict URL
 // request its reach can't meet. Each must answer ErrUnsupported without a
@@ -73,10 +75,6 @@ func refusals(t *testing.T, name string, values map[string]string) {
 		refused("View without View", d.View(ctx, inst, "t"))
 		refused("ViewInstall without View", d.ViewInstall(ctx, "vm", "t", nil))
 	}
-	if len(caps.Egress) == 0 {
-		_, err := d.SetEgress(ctx, inst, machine.Egress{})
-		refused("SetEgress without Egress", err)
-	}
 	for _, fence := range []struct {
 		what string
 		e    machine.Egress
@@ -87,6 +85,8 @@ func refusals(t *testing.T, name string, values map[string]string) {
 	} {
 		if !caps.Fences(&fence.e) {
 			create("a Create with "+fence.what+" the driver doesn't hold", machine.InstanceSpec{Egress: &fence.e})
+			_, err := d.SetEgress(ctx, inst, fence.e)
+			refused("SetEgress to "+fence.what+" the driver doesn't hold", err)
 		}
 	}
 	if !caps.URLs.Credential {
@@ -106,7 +106,7 @@ func refusals(t *testing.T, name string, values map[string]string) {
 		create("a bare Create the driver can't strip", machine.InstanceSpec{Bare: true})
 	}
 	if !caps.Ports {
-		create("a forward without Ports", machine.InstanceSpec{Forwards: []machine.Forward{{Port: 7402, Instance: "peer", InstancePort: 1}}})
+		create("a forward without Ports", machine.InstanceSpec{Forwards: []machine.Forward{{Port: 7402, Instance: "peer", InstancePort: guest.AgentPort}}})
 	}
 	if !caps.AcrossPools {
 		if caps.Commit {
@@ -114,7 +114,7 @@ func refusals(t *testing.T, name string, values map[string]string) {
 			from.Pool = "other"
 			create("a copy of another pool's VM without AcrossPools", machine.InstanceSpec{From: &from})
 		}
-		create("a forward to another pool without AcrossPools", machine.InstanceSpec{Forwards: []machine.Forward{{Port: 7402, Pool: "other", Instance: "peer", InstancePort: 1}}})
+		create("a forward to another pool without AcrossPools", machine.InstanceSpec{Forwards: []machine.Forward{{Port: 7402, Pool: "other", Instance: "peer", InstancePort: guest.AgentPort}}})
 	}
 	for _, scope := range machine.URLScopes {
 		var req machine.URLRequest
@@ -139,11 +139,16 @@ func refusals(t *testing.T, name string, values map[string]string) {
 	}
 }
 
+// listsOffline are the drivers whose VMs are only in their directory
+// (Config.Dir), so a listing reaches nothing. Every other driver must dial
+// to list, docker its daemon and the rest their provider.
+var listsOffline = []string{"fake", "libkrun", "vz", "hcs"}
+
 // offline builds the driver name with each required config field's
 // placeholder (or default), values over them, a base where it takes one, a
 // placeholder key, and a dialer that refuses and counts every connection.
-// One listing is its control: a driver that calls out must dial, so the
-// refusals' count can't be blind, and one that checks keys itself, and
+// One listing is its control: a driver that calls out (any not in
+// listsOffline) must dial, so the refusals' count can't be blind, and one that checks keys itself, and
 // refuses the placeholder unseen by any provider, is built again as its
 // owner, with no key, whose listing must then work offline. The driver
 // returned is built after the control, with nothing of it remembered.
@@ -207,8 +212,12 @@ func offline(t *testing.T, name string, values map[string]string) (machine.Drive
 		if _, err := d.Instances(ctx); err != nil || dials.Load() > 0 {
 			t.Fatalf("a listing as the owner, offline: %v, %d dials", err, dials.Load())
 		}
-	case len(def.Secrets) > 0:
-		t.Fatalf("a listing with a key dialed nothing (%v), so the refusals' dial count would be blind", err)
+	case slices.Contains(listsOffline, name):
+		if err != nil {
+			t.Fatalf("a listing offline: %v", err)
+		}
+	default:
+		t.Fatalf("a listing dialed nothing (%v), so the refusals' dial count would be blind; a driver whose VMs are only in its directory belongs in listsOffline", err)
 	}
 	// A fresh driver for the refusals: a client that remembers the
 	// listing's failed connection (gRPC's backoff, boxd) would fail a
