@@ -26,9 +26,8 @@ import (
 // another pool's VM or forward without AcrossPools, and a strict URL
 // request its reach can't meet. Each must answer ErrUnsupported without a
 // connection, so a driver's Capabilities and its refusals can't drift
-// apart unseen without a provider account. Pause and Machine.Dial need a
-// running machine, and are left to machinetest, which checks every
-// refusal here live too.
+// apart unseen without a provider account. Only Pause and Machine.Dial,
+// which need a running machine, are left to machinetest.
 func TestEveryDriverRefusesWhatItDoesNotDeclare(t *testing.T) {
 	for _, name := range machine.Names() {
 		t.Run(name, func(t *testing.T) { refusals(t, name, nil) })
@@ -151,7 +150,10 @@ var listsOffline = []string{"fake", "libkrun", "vz", "hcs"}
 // listsOffline) must dial, so the refusals' count can't be blind, and one that checks keys itself, and
 // refuses the placeholder unseen by any provider, is built again as its
 // owner, with no key, whose listing must then work offline. The driver
-// returned is built after the control, with nothing of it remembered.
+// returned is built after the control, with nothing of it remembered, and
+// with its own dialer and count: the control's client may go on redialing
+// in the background (gRPC's backoff, boxd), which must not add to the
+// refusals' count.
 func offline(t *testing.T, name string, values map[string]string) (machine.Driver, *atomic.Int32) {
 	t.Helper()
 	def, err := machine.DefinitionOf(name)
@@ -222,9 +224,14 @@ func offline(t *testing.T, name string, values map[string]string) (machine.Drive
 	// A fresh driver for the refusals: a client that remembers the
 	// listing's failed connection (gRPC's backoff, boxd) would fail a
 	// later call from that memory without dialing, unseen by the count.
+	// Its own count, too, so the control's redials can't reach it.
+	own := new(atomic.Int32)
+	cfg.Dial = func(_ context.Context, _, addr string) (net.Conn, error) {
+		own.Add(1)
+		return nil, fmt.Errorf("offline: no connection to %s", addr)
+	}
 	if d, err = machine.New(name, cfg); err != nil {
 		t.Fatalf("not built offline again: %v", err)
 	}
-	dials.Store(0)
-	return d, dials
+	return d, own
 }
