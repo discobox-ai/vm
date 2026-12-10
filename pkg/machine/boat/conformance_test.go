@@ -2,6 +2,7 @@ package boat
 
 import (
 	"context"
+	"net/http"
 	"os"
 	"runtime"
 	"testing"
@@ -35,6 +36,8 @@ func TestConformance(t *testing.T) {
 		Size:       d.size,
 		Timeout:    5 * time.Minute,
 		ScratchDir: "/var/lib",
+		// Boat's edge answers 404 for a URL whose token is not the port's.
+		URLRefusalStatus: http.StatusNotFound,
 		// Boat's cap is the account's, shared by everything it runs.
 		SkipMaxMachines: "Boat caps the sandboxes an account runs at once (two on a trial), shared by everything the account runs",
 	})
@@ -80,5 +83,7 @@ func TestConformanceFakeAPI(t *testing.T) {
 		ScratchDir: "/var/lib",
 		HostGuest:  "the fake Boat's guest is a process on this host, on its network and its mounts",
 		URLClient:  f.edge.Client(),
+		// As Boat's edge.
+		URLRefusalStatus: http.StatusNotFound,
 	})
 }

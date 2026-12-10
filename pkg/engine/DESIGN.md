@@ -120,8 +120,8 @@ token is part of the URL (ADR 26-12-04-945), and `never` for the expiry of
 a shared credential, which has none (boat; ADR 26-12-08-916). Elsewhere
 no URL takes a credential, so the service authenticates its callers. Both
 are refused while the instance is not running, where the driver's
-`Service` says so (`ErrNotRunning`), but on boxd, archil, daytona and boat,
-whose URLs last (a request to archil's with its credential starts a
+`Service` says so (`ErrNotRunning`, boat's too: Boat hosts a port of a
+running sandbox alone), but on boxd, archil and daytona, whose URLs last (a request to archil's with its credential starts a
 stopped instance, and one without is refused at the edge), and an instance
 with no URL in the scope
 asked is `machine.ErrUnsupported`. A start writes the guest's service file

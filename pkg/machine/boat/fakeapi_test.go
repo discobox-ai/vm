@@ -49,12 +49,15 @@ type fakeAPI struct {
 	t   *testing.T
 	dir string
 	srv *httptest.Server
-	// edge serves hosted ports, at https://<edge>/<id>-<port>?_token=..., as
-	// Boat's on.boat.dev does at a host of its own: a request with the
-	// port's token is answered for the guest's service; any other is
-	// refused 401, a stopped sandbox's is refused 502 and stays stopped,
-	// and a deleted sandbox's, or a port never hosted, is refused 401, as no
-	// token opens it.
+	// edge serves hosted ports, at
+	// https://<edge>/<id>-<port>?_token=...&_generation=1, as Boat's
+	// on.boat.dev does at a host of its own (seen Dec 10, 2026): a request
+	// with the port's token is answered 302 to itself without the token,
+	// setting the port's _port_auth cookie, which is not the token, even
+	// once the sandbox is deleted; a request with the cookie is answered
+	// for the guest's service, or 502 where the sandbox is stopped, which
+	// stays stopped; any other, a deleted sandbox's after its redirect,
+	// and a port never hosted, is answered 404.
 	edge *httptest.Server
 
 	mu        sync.Mutex
@@ -100,6 +103,9 @@ type fakeAPI struct {
 	// hosts are the ports asked hosted, in order, and whether each was to
 	// be relayed to the guest's loopback.
 	hosts []fakeHost
+	// stopAtHost stops the sandbox of the next host call before it is
+	// answered, as a stop between the driver's read and its host call.
+	stopAtHost bool
 	// requests are every request's method, path and headers.
 	requests []*http.Request
 	// lastCreated is the newest sandbox's creation time.
@@ -123,9 +129,14 @@ type fakeSandbox struct {
 	stale, staleNext int
 	// ssh is the SSH server while the sandbox runs.
 	ssh *fakeSSH
-	// hosted is each hosted port's token, made at its first host call.
-	hosted map[uint32]string
+	// hosted is each hosted port's token and cookie, made at its first
+	// host call.
+	hosted map[uint32]fakeHosted
 }
+
+// fakeHosted is a hosted port's token, in its URL, and the cookie the edge
+// sets for it.
+type fakeHosted struct{ token, cookie string }
 
 func newFakeAPI(t *testing.T, dir string) *fakeAPI {
 	t.Helper()
@@ -1005,18 +1016,25 @@ func (f *fakeAPI) hostPort(w http.ResponseWriter, r *http.Request) {
 	if s == nil {
 		return
 	}
-	if s.hosted == nil {
-		s.hosted = map[uint32]string{}
+	if f.stopAtHost {
+		f.stopAtHost, s.state = false, stateArchived
 	}
-	token, ok := s.hosted[req.Port]
+	if !up(s.state) {
+		fail(w, http.StatusBadRequest, codeNotRunning, "Sandbox "+s.id+" is stopped")
+		return
+	}
+	if s.hosted == nil {
+		s.hosted = map[uint32]fakeHosted{}
+	}
+	h, ok := s.hosted[req.Port]
 	if !ok {
-		token = randomID("", 32)
-		s.hosted[req.Port] = token
+		h = fakeHosted{randomID("", 32), randomID("", 44)}
+		s.hosted[req.Port] = h
 	}
 	u := fmt.Sprintf("%s/%s-%d", f.edge.URL, s.id, req.Port)
 	access := "public"
 	if !req.Public {
-		u += "?_token=" + token
+		u += "?_token=" + h.token + "&_generation=1"
 		access = "private"
 	}
 	reply(w, http.StatusOK, map[string]any{
@@ -1025,22 +1043,34 @@ func (f *fakeAPI) hostPort(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// serveHosted is the edge: a hosted port's URL, answered with its token and
-// refused otherwise.
+// serveHosted is the edge (fakeAPI.edge): a hosted port's URL, its token
+// traded for its cookie, answered with the cookie and refused otherwise.
 func (f *fakeAPI) serveHosted(w http.ResponseWriter, r *http.Request) {
 	id, rawPort, _ := strings.Cut(strings.Trim(r.URL.Path, "/"), "-")
 	port, _ := strconv.ParseUint(rawPort, 10, 32)
 	f.mu.Lock()
-	var token, state string
+	var h fakeHosted
+	var state string
+	var gone bool
 	for _, s := range f.sandboxes {
-		if s.id == id && s.deleted.IsZero() {
-			token, state = s.hosted[uint32(port)], s.state
+		if s.id == id {
+			h, state, gone = s.hosted[uint32(port)], s.state, !s.deleted.IsZero()
 		}
 	}
 	f.mu.Unlock()
+	q := r.URL.Query()
+	c, _ := r.Cookie("_port_auth")
 	switch {
-	case token == "" || r.URL.Query().Get("_token") != token:
-		http.Error(w, "a hosted port's token is needed", http.StatusUnauthorized)
+	case h.token != "" && q.Get("_token") == h.token:
+		q.Del("_token")
+		q.Del("_generation")
+		http.SetCookie(w, &http.Cookie{Name: "_port_auth", Value: h.cookie, Path: r.URL.Path, HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode})
+		r.URL.RawQuery = q.Encode()
+		http.Redirect(w, r, r.URL.RequestURI(), http.StatusFound) //nolint:gosec // G710: a path of this edge's own, as Boat's redirect is
+	case gone || h.cookie == "" || c == nil || c.Value != h.cookie:
+		// A deleted sandbox's token still earns the redirect and its
+		// cookie, as on Boat, and is refused after it.
+		http.Error(w, "not found", http.StatusNotFound)
 	case !up(state):
 		http.Error(w, "the sandbox is not running", http.StatusBadGateway)
 	default:

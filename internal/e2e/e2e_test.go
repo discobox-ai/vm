@@ -198,11 +198,10 @@ func targetFromEnv() target {
 			os.Exit(2)
 		}
 		return target{
-			driver:     "boat",
-			dir:        "/srv",
-			root:       os.Getenv("DISCO_VM_E2E_ROOT"),
-			lastingURL: true,
-			secretURL:  true,
+			driver:    "boat",
+			dir:       "/srv",
+			root:      os.Getenv("DISCO_VM_E2E_ROOT"),
+			secretURL: true,
 		}
 	case "hcs":
 		iso := os.Getenv("DISCO_VM_E2E_ISO")
@@ -987,15 +986,16 @@ func TestURL(t *testing.T) {
 	} else if code != 0 || !strings.Contains(answer, " 200 ") {
 		t.Fatalf("dial svc %d: exit %d\n%s", guest.AgentPort, code, answer)
 	}
-	// The ingress URL: boxd's, archil's, or boat's lasting HTTPS URL, or
-	// daytona's signed one, new at each call; a loopback port fake's
+	// The ingress URL: boxd's or archil's lasting HTTPS URL, daytona's
+	// signed one, new at each call, or boat's, which Boat hosts while the
+	// VM runs; a loopback port fake's
 	// shim serves, or the Docker daemon publishes; or, on vz, libkrun, and
 	// hcs, an owner-only socket the shim serves.
 	url := strings.TrimSpace(e.ok("url", "svc"))
 	// Where the token is part of the URL, the URL is the secret: nothing
 	// here names one. A signed URL (daytona's) is new at each call, so
 	// nothing compares two; a shared token (boat's, URLs.Shared) is the
-	// same at every call, so its URL is compared as any lasting one.
+	// same at every call, so two of its URLs are compared.
 	inURL := e.caps.URLs.Credential && strings.Contains(e.ok("url", "--credential", "svc"), "\n(in the URL)\n")
 	signed := inURL && !e.caps.URLs.Shared
 	shown := show(url)
@@ -1010,9 +1010,13 @@ func TestURL(t *testing.T) {
 	}
 	switch tg.driver {
 	case "daytona":
-	case "boxd", "archil", "boat":
+	case "boxd", "archil":
 		if url != stopped[machine.URLIngress] {
 			t.Fatalf("url svc = %q running, and %q stopped", show(url), show(stopped[machine.URLIngress]))
+		}
+	case "boat":
+		if !strings.HasPrefix(url, "https://") {
+			t.Fatalf("url svc = %q, want https", show(url))
 		}
 	case "fake", "docker":
 		if !strings.HasPrefix(url, "http://127.0.0.1:") {

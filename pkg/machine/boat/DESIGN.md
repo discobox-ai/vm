@@ -126,13 +126,29 @@ copy-of-a-copy ones included, and nothing left behind.
 - **The URL is a secret**, so `hostedToken` refuses one that is not
   `https`, one Boat hosts public (no token), and one not relayed to the
   loopback, and no error holds the URL.
-- **Not yet seen on Boat:** what the edge answers a wrong token, a deleted
-  sandbox's URL, and a stopped sandbox's (the conformance suite needs a
-  refusal, 401 or 403 or no connection, and no start); whether `host`
-  answers a stopped sandbox; and whether a fork's token differs from its
-  source's, which `machinetest` checks of a committed VM and a copy of it
-  (credentialed-url). The fake's edge refuses each 401, and leaves a
-  stopped sandbox stopped; its forks make tokens of their own.
+- **Boat hosts a port of a running sandbox alone**: `host` on a stopped
+  one is `400 machine_not_running`, so `Service` of a stopped VM is
+  `ErrNotRunning`, and the URL is not one that lasts across a stop as
+  boxd's or archil's does. Whether it is the same after a start is not
+  yet seen on Boat; the fake keeps it.
+- **The URL is a link, not a header's stand-in.** Boat's edge answers a
+  request with the token in its `_token` with `302` to the same path and
+  query without it, setting the port's `_port_auth` cookie (seven days,
+  `HttpOnly`, not the token), and lets a request with that cookie through
+  to the guest: `502` while the service doesn't answer. A client keeps
+  cookies across that redirect, as a browser does and `machinetest`'s
+  GETs do; one that sends each request with the token alone, and no
+  cookie, gets the redirect every time, and a `POST`'s body is lost to
+  it.
+- **Seen on Boat (Dec 10, 2026):** the edge answers `404` for a wrong
+  token, for the token removed, for a header in its place, and, after a
+  redirect, for a deleted sandbox's URL, so `URLRefusalStatus` is `404` in
+  its conformance runs; a stopped sandbox's URL answers `302` then `502`
+  and leaves it stopped; a commit's fork and a copy of it each have a
+  host and a token of their own, and the token from before the commit
+  opens neither (`404`). The fake's edge does the same, a deleted
+  sandbox's token earning its redirect before the 404; its tokens are
+  32 characters where Boat's are 64.
 
 ## The guest
 
