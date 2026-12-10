@@ -99,9 +99,15 @@ type fakeAPI struct {
 	// lostDeletes is how many sandbox deletes to come take effect and then
 	// answer 500, as one whose answer a dropped connection lost.
 	lostDeletes int
+	// afterDelete, when set, is called once a sandbox delete has taken
+	// effect, before its answer, with mu held: a caller that gives up then.
+	afterDelete func()
 	// beforeCreate, when set, is called with each sandbox create's body
 	// before the fake makes it, without mu: a test's other create racing it.
 	beforeCreate func(createSandbox)
+	// afterNetwork, when set, is called once the fake has read a sandbox's
+	// policy for an answer, before it is sent, without mu.
+	afterNetwork func()
 	// containers, when set, runs each sandbox as a Docker container, and
 	// its processes in it, rather than on this host (container_test.go).
 	containers *fakeContainers
@@ -726,6 +732,9 @@ func (f *fakeAPI) deleteSandbox(w http.ResponseWriter, r *http.Request) {
 		f.containers.remove(s)
 	}
 	_ = os.RemoveAll(s.root)
+	if f.afterDelete != nil {
+		f.afterDelete()
+	}
 	if f.lostDeletes > 0 {
 		f.lostDeletes--
 		fail(w, http.StatusInternalServerError, "", "the answer was lost")
@@ -735,6 +744,12 @@ func (f *fakeAPI) deleteSandbox(w http.ResponseWriter, r *http.Request) {
 }
 
 func (f *fakeAPI) getNetwork(w http.ResponseWriter, r *http.Request) {
+	// Deferred first, so it runs once mu is unlocked.
+	defer func() {
+		if f.afterNetwork != nil {
+			f.afterNetwork()
+		}
+	}()
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if s := f.sandbox(w, r); s != nil {

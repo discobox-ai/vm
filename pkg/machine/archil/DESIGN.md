@@ -46,7 +46,11 @@ nothing on the host, and the guest runs systemd (ADR 26-11-20-447):
   the old one, and only then starts the new one once with the disk mounted (a
   fork takes no mounts, and a request that wakes a sandbox finds those of its
   last start). A sandbox an interrupted upgrade left behind so never holds the
-  disk beside the VM. A mount that fails there is an Upgrade that errors with
+  disk beside the VM, and of two upgrades racing, the one whose new sandbox
+  is not the VM removes it without mounting. That is best
+  effort, not a lock: upgrades of one VM are not serialized. Once Destroy has deleted the
+  VM's sandbox it deletes the disk though its caller gives up, since no retry
+  would find it. A mount that fails there is an Upgrade that errors with
   the root already replaced: the disk is kept, and until a cold start or
   another Upgrade mounts it, a request that wakes the sandbox finds none.
   Commit, being the source of a VM or a root, and being a pool's member are

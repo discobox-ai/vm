@@ -493,6 +493,16 @@ func (d *Driver) Upgrade(ctx context.Context, inst machine.Instance, from *machi
 	// What an upgrade or a create of the name left behind goes first.
 	for _, sb := range all {
 		if live(sb) && sb.ID != old.ID && sb.Labels[labelPool] == d.pool {
+			// Another upgrade may have replaced the old root since it
+			// was listed, which makes its new one the VM, not a
+			// leftover: look again before removing anything.
+			now, err := d.api.sandboxes(ctx, d.filter(inst.Name))
+			if err != nil {
+				return machine.Instance{}, fmt.Errorf("archil: upgrade %s: %w", inst.Name, err)
+			}
+			if vm, ok := d.vms(now)[inst.Name]; !ok || vm.ID != old.ID {
+				return machine.Instance{}, fmt.Errorf("archil: upgrade %s: another upgrade or destroy of it ran at the same time", inst.Name)
+			}
 			if err := d.removeSandbox(ctx, sb); err != nil {
 				return machine.Instance{}, fmt.Errorf("archil: %s: %w", inst.Name, err)
 			}
@@ -531,7 +541,22 @@ func (d *Driver) Upgrade(ctx context.Context, inst machine.Instance, from *machi
 		}
 	}
 	// Mounted only now the new sandbox is the VM: one an interrupted upgrade
-	// left behind never holds the disk beside the VM.
+	// left behind never holds the disk beside the VM. Another upgrade of the
+	// VM may have raced this one, though: of their new roots the older is
+	// the VM, and the other's gives way before it mounts.
+	all, err = d.api.sandboxes(ctx, d.filter(inst.Name))
+	if err != nil {
+		return machine.Instance{}, fmt.Errorf("archil: upgrade %s: its old root is deleted, and its data disk %s is kept but was not mounted; start it, or upgrade it again: %w", inst.Name, disk, err)
+	}
+	// A listing may still show the old root, which is deleted.
+	all = slices.DeleteFunc(all, func(o sandbox) bool { return o.ID == old.ID })
+	if vm, ok := d.vms(all)[inst.Name]; !ok || vm.ID != sb.ID {
+		lost := fmt.Errorf("archil: upgrade %s: another upgrade or destroy of it ran at the same time, and this one's new root is not the VM", inst.Name)
+		if left := root.undo(lost); left != nil {
+			return machine.Instance{}, fmt.Errorf("%w; and that sandbox is left: %w", lost, left)
+		}
+		return machine.Instance{}, lost
+	}
 	if err := d.mountOnce(ctx, sb.ID, inst.Name, disk); err != nil {
 		// A stop already asked twice is not asked again. Any other is
 		// given the time to be.
@@ -688,18 +713,21 @@ func (d *Driver) Destroy(ctx context.Context, inst machine.Instance) error {
 		// connection, a cancel) leaves no VM for a retry to find the disk
 		// by, so the disk goes now.
 		readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
-		defer cancel()
 		now, readErr := d.api.sandbox(readCtx, sb.ID)
+		cancel()
 		switch {
 		case readErr == nil && live(now):
 			return fmt.Errorf("archil: %s: %w", inst.Name, err)
 		case readErr != nil && !isNotFound(readErr):
 			return fmt.Errorf("archil: %s: its sandbox may be deleted, leaving its data disk %s: %w", inst.Name, disk, errors.Join(err, readErr))
 		}
-		ctx = readCtx
 	}
 	if disk != "" {
-		if err := d.api.deleteDisk(ctx, disk); err != nil {
+		// With the VM gone no retry finds its disk, so the caller giving
+		// up does not stop this.
+		diskCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+		defer cancel()
+		if err := d.api.deleteDisk(diskCtx, disk); err != nil {
 			return fmt.Errorf("archil: %s is destroyed, but its data disk %s is left: delete it: %w", inst.Name, disk, err)
 		}
 	}

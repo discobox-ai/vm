@@ -4,8 +4,9 @@
   and cache contract, ADR 26-11-03-782's separate volume and cache lifecycle,
   ADR 26-11-28-860's Archil data disk option and retention rules, and
   ADR 26-11-11-215 §3's retained-key rule for the removed storage keys;
-  its rollout and existing data rules for Archil VMs with data disks
-  superseded by 26-12-09-454)
+  for Archil VMs with data disks, its rollout and existing data rules, and
+  its rule that a replacement attaches no disk found by name, superseded by
+  26-12-09-454)
 - **Date**: 2026-12-09
 - **Supersedes**: 26-12-08-540
 

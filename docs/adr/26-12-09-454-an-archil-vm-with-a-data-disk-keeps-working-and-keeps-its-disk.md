@@ -1,7 +1,8 @@
 # 26-12-09-454 — An Archil VM that has a data disk keeps working and keeps its disk
 
-- **Status**: Accepted (supersedes in part ADR 26-12-09-169: its rollout and
-  existing data rules for Archil VMs with data disks)
+- **Status**: Accepted (supersedes in part ADR 26-12-09-169: for Archil VMs
+  with data disks, its rollout and existing data rules, and its rule that a
+  replacement attaches no disk found by name)
 - **Date**: 2026-12-09
 
 Accepted with #306.
