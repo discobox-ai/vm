@@ -1,7 +1,9 @@
 # 26-12-10-732 — A driver reports an instance as typed components, each with its health and details
 
-- **Status**: Proposed
+- **Status**: Accepted
 - **Date**: 2026-12-10
+
+Accepted by the owner by merging #319, 2026-12-10.
 
 ## Context
 
