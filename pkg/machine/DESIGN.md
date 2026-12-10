@@ -404,7 +404,11 @@ for every caller, so `Service` gives the service's own credential, the same
 at every call, with no ID and no expiry (`Expires` zero, which `disco-vm
 url --credential` prints as `never`); only a destroy or a commit, which
 delete the sandbox, retire it. `machinetest` checks that shape in place of
-a new, finite credential per call.
+a new, finite credential per call. Boat's edge trades the token in the URL
+for a cookie, with a redirect that drops the token, and answers `404`
+rather than `401` for a wrong one, so `machinetest`'s GETs keep their
+redirects' cookies, each GET its own, and a driver's conformance run names
+its edge's refusal (`Config.URLRefusalStatus`).
 
 ## The VM root holds its workspace
 
