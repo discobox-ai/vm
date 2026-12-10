@@ -136,7 +136,7 @@ nothing on the host, and the guest runs systemd (ADR 26-11-20-447):
   mounted (Archil's client sends writes about once a second and loses those
   unsent when the machine stops). A flush that fails fails `Shutdown` and
   asks no stop, and the engine's fallback is `Kill`, which flushes no data
-  volume; the driver's own stops (Create's, Commit's, Destroy's, a start's
+  volume; the driver's own stops (Create's, Destroy's, a start's
   whose systemd was not launched) flush it where it is mounted and stop the sandbox
   whether or not the guest answered, within `haltLimit`. A VM registered
   before this keeps its service's old argv, since only Create registers:
@@ -151,19 +151,22 @@ nothing on the host, and the guest runs systemd (ADR 26-11-20-447):
   been seen; the fake injects one (`refuseStop`). Every wait has a limit, `waitLimit` (10 min):
   the driver's own through `waitFor`, and `Kill`'s on its watcher, since the
   engine may kill with no deadline of its own. The driver's own stops
-  (`stopAndWait`: Create's, Commit's, Destroy's, a start's, an undo's) have
-  a shorter one, `stopLimit` (1 min) from Archil taking the stop, as the
-  engine gives a guest a minute before it forces it off; Archil has no
-  harder stop to force with, so a sandbox still not stopped then fails the
-  call with the status Archil reports (vm#295: a create's new sandbox
-  took its stop and ran on for minutes, and a stop asked later stopped it).
-  A failed create's undo asks the stop once more, bounded the same, before
-  it deletes the sandbox. Archil deletes no sandbox that runs (the fake's
-  delete answers 409, as Archil's state errors do), so one that never stops
-  is left running, labeled as the VM, which Destroy then removes whole, and the create's error says a
-  sandbox is left. Such a create fails within at most two `haltLimit`s
-  and two `stopLimit`s of its stop (about 3 min), not `waitLimit`. The fake
-  injects such a stop (`hangStops`). A `Kill` that runs out says
+  (`stopAndWait`: Create's, Destroy's, a start's, an undo's) are
+  bounded by `stopLimit` (1 min) instead, twice: Archil's stop mostly ends
+  in seconds, but was seen to take a minute (2026-12-09), and once to be
+  taken and not carried out for minutes, where a stop asked later was
+  (vm#295). So a sandbox not stopped `stopLimit` after Archil took the
+  stop is asked to stop again, the nearest Archil has to forcing a guest
+  off, and given as long once more; one found stopped at either bound is
+  stopped, and one still not is `errNotStopped`, failing the call with
+  the status Archil reports. A failed create's undo does not ask such a
+  sandbox to stop again, which would only wait as long once more: Archil
+  deletes no sandbox that runs (the fake's delete answers 409, as
+  Archil's state errors do), so it is left, labeled as the VM, which
+  Destroy removes once Archil stops it, and the create's error says a sandbox is left. A
+  create's stop so ends within `haltLimit`, two `stopLimit`s, and the
+  reads and second ask between them (about 2.5 min), not `waitLimit`. The fake injects a stop taken and not carried out
+  (`hangStops`). A `Kill` that runs out says
   the machine may still be running, with the status the watcher last read
   from Archil; the driver has no logger, and that error is how a sandbox
   stuck in a state shows.
