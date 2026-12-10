@@ -48,7 +48,8 @@ func Definition() machine.Definition {
 			Description: "The public OCI image a fresh VM runs; empty is Archil's default image."},
 		ConfigFields: []machine.ConfigField{
 			// Accepted and ignored, so an embedder needs to know nothing
-			// of data disks: a configuration made with it still opens.
+			// of data disks: a configuration made with it still opens
+			// (ADR 26-12-10-516).
 			{Key: "dataDisk", Type: machine.ConfigBoolean, Env: "ARCHIL_DATA_DISK", Retired: true,
 				Label: "Data disk", Description: "Ignored: a new VM keeps its workspace on its root, and one that has a data disk keeps it."},
 			{Key: "region", Label: "Region", Type: machine.ConfigString, Env: RegionEnv, Required: true, Placeholder: legacyRegion,

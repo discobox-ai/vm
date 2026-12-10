@@ -57,7 +57,7 @@ nothing on the host, and the guest runs systemd (ADR 26-11-20-447):
   would find it.
   Commit, being the source of a VM or a root, and being a pool's member are
   refused. A sandbox that records a mount and has lost its disk is not cold
-  started. The `dataDisk` setting of a configuration made before is retired:
+  started. The `dataDisk` setting of a configuration made before is retired (ADR 26-12-10-516):
   accepted, and ignored.
 - **A fresh VM** is a sandbox of `Config.Base`, an OCI image, or of
   Archil's default image. **A VM created from another** is a fork of its
