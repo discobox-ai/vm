@@ -1028,6 +1028,12 @@ func (*Driver) RevokeCredential(context.Context, string) error {
 	return fmt.Errorf("boat: Boat revokes no single port token, so a credential lasts as its machine does: %w", machine.ErrUnsupported)
 }
 
+// Report is empty: Boat's guest boots its own systemd as PID 1, under
+// nothing of Boat's that reports on it.
+func (*Driver) Report(context.Context, machine.Instance) (machine.Report, error) {
+	return machine.Report{}, nil
+}
+
 // SetEgress is ErrUnsupported: the driver holds no fence yet.
 func (*Driver) SetEgress(context.Context, machine.Instance, machine.Egress) (machine.Egress, error) {
 	return machine.Egress{}, fmt.Errorf("boat: a fence: %w", machine.ErrUnsupported)
