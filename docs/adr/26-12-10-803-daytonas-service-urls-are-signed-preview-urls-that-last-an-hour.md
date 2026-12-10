@@ -3,7 +3,7 @@
 - **Status**: Accepted (supersedes in part 26-12-03-271: its §7, the private
   preview URL with a 24 h token in a header)
 - **Date**: 2026-12-10
-- Accepted by the owner's choice of signed preview URLs on vm#300
+- Accepted with #313; the owner chose signed preview URLs on vm#300
 
 ## Context
 
