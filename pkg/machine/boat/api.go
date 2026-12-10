@@ -138,6 +138,13 @@ func isNotFound(err error) bool { s, _ := statusOf(err); return s == http.Status
 
 func isConflict(err error) bool { s, _ := statusOf(err); return s == http.StatusConflict }
 
+// codeNotRunning is the code of a 400 Boat answers a call that needs a
+// running sandbox, such as hosting a port, on a stopped one (seen Dec 10,
+// 2026).
+const codeNotRunning = "machine_not_running"
+
+func isNotRunning(err error) bool { _, c := statusOf(err); return c == codeNotRunning }
+
 // refused is whether Boat answered err with a 4xx, a call it did not take
 // (ErrCapacity's 429 included), rather than leave its outcome unknown.
 func refused(err error) bool {
