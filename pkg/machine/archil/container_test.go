@@ -24,12 +24,12 @@ import (
 const ContainerImageEnv = "DISCO_VM_ARCHIL_CONTAINER_IMAGE"
 
 // fakeInit is the containers' PID 1, standing in for /opt/archil/init: sh,
-// which starts each service Archil's supervisor holds, as Archil's init does
-// at a boot, and then waits.
+// which starts each service Archil's supervisor holds and has not had
+// stopped, as Archil's init does at a boot, and then waits.
 const fakeInit = `#!/bin/sh
 for f in /var/lib/fake-archil/services/*; do
 	case ${f##*/} in *.*) continue ;; esac
-	[ -f "$f" ] && /opt/archil/archil-client services start "${f##*/}"
+	[ -f "$f" ] && [ ! -f "$f.disabled" ] && /opt/archil/archil-client services start "${f##*/}"
 done
 trap 'exit 0' TERM
 while :; do sleep 1 & wait $!; done
@@ -45,7 +45,14 @@ const fakeArchilGrace = 30
 // which flushes a mount; and halt, the fake's own, which plays Archil's
 // stop: no service is run again, each is sent TERM, and the stop waits for
 // them to exit for up to $2 seconds, failing if one outlives that. A service's restart loop's PID is in
-// <name>.loop, and the PID of its process in <name>.pid.
+// <name>.loop, and the PID of its process in <name>.pid; what happened to it
+// (started, failed and restarting, stopped), an event and its message a
+// line, is in <name>.events, which services events prints as Archil does,
+// a JSON object a line, and its output, which services logs prints, in
+// <name>.logs; both take --lines, which the stand-in ignores, and a get
+// answers state.status active or inactive (Archil's, seen 2026-12-09). services stop sends a service TERM, as Archil's stop does,
+// kills its loop, and disables it, as Archil's does (<name>.disabled), so
+// no later boot starts it.
 const fakeArchilClient = `#!/bin/sh
 d=/var/lib/fake-archil/services
 case $1 in
@@ -68,7 +75,25 @@ services) ;;
 *) echo "fake archil-client: $*" >&2; exit 2 ;;
 esac
 case $2 in
-get) [ -f "$d/$3" ] ;;
+get)
+	[ -f "$d/$3" ] || { echo "archil-sandbox: service not found" >&2; exit 1; }
+	s=inactive
+	kill -0 "$(cat "$d/$3.pid" 2>/dev/null)" 2>/dev/null && s=active
+	printf '{"name":"%s","state":{"status":"%s"}}\n' "$3" "$s" ;;
+events | logs)
+	eval "n=\${$#}"
+	[ -f "$d/$n" ] || { echo "archil-sandbox: service not found" >&2; exit 1; }
+	[ "$2" = logs ] && { cat "$d/$n.logs" 2>/dev/null; exit 0; }
+	while read -r e m; do
+		printf '{"service":"%s","event":"%s","message":"%s"}\n' "$n" "$e" "$m"
+	done < "$d/$n.events" ;;
+stop)
+	kill -KILL "$(cat "$d/$3.loop")" 2>/dev/null
+	p=$(cat "$d/$3.pid") && kill -TERM "$p" 2>/dev/null
+	i=0
+	while kill -0 "$p" 2>/dev/null && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+	: > "$d/$3.disabled"
+	echo stopped stopped >> "$d/$3.events" ;;
 create)
 	n=$3; shift 3
 	[ "$1" = -- ] && shift
@@ -76,7 +101,7 @@ create)
 	mkdir -p "$d" && printf '%s\0' "$@" > "$d/$n" || exit
 	exec "$0" services start "$n" ;;
 start)
-	setsid sh -c 'echo $$ > "$1.loop"; while :; do xargs -0 sh -c '\''echo $$ > "$0.pid"; exec "$@"'\'' "$1" < "$1"; sleep 1; done' sh "$d/$3" </dev/null >/dev/null 2>&1 &
+	setsid sh -c 'echo $$ > "$1.loop"; while :; do echo started started >> "$1.events"; xargs -0 sh -c '\''echo $$ > "$0.pid"; exec "$@"'\'' "$1" < "$1" >> "$1.logs" 2>&1; echo failed exit-code >> "$1.events"; echo restarting restarting >> "$1.events"; sleep 1; done' sh "$d/$3" </dev/null >/dev/null 2>&1 &
 	;;
 *) echo "fake archil-client: services $2" >&2; exit 2 ;;
 esac

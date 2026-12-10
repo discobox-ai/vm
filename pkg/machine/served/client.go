@@ -94,6 +94,13 @@ func (d *Driver) Install(context.Context, machine.InstallSpec, string) (machine.
 	return machine.Instance{}, fmt.Errorf("served: install is never served: %w", machine.ErrUnsupported)
 }
 
+// Supervisor is never served: a served driver is a held one (vz,
+// libkrun), whose guest's init runs under no supervisor, and the one that
+// has one (archil) runs in the embedder's own process.
+func (d *Driver) Supervisor(context.Context, machine.Instance) (machine.SupervisorReport, error) {
+	return machine.SupervisorReport{}, fmt.Errorf("served: the guest's supervisor is never served: %w", machine.ErrUnsupported)
+}
+
 // Create makes a VM on the server, which finds its From by name in its
 // pool, and starts it there if requested. Start with a window is refused.
 func (d *Driver) Create(ctx context.Context, spec machine.InstanceSpec) (machine.Instance, error) {

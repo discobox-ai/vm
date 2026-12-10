@@ -1009,3 +1009,9 @@ func baseTag(pool, name string) string { return machine.ResourcePrefix("", pool)
 func (*Driver) SetEgress(context.Context, machine.Instance, machine.Egress) (machine.Egress, error) {
 	return machine.Egress{}, machine.ErrUnsupported
 }
+
+// Supervisor is ErrUnsupported: a container's systemd is its PID 1, under
+// no supervisor of the daemon's to ask.
+func (*Driver) Supervisor(context.Context, machine.Instance) (machine.SupervisorReport, error) {
+	return machine.SupervisorReport{}, fmt.Errorf("docker: no supervisor runs the guest's init: %w", machine.ErrUnsupported)
+}
