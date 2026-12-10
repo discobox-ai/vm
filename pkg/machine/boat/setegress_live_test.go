@@ -19,7 +19,9 @@ import (
 // conformance suite does not probe. A running VM is fenced and its fence
 // replaced in place, an empty fence reaches nothing, and a VM fenced to
 // another VM's address (a pool's host, ADR 26-12-01-532) reaches that VM
-// and nothing else. It needs BOAT_API_KEY with network.write and Boat's
+// and nothing else. A fenced VM's commit keeps its fence, and its copies
+// hold the fence their spec asks, or none; an unfenced VM's commit and
+// copy stay unfenced. It needs BOAT_API_KEY with network.write and Boat's
 // $500/month plan (BOAT_NETWORK_CONTROLS=false skips it), and removes what
 // it makes.
 func TestFencesOnBoat(t *testing.T) {
@@ -166,4 +168,92 @@ func TestFencesOnBoat(t *testing.T) {
 	}
 	t.Logf("the host's page through the fence: %s", got)
 	want(member, "https://example.com/", false)
+
+	// A fenced VM committed and copied: the commit's fork keeps the fence,
+	// a copy holds its spec's fence and never the committed VM's, so one
+	// asked none is open and one asked a fence holds it. An unfenced VM's
+	// commit and copy are read as well: what source Boat gives them
+	// decides whether a copy of an unfenced VM needs network.write.
+	stop := func(inst machine.Instance) {
+		t.Helper()
+		m, err := d.Attach(ctx, inst)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := m.Shutdown(ctx, false); err != nil {
+			t.Fatalf("shut down %s: %v", inst.Name, err)
+		}
+		select {
+		case <-m.Done():
+		case <-ctx.Done():
+			t.Fatalf("%s did not stop: %v", inst.Name, ctx.Err())
+		}
+	}
+	policy := func(what string, inst machine.Instance) sandboxNetwork {
+		t.Helper()
+		n, err := d.api.network(ctx, inst.ID)
+		if err != nil {
+			t.Fatalf("the policy of %s: %v", what, err)
+		}
+		t.Logf("%s (%s): mode %s, allow %v, source %q, status %s", what, inst.ID, n.Mode, n.Allow, n.Source, n.Status)
+		return n
+	}
+	fence := &machine.Egress{Allow: []string{"example.com"}}
+	copyOf := func(name string, from machine.Instance, egress *machine.Egress) machine.Instance {
+		t.Helper()
+		inst, err := d.Create(ctx, machine.InstanceSpec{Name: name + "-" + run, From: &from, Egress: egress, Start: &machine.BootOptions{}})
+		if err != nil {
+			t.Fatalf("copy %s: %v", from.Name, err)
+		}
+		t.Cleanup(func() {
+			cctx, ccancel := context.WithTimeout(context.Background(), 10*time.Minute)
+			defer ccancel()
+			if err := d.Destroy(cctx, inst); err != nil {
+				t.Errorf("destroy %s: %v", inst.Name, err)
+			}
+		})
+		return inst
+	}
+
+	walled := create("walled", fence)
+	want(walled, "https://example.com/", true)
+	want(walled, "https://example.org/", false)
+	stop(walled)
+	frozen, err := d.Commit(ctx, walled)
+	if err != nil {
+		t.Fatalf("commit a fenced VM: %v", err)
+	}
+	if n := policy("a fenced VM's commit", frozen); !holds(n, fence) {
+		t.Errorf("a fenced VM's commit holds %s %v (%s), want its fence", n.Mode, n.Allow, n.Source)
+	}
+	if frozen.Egress == nil || !slices.Equal(frozen.Egress.Allow, fence.Allow) {
+		t.Errorf("a fenced VM's commit reads fence %+v, want %v", frozen.Egress, fence.Allow)
+	}
+	openCopy := copyOf("open-copy", frozen, nil)
+	if n := policy("a fenced VM's copy asked no fence", openCopy); fenceOf(n) != nil {
+		t.Errorf("a fenced VM's copy asked no fence holds %s %v (%s), want none", n.Mode, n.Allow, n.Source)
+	}
+	want(openCopy, "https://example.org/", true)
+	other := &machine.Egress{Allow: []string{"example.org"}}
+	walledCopy := copyOf("walled-copy", frozen, other)
+	if n := policy("a fenced VM's copy asked another fence", walledCopy); !holds(n, other) {
+		t.Errorf("a fenced VM's copy asked %v holds %s %v (%s)", other.Allow, n.Mode, n.Allow, n.Source)
+	}
+	want(walledCopy, "https://example.org/", true)
+	want(walledCopy, "https://example.com/", false)
+
+	plain := create("plain", nil)
+	stop(plain)
+	plainFrozen, err := d.Commit(ctx, plain)
+	if err != nil {
+		t.Fatalf("commit an unfenced VM: %v", err)
+	}
+	if n := policy("an unfenced VM's commit", plainFrozen); fenceOf(n) != nil {
+		t.Errorf("an unfenced VM's commit reads fenced: %s %v (%s)", n.Mode, n.Allow, n.Source)
+	}
+	plainCopy := copyOf("plain-copy", plainFrozen, nil)
+	if n := policy("an unfenced VM's copy", plainCopy); fenceOf(n) != nil {
+		t.Errorf("an unfenced VM's copy reads fenced: %s %v (%s)", n.Mode, n.Allow, n.Source)
+	}
+	want(plainCopy, "https://example.org/", true)
 }
