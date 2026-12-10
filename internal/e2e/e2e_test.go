@@ -498,13 +498,17 @@ func TestLifecycle(t *testing.T) {
 		t.Fatalf("exec exit code = %d, want 7", code)
 	}
 	mustContain(t, e.ok("inspect", "dev"), `"state": "running"`)
-	// inspect shows what the driver reports of a running VM: a guest init,
-	// where the driver reports one, working.
+	// inspect shows what the driver reports of a running VM, read without
+	// error: a guest init, where the driver reports one, working.
 	var inspected struct {
-		Report *machine.Report `json:"report"`
+		Report      *machine.Report `json:"report"`
+		ReportError string          `json:"reportError"`
 	}
 	if err := json.Unmarshal([]byte(e.ok("inspect", "dev")), &inspected); err != nil {
 		t.Fatal(err)
+	}
+	if inspected.ReportError != "" {
+		t.Fatalf("inspect of a running VM: its report could not be read: %s", inspected.ReportError)
 	}
 	if inspected.Report != nil {
 		for _, c := range inspected.Report.Components {
