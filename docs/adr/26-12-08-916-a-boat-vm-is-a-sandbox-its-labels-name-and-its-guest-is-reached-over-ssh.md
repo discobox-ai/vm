@@ -13,7 +13,8 @@
   - [26-12-08-286](26-12-08-286-revoke-listener-credentials-by-handle.md)'s
     credential revocable alone by its handle;
   - [26-12-04-945](26-12-04-945-a-credential-with-no-header-is-a-token-in-the-url-itself.md)
-    §3, which holds 311 §4 unchanged for a token in the URL.
+    §3, which holds 311 §4 unchanged for a token in the URL, and §4's
+    refusal of a wrong token, which Boat's edge answers 404.
 
 ## Context
 
@@ -113,13 +114,22 @@ the URL, with no `Cookie` header in its place.
    `ErrUnsupported`) and no expiry (`Credential.Expires` is zero, which
    `disco-vm url --credential` prints as `never`). Only the sandbox's
    deletion retires it, at a destroy and at a commit. A fork's URL has a
-   host of its own; that its token is its own too is not yet seen on Boat,
-   and the acceptance rests on it, since a token carried to a fork would
-   open every copy of a committed VM to whoever held the original's URL.
-   `machinetest` checks that shape for a driver that reports `Shared`, in
-   place of a new, finite credential per call: the same token at each
-   call, every refusal, the old URL refused after a commit, and a token of
-   its own on the committed VM and on a copy of it.
+   host and a token of its own (seen on Boat, Dec 10, 2026), which the
+   acceptance rests on, since a token carried to a fork would open every
+   copy of a committed VM to whoever held the original's URL. Boat hosts a
+   port of a running sandbox alone (`400 machine_not_running`), so
+   `Service` of a stopped VM is `ErrNotRunning`; whether a VM's URL and
+   token are the same after a stop and start is not yet seen on Boat. `machinetest` checks
+   that shape for a driver that reports `Shared`, in place of a new, finite
+   credential per call: the same token at each call, every refusal, the
+   old URL refused after a commit, and a token of its own on the committed
+   VM and on a copy of it. Boat's edge refuses a wrong or missing token
+   `404`, not the 401 or 403 of 26-12-04-945 §4, and answers the token
+   with a `302` that drops it and sets a `_port_auth` cookie, which is
+   what lets a request through. So the suite takes a driver's own refusal
+   status (`Config.URLRefusalStatus`, 404 for Boat), which the URL with its
+   token must then not answer, and its GETs keep their redirects' cookies,
+   as a browser does, each GET its own.
 
 ## Alternatives rejected
 
@@ -140,7 +150,13 @@ the URL, with no `Cookie` header in its place.
 - **The token in a `Cookie` header (`_port_auth=<token>`)**, so the
   credential has a header and needs no 26-12-04-945. The token is the same
   secret either way; the cookie is Boat's browser mechanism, and the owner
-  accepted 26-12-04-945 for a token in the URL.
+  accepted 26-12-04-945 for a token in the URL. Nor would it work: the
+  cookie Boat sets is not the token (seen Dec 10, 2026), and a cookie of
+  the token is refused 404.
+- **404 as a refusal of every token in a URL**, in place of a driver's
+  own `URLRefusalStatus`. A guest's service may answer 404 too, so for a
+  driver whose edge never does, the suite could no longer tell a wrong
+  token let through from one refused.
 - **An expiry the driver makes up** (a day, say) to meet `Expires`'s
   finite life, with `Service` handing out the same token again. The token
   would go on opening connections after it, so `Expires` would be false;
@@ -150,6 +166,17 @@ the URL, with no `Cookie` header in its place.
   token; Boat's loopback relay keeps it off.
 
 ## Consequences
+
+- Checked on Boat (Dec 10, 2026, by hand with the CLI and `curl`, as
+  SSH to a sandbox was not reachable from where it ran): `url` of a
+  created, stopped VM refused; once running, the same URL and token at
+  each call, the pool URL the ingress URL; the wrong token, the token
+  removed and the token as a bearer header answered 404; the token
+  answered 302 with a cookie, and the cookie alone let the request
+  through (502, no service listening); a stopped sandbox's URL answered
+  302 then 502 and left it stopped; after a commit the old URL answered
+  302 then 404, and the committed VM and a copy of it each had a host and
+  a token of their own, the old token answering 404 on both.
 
 - Checked on Boat (Dec 8, 2026): Ubuntu 24.04 with systemd as PID 1 and
   `running`; the SSH user `user` has passwordless `sudo`; a small sandbox

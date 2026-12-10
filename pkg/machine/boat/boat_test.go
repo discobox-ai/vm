@@ -622,6 +622,21 @@ func TestServiceGivesTheSharedPortToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Boat hosts a port of a running sandbox alone; a created VM is
+	// stopped, and its guest is not needed here, only Boat's reading.
+	setState := func(state string) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		for _, s := range f.sandboxes {
+			if s.id == inst.ID {
+				s.state = state
+			}
+		}
+	}
+	if _, err := d.Service(ctx, inst); !errors.Is(err, machine.ErrNotRunning) {
+		t.Fatalf("Service of a created, stopped VM: %v, want ErrNotRunning", err)
+	}
+	setState(stateRunning)
 	first, err := d.Service(ctx, inst)
 	if err != nil {
 		t.Fatal(err)
@@ -650,6 +665,19 @@ func TestServiceGivesTheSharedPortToken(t *testing.T) {
 	}
 	if err := d.RevokeCredential(ctx, "any"); !errors.Is(err, machine.ErrUnsupported) {
 		t.Fatalf("RevokeCredential: %v, want ErrUnsupported", err)
+	}
+	// A VM that stops between the driver's read and its host call: Boat
+	// answers 400 machine_not_running, which is ErrNotRunning too.
+	f.mu.Lock()
+	f.stopAtHost = true
+	f.mu.Unlock()
+	if _, err := d.Service(ctx, inst); !errors.Is(err, machine.ErrNotRunning) {
+		t.Fatalf("Service of a VM stopped at its host call: %v, want ErrNotRunning", err)
+	}
+	// A VM stopped after its port was hosted answers ErrNotRunning.
+	setState(stateArchived)
+	if _, err := d.Service(ctx, inst); !errors.Is(err, machine.ErrNotRunning) {
+		t.Fatalf("Service of a stopped VM: %v, want ErrNotRunning", err)
 	}
 	if err := d.Destroy(ctx, inst); err != nil {
 		t.Fatal(err)

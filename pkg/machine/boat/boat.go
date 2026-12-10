@@ -959,15 +959,25 @@ func (*Driver) Listen(context.Context, machine.Instance) (string, error) {
 // expiry, and revokes none alone, so the credential is shared
 // (URLCapabilities.Shared), with no ID and no Expires. It ends with the
 // sandbox: a destroy deletes it, and a commit deletes it for a fork with
-// URLs of its own (ADR 26-12-08-916). The URL is a secret, so no error
-// holds it.
+// URLs of its own (ADR 26-12-08-916). Boat hosts a port of a running
+// sandbox alone, so a stopped VM's is ErrNotRunning. The URL is a secret,
+// so no error holds it.
 func (d *Driver) Service(ctx context.Context, inst machine.Instance) (machine.Service, error) {
 	sb, err := d.sandboxOf(ctx, inst)
 	if err != nil {
 		return machine.Service{}, fmt.Errorf("boat: %s's service: %w", inst.Name, err)
 	}
+	if sb, err = d.settled(ctx, sb); err != nil {
+		return machine.Service{}, fmt.Errorf("boat: %s's service: %w", inst.Name, err)
+	}
+	if !up(sb.State) {
+		return machine.Service{}, fmt.Errorf("boat: %s's service: the VM is %s: %w", inst.Name, sb.State, machine.ErrNotRunning)
+	}
 	h, err := d.api.host(ctx, sb.ID, guest.ServicePort)
-	if err != nil {
+	switch {
+	case isNotRunning(err):
+		return machine.Service{}, fmt.Errorf("boat: %s's service: %w: %w", inst.Name, err, machine.ErrNotRunning)
+	case err != nil:
 		return machine.Service{}, fmt.Errorf("boat: %s's service: host port %d: %w", inst.Name, guest.ServicePort, err)
 	}
 	token, err := hostedToken(h)
