@@ -1,59 +1,31 @@
 package daytona
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"net"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/discobox-ai/vm/pkg/machine"
-	"github.com/discobox-ai/vm/pkg/machine/copyin"
 )
 
 // A daytona guest's operations are the toolbox's processes, with no agent
 // of disco-vm's in the guest (ADR 26-11-03-676), each entering systemd's
 // namespaces (systemd.go). A process runs as root, in the request's
-// directory, with its variables; another account is runuser's. Copies are
-// tar over a process, and a shutdown is a flush and Daytona's stop.
+// directory, with its variables; another account is runuser's. The driver
+// has no copy of its own: the core copies over its processes
+// (Capabilities.Copy, ADR 26-12-10-283). A shutdown is a flush and Daytona's
+// stop.
 
-// The scripts a copy out and Info run, with sh, as root, each taking its
-// path as $1. A copy in runs copyin.Script (ADR 26-12-03-849).
+// The script Info runs, with sh, as root.
 const (
-	// copyOutScript tars the path into a file of its own, then writes
-	// copyOutReady, so a missing path or a failed tar is an error before any
-	// stream. It sends the tar a chunk at a time, as archil's does: each
-	// line of stdin asks for up to that many bytes, answered by a line with
-	// the count sent and then the bytes, and a short chunk is the last.
-	// Daytona keeps only 8 MiB of a process's output, so nothing is sent
-	// that was not asked for. The tar and the chunk are files in /var/tmp,
-	// unlinked as soon as they are open and used through /proc/self/fd, so
-	// a copy killed midway leaves nothing. A chunk is announced only once
-	// it is read whole: a read of the tar that fails ends the script with
-	// an error and no count, never a short chunk taken for the last.
-	copyOutScript = `if [ ! -e "$1" ] && [ ! -L "$1" ]; then echo "$1: no such file or directory" >&2; exit 1; fi
-t=$(mktemp -p /var/tmp disco-vm-copy.XXXXXX) || exit 1
-exec 3<> "$t" 4<> "$t.chunk"
-rm -f -- "$t" "$t.chunk"
-tar -c -f - -C "$(dirname -- "$1")" -- "$(basename -- "$1")" >&3 || exit
-exec 3< /proc/self/fd/3
-printf R
-while IFS= read -r count; do
-	dd bs="$count" count=1 of=/proc/self/fd/4 <&3 2>/dev/null || { echo "reading the tar failed" >&2; exit 1; }
-	size=$(wc -c < /proc/self/fd/4) || exit 1
-	printf '%s\n' "$size"
-	cat /proc/self/fd/4 || exit 1
-	[ "$size" -eq "$count" ] || break
-done`
-	copyOutReady = 'R'
-	infoScript   = `uname -m; hostname`
+	infoScript = `uname -m; hostname`
 )
 
 // command is the argv a process runs for req: enterScript's, which runs
@@ -154,127 +126,15 @@ func (e *execProcess) Close() error {
 	return e.closeErr
 }
 
-func (m *guestMachine) CopyTo(ctx context.Context, dir string, tarStream io.Reader) error {
-	in, err := copyin.Stream(ctx, tarStream)
-	if err != nil {
-		return fmt.Errorf("daytona: copy into %s: %w", dir, err)
-	}
-	defer in.Close()
-	var stderr bytes.Buffer
-	// Each Write to the process is a call to the toolbox, so the stream is
-	// read in stdinChunk pieces: io.Copy's 32 KiB writes made a pool
-	// bundle's copy run at about 60 KB/s (Dec 7, 2026). Only a copy is
-	// read so: Exec's stdin may be a conversation that sends less.
-	code, err := machine.Run(ctx, m, script(copyin.Script, dir), bufio.NewReaderSize(in, stdinChunk), io.Discard, &stderr)
-	if err == nil && code != 0 {
-		err = fmt.Errorf("exit %d: %s", code, bytes.TrimSpace(stderr.Bytes()))
-	}
-	if err != nil {
-		return fmt.Errorf("daytona: copy into %s: %w", dir, err)
-	}
-	return nil
+// CopyTo is unsupported: Daytona's file API does not meet Guest's
+// contract, and the core copies over Exec (Capabilities.Copy).
+func (m *guestMachine) CopyTo(context.Context, string, io.Reader) error {
+	return fmt.Errorf("daytona: copy in: %w", machine.ErrUnsupported)
 }
 
-// copyChunk is how much of a tar CopyFrom asks for at once: well under the
-// 8 MiB Daytona keeps of a process's output.
-const copyChunk = 512 << 10
-
-// CopyFrom's process is bound to ctx, unlike Exec's, until its tar has been
-// read to the end: a canceled copy kills it, tarring or sending, and fails
-// the stream with ctx's error.
-func (m *guestMachine) CopyFrom(ctx context.Context, path string) (io.ReadCloser, error) {
-	req := script(copyOutScript, path)
-	proc, err := m.api.startProcess(ctx, m.id, m.base, command(req), "/", nil, true)
-	if err != nil {
-		return nil, err
-	}
-	stop := context.AfterFunc(ctx, func() { _ = proc.Kill() })
-	// unbind ends the binding to ctx, once: an err of a copy ctx ended is
-	// ctx's.
-	unbind := func(err error) error {
-		if !stop() && err != nil {
-			return fmt.Errorf("daytona: copy from %s: %w", path, context.Cause(ctx))
-		}
-		return err
-	}
-	out := bufio.NewReader(proc.stdout)
-	var stderr bytes.Buffer
-	stderrDone := make(chan struct{})
-	go func() { defer close(stderrDone); _, _ = io.Copy(&stderr, proc.stderr) }()
-	// finish reads what is left and returns how the process ended, with
-	// its stderr when it failed.
-	finish := func(err error) error {
-		if err != nil {
-			_ = proc.Kill()
-		}
-		_, _ = io.Copy(io.Discard, out)
-		<-stderrDone
-		switch code, waitErr := proc.result(); {
-		case waitErr != nil:
-			err = waitErr
-		case err == nil && code != 0:
-			err = fmt.Errorf("exit %d", code)
-		}
-		if err == nil {
-			return nil
-		}
-		if msg := bytes.TrimSpace(stderr.Bytes()); len(msg) > 0 {
-			return fmt.Errorf("daytona: copy from %s: %w: %s", path, err, msg)
-		}
-		return fmt.Errorf("daytona: copy from %s: %w", path, err)
-	}
-	ready, err := out.ReadByte()
-	switch {
-	case err != nil:
-		err := finish(nil)
-		if err == nil {
-			err = fmt.Errorf("daytona: copy from %s: the guest sent nothing", path)
-		}
-		return nil, unbind(err)
-	case ready != copyOutReady:
-		return nil, unbind(finish(fmt.Errorf("the guest answered %q before the tar", ready)))
-	}
-	reader, writer := io.Pipe()
-	go func() { writer.CloseWithError(unbind(finish(copyChunks(proc, out, writer)))) }()
-	return &copyStream{PipeReader: reader, process: &execProcess{p: proc}}, nil
-}
-
-// copyChunks asks copyOutScript for its tar a chunk at a time and writes it
-// to w, until a chunk comes back short.
-func copyChunks(p *process, out *bufio.Reader, w io.Writer) error {
-	ask := []byte(strconv.Itoa(copyChunk) + "\n")
-	for {
-		if _, err := p.Write(ask); err != nil {
-			return err
-		}
-		line, err := out.ReadString('\n')
-		if err != nil {
-			return fmt.Errorf("the guest's chunk: %w", err)
-		}
-		n, err := strconv.Atoi(strings.TrimSpace(line))
-		if err != nil || n < 0 || n > copyChunk {
-			return fmt.Errorf("the guest answered %q for a chunk", line)
-		}
-		if _, err := io.CopyN(w, out, int64(n)); err != nil {
-			return err
-		}
-		if n < copyChunk {
-			// The script ends after a short chunk; its stdin needs no
-			// closing.
-			return nil
-		}
-	}
-}
-
-// copyStream is CopyFrom's tar, whose Close ends the process.
-type copyStream struct {
-	*io.PipeReader
-	process machine.Process
-}
-
-func (s *copyStream) Close() error {
-	_ = s.process.Close()
-	return s.PipeReader.Close()
+// CopyFrom is unsupported, as CopyTo is.
+func (m *guestMachine) CopyFrom(context.Context, string) (io.ReadCloser, error) {
+	return nil, fmt.Errorf("daytona: copy out: %w", machine.ErrUnsupported)
 }
 
 func (m *guestMachine) Info(ctx context.Context) (machine.GuestInfo, error) {

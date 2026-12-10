@@ -80,6 +80,7 @@ func (*Hypervisor) Capabilities() machine.Capabilities {
 		Ports:             true,
 		AcrossPools:       true,
 		Agent:             true,
+		Copy:              true,
 		Keys:              machine.KeyCapabilities{Mode: machine.KeysNone},
 		Egress:            []machine.EgressFence{machine.EgressNone},
 	}

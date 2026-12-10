@@ -183,7 +183,10 @@
   superseded in part. A driver's own ADR often restates a seam-wide feature
   for that driver: 26-12-03-648 dropped exec's terminal from 0001 and at
   first left archil's 26-11-03-676 §4 and 26-11-20-447 §3 still promising it
-  (#267).
+  (#267), and 26-12-10-283 at first left 0001, 26-11-03-676 and
+  26-12-03-271 still having each driver copy for itself (#314). Check by
+  grepping `docs/adr` for the behaviour's own words (`copies`, `terminal`)
+  and reading each Accepted hit, every driver's ADR included.
 - **A change to a driver's credential changes `internal/e2e` TestURL too.**
   It runs only against the real provider for a remote driver, so CI stays
   green while it asserts the old shape: daytona's move from a header to a

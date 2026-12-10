@@ -3,13 +3,13 @@ package copyin
 import (
 	"archive/tar"
 	"bytes"
-	"context"
-	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"runtime"
 	"testing"
+
+	"github.com/discobox-ai/vm/pkg/machine"
 )
 
 type entry struct {
@@ -41,91 +41,7 @@ func archive(t *testing.T, entries []entry) []byte {
 	return b.Bytes()
 }
 
-// TestStreamListsDirectoriesAndKeepsThemFromTar checks Stream's list and
-// that the tar after it holds every entry but the directories.
-func TestStreamListsDirectoriesAndKeepsThemFromTar(t *testing.T) {
-	s, err := Stream(t.Context(), bytes.NewReader(archive(t, []entry{
-		{name: "./", mode: 0o755, typ: tar.TypeDir},
-		{name: "/opt/", mode: 0o755, typ: tar.TypeDir},
-		{name: "opt/f", mode: 0o644, body: "f"},
-		{name: "./srv/x/", mode: 0o2770, typ: tar.TypeDir},
-		{name: "a\nb\\c/", mode: 0o700, typ: tar.TypeDir},
-		{name: "l", mode: 0o777, typ: tar.TypeSymlink, link: "opt/f"},
-	})))
-	if err != nil {
-		t.Fatal(err)
-	}
-	b, err := io.ReadAll(s)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Close(); err != nil {
-		t.Fatal(err)
-	}
-	const list = "00755 opt\n02770 srv/x\ne00700 a\\nb\\\\c\n\n"
-	if !bytes.HasPrefix(b, []byte(list)) {
-		t.Fatalf("the stream starts %q, want %q", b[:min(len(b), len(list))], list)
-	}
-	tr := tar.NewReader(bytes.NewReader(b[len(list):]))
-	var names []string
-	for {
-		h, err := tr.Next()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		names = append(names, h.Name)
-	}
-	if want := []string{"opt/f", "l"}; !equal(names, want) {
-		t.Errorf("the tar holds %q, want %q", names, want)
-	}
-}
-
-func equal(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
-}
-
-// TestStreamRemovesItsSpool checks that Close removes the spooled tar, and
-// that a tar that doesn't parse, or a canceled copy, fails before anything
-// reaches a guest and leaves no file.
-func TestStreamRemovesItsSpool(t *testing.T) {
-	t.Setenv("TMPDIR", t.TempDir())
-	t.Setenv("TMP", os.Getenv("TMPDIR"))
-	s, err := Stream(t.Context(), bytes.NewReader(archive(t, []entry{{name: "f", mode: 0o644, body: "f"}})))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := Stream(t.Context(), bytes.NewReader([]byte("not a tar, and not 512 bytes"))); err == nil {
-		t.Error("a stream that isn't a tar was taken")
-	}
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	if _, err := Stream(ctx, bytes.NewReader(archive(t, []entry{{name: "f", mode: 0o644, body: "f"}}))); !errors.Is(err, context.Canceled) {
-		t.Errorf("a canceled copy spooled: %v", err)
-	}
-	left, err := os.ReadDir(os.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(left) != 0 {
-		t.Errorf("left behind: %v", left)
-	}
-}
-
-// TestUnpackPlaysScript checks the fakes' Unpack as the script behaves: a
+// TestUnpackPlaysScript checks the fakes' Unpack as machine.CopyInScript behaves: a
 // directory already there keeps its mode, a new one gets the archive's.
 func TestUnpackPlaysScript(t *testing.T) {
 	entries := []entry{
@@ -138,7 +54,7 @@ func TestUnpackPlaysScript(t *testing.T) {
 		entries = append(entries, entry{name: "a\nb/", mode: 0o700, typ: tar.TypeDir})
 		want["a\nb"] = 0o700
 	}
-	s, err := Stream(t.Context(), bytes.NewReader(archive(t, entries)))
+	s, err := machine.CopyInStream(t.Context(), bytes.NewReader(archive(t, entries)))
 	if err != nil {
 		t.Fatal(err)
 	}

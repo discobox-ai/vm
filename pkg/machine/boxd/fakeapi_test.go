@@ -993,7 +993,7 @@ func (f *fakeAPI) Exec(stream grpc.BidiStreamingServer[boxdapi.ExecChunk, boxdap
 		arch := map[string]string{"amd64": "x86_64", "arm64": "aarch64"}[runtime.GOARCH]
 		_, _ = stdout.Write([]byte(arch + "\n" + v.name + "\n"))
 		return exit(0, "")
-	case isScript(req, copyin.Script):
+	case isScript(req, machine.CopyInScript):
 		if err := copyin.Unpack(stdin, arg()); err != nil {
 			return exit(2, err.Error())
 		}
@@ -1016,16 +1016,10 @@ func (f *fakeAPI) Exec(stream grpc.BidiStreamingServer[boxdapi.ExecChunk, boxdap
 			}
 		}
 		return exit(0, "")
-	case isScript(req, copyOutScript):
-		path := arg()
-		if _, err := os.Lstat(path); err != nil {
-			return exit(1, err.Error())
-		}
-		_, _ = stdout.Write([]byte{copyOutReady})
-		if err := guest.Pack(stdout, path, false); err != nil {
-			return exit(2, err.Error())
-		}
-		return exit(0, "")
+	case isScript(req, machine.CopyOutScript):
+		var errOut strings.Builder
+		code := copyin.Out(arg(), stdin, stdout, &errOut)
+		return exit(int32(code), errOut.String())
 	}
 	for _, kv := range req.Env {
 		if token, ok := strings.CutPrefix(kv, execVar+"="); ok {

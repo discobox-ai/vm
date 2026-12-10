@@ -165,15 +165,15 @@ driver was rewritten on it, along archil's lines.
   read an end of input, and fails it. A process's Close is SIGKILL through
   the toolbox, nil for one Daytona says is already terminal or gone, and
   every Close after the first returns its answer (ADR 26-12-09-731).
-- **Copies** are tar over a process. A copy in is `copyin.Script` reading
-  what `copyin.Stream` made of the tar, as boxd's and archil's (ADR
-  26-12-03-849): tar is given no directory, so one the guest already had
-  keeps its mode even if the copy is cut short. Its stdin goes in 512 KiB
-  calls (`stdinChunk`), since each is a toolbox call: io.Copy's 32 KiB
-  writes took a discobox pool bundle in at about 60 KB/s (Dec 7, 2026).
-  A copy out is a chunk at a
-  time as the driver asks (`copyOutScript`, archil's), so nothing is sent
-  that Daytona might evict.
+- **Copies** are the core's, over the toolbox's processes: Daytona's file
+  API does not meet `Guest`'s copy contract, so the driver does not report
+  `Capabilities.Copy`, and its `CopyTo` and `CopyFrom` are `ErrUnsupported`
+  (ADR 26-12-10-283). The core writes a copy in's stdin in 512 KiB pieces
+  (`machine.CopyChunk`), each one toolbox call: io.Copy's 32 KiB writes took
+  a discobox pool bundle in at about 60 KB/s (Dec 7, 2026). A copy out is a
+  chunk at a time as the core asks, so nothing is sent that Daytona might
+  evict. An exec fails and is killed at the first eviction whether or not it
+  asks for `ExactOutput`.
 - **The toolbox is called with a sandbox access token**, minted for that
   sandbox with the `toolbox` operation alone (`api.accessToken`), never with
   the key. It is kept only while the key source answers the key it was

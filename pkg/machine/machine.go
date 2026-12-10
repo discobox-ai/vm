@@ -185,6 +185,14 @@ type Capabilities struct {
 	// to its base at Create. boxd reaches them through its own API, and
 	// needs none.
 	Agent bool `json:"agent"`
+	// Copy reports that the driver's Guest.CopyTo and CopyFrom meet
+	// Guest's copy contract on their own, through its agent or its
+	// provider's API. It is reported, never probed, as Commit is. A driver
+	// without it returns ErrUnsupported from both, and the functions CopyTo
+	// and CopyFrom copy over Exec instead (ADR 26-12-10-283). Every driver
+	// whose guest has the disco-vm agent reports it; a served client reports
+	// it where its server allows copies, whatever the served driver's.
+	Copy bool `json:"copy"`
 	// Install is every guest OS the driver makes a committed VM of from
 	// installation media (Install). An OS it boots but does not install
 	// comes from its base (Config.Base), or from a VM committed from one.

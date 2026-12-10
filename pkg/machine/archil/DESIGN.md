@@ -131,21 +131,18 @@ nothing on the host, and the guest runs systemd (ADR 26-11-20-447):
   returns its answer (ADR 26-12-09-731). Exec is one quoted command line with the
   request's directory, variables, and terminal, and `runuser` (util-linux:
   Alpine has none, so `-u` fails there) for another
-  account; copies are tar, a copy out writing one ready byte first and then
-  the tar a 512 KiB chunk at a time as the host asks, since Archil drops
-  output that outruns its connection (an exec that loses some fails). The
-  tar is written whole to the guest's `/var/tmp` first, so a copy out needs
-  that much free space on the root disk, and sends nothing until tar is
-  done: a large copy is silent for a while before it streams. The tar and
-  its chunk are unlinked once open and read through `/proc/self/fd`, since
-  Archil's kill SIGKILLs the group and runs no trap: a copy killed midway
-  leaves nothing in the guest. A copy out is bound to its context until its
-  tar is read (vm#198), so a canceled one kills its process, tarring or
-  streaming, and fails with the context's error; an exec is not. A copy in
-  is `copyin.Script` reading what `copyin.Stream` made of the caller's tar
-  (ADR 26-12-03-849): the host spools it whole first, and tar is given no
-  directory entry, so a copy killed midway changes no directory the guest
-  had. A reboot is refused.
+  account. Archil has no copy that meets `Guest`'s contract, so the driver
+  does not report `Capabilities.Copy`: `CopyTo` and `CopyFrom` are
+  `ErrUnsupported`, and the core copies over Exec (ADR 26-12-10-283), a
+  copy out a 512 KiB chunk at a time as the host asks, since Archil drops
+  output that outruns its connection. The fallback's processes ask for
+  `ExactOutput`, which Exec passes as its exact process: one fails at the
+  first output Archil drops, and is killed. Any other exec whose output
+  Archil drops runs to its end and fails once it exits. The copy out's tar
+  is written whole to the guest's `/var/tmp` first, so it needs that much
+  free space on the root disk, and is silent until tar is done; it is
+  unlinked once open, so a copy killed midway leaves nothing in the guest
+  (vm#198). A reboot is refused.
 - **Exec and both copies have a guest-side lease** (ADR 26-12-08-279).
   Archil leaves stdin open and keeps the process after disconnect. A shell
   wrapping the command holds an unlinked lease file and watches it in

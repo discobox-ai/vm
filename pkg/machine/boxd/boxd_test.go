@@ -381,7 +381,7 @@ func TestFreshVMsUseTheConfiguredImage(t *testing.T) {
 }
 
 // TestCopyFromMissing checks that copying out a path the guest does not have
-// is an error from CopyFrom itself, carrying the guest's message, not an
+// over boxd's exec is an error from machine.CopyFrom itself, carrying the guest's message, not an
 // empty tar.
 func TestCopyFromMissing(t *testing.T) {
 	if runtime.GOOS != "linux" {
@@ -396,7 +396,7 @@ func TestCopyFromMissing(t *testing.T) {
 	}
 	m := newVM(api, vmRef{ID: created.GetVmId(), Name: created.GetName()})
 	defer m.stop()
-	if _, err := m.CopyFrom(ctx, "/no/such/file"); err == nil || !strings.Contains(err.Error(), "no such file") {
+	if _, err := machine.CopyFrom(ctx, machine.Capabilities{}, m, "/no/such/file"); err == nil || !strings.Contains(err.Error(), "no such file") {
 		t.Fatalf("copy from a missing path: %v", err)
 	}
 }
@@ -1064,7 +1064,7 @@ func TestExecCloseSaysWhetherTheProcessIsGone(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "f"), []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	rc, err := m.CopyFrom(ctx, "/f")
+	rc, err := machine.CopyFrom(ctx, machine.Capabilities{}, m, "/f")
 	if err != nil {
 		t.Fatal(err)
 	}

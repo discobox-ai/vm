@@ -184,6 +184,7 @@ func (d *Driver) Capabilities() machine.Capabilities {
 	return machine.Capabilities{
 		GuestOS: []machine.OS{machine.Linux},
 		Agent:   true,
+		Copy:    true,
 		Commit:  true,
 		Pause:   true,
 		Keys:    machine.KeyCapabilities{Mode: machine.KeysNone},

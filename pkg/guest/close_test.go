@@ -194,7 +194,7 @@ func TestExecCloseKillsTheProcess(t *testing.T) {
 // Close.
 func TestExecCloseKillsTheProcessThroughTheRelay(t *testing.T) {
 	agent, _ := startAgent(t)
-	server := httptest.NewServer(Relay(agent))
+	server := httptest.NewServer(Relay(agent, machine.Capabilities{Copy: true}))
 	t.Cleanup(server.Close)
 	closeKills(t, NewClient(func(ctx context.Context) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "tcp", server.Listener.Addr().String())
@@ -232,7 +232,7 @@ func (p *killFailsProcess) Wait(io.Writer, io.Writer) (int, error) {
 // A machine whose Close fails makes a relayed Close fail with its error,
 // though the machine's Wait ended too.
 func TestExecCloseCarriesTheRelayedKillError(t *testing.T) {
-	server := httptest.NewServer(Relay(killFails{err: errors.New("boxd: kill: the guest did not answer")}))
+	server := httptest.NewServer(Relay(killFails{err: errors.New("boxd: kill: the guest did not answer")}, machine.Capabilities{Copy: true}))
 	t.Cleanup(server.Close)
 	client := NewClient(func(ctx context.Context) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "tcp", server.Listener.Addr().String())

@@ -10,6 +10,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/discobox-ai/vm/pkg/guest"
+	"github.com/discobox-ai/vm/pkg/machine"
 )
 
 // splitGuestPath reads INSTANCE:PATH. A Windows drive letter ("C:\x") is a
@@ -55,7 +56,7 @@ func cpCommand(g *globals) *cobra.Command {
 				// SRC/. is the directory's contents, as it is to docker cp.
 				contents := strings.HasSuffix(filepath.ToSlash(srcPath), "/.")
 				go func() { writer.CloseWithError(guest.Pack(writer, filepath.Clean(srcPath), contents)) }()
-				return g.CopyTo(cmd.Context(), dstPath, reader)
+				return machine.CopyTo(cmd.Context(), e.Driver.Capabilities(), g, dstPath, reader)
 			default:
 				inst, err := e.Get(cmd.Context(), srcInst)
 				if err != nil {
@@ -65,7 +66,7 @@ func cpCommand(g *globals) *cobra.Command {
 				if err != nil {
 					return err
 				}
-				stream, err := g.CopyFrom(cmd.Context(), srcPath)
+				stream, err := machine.CopyFrom(cmd.Context(), e.Driver.Capabilities(), g, srcPath)
 				if err != nil {
 					return err
 				}

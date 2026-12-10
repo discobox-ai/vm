@@ -19,7 +19,6 @@ import (
 
 	"github.com/discobox-ai/vm/pkg/machine"
 	"github.com/discobox-ai/vm/pkg/machine/boxd/internal/boxdapi"
-	"github.com/discobox-ai/vm/pkg/machine/copyin"
 )
 
 // A boxd guest's operations are boxd's Exec, with nothing of disco-vm's in
@@ -27,8 +26,9 @@ import (
 // passwordless sudo, so every operation is one command line: sudo to the
 // account the request names (root by default, as an agent would run it),
 // env for its directory and variables, and the request's argv, each word
-// quoted for the shell. Copies are tar over the same stream, and a shutdown
-// is systemd's, which the shutdown hook and the API finish.
+// quoted for the shell. The driver has no copy of its own: the core copies
+// over its Exec (Capabilities.Copy, ADR 26-12-10-283). A shutdown is
+// systemd's, which the shutdown hook and the API finish.
 
 // execStream is the boxd Exec call.
 type execStream = grpc.BidiStreamingClient[boxdapi.ExecChunk, boxdapi.ExecChunk]
@@ -36,17 +36,9 @@ type execStream = grpc.BidiStreamingClient[boxdapi.ExecChunk, boxdapi.ExecChunk]
 // maxChunk keeps each stdin message well under gRPC's 4 MiB message cap.
 const maxChunk = 256 << 10
 
-// The scripts a copy out and Info run, with sh, as root, each taking its
-// path as $1. A copy in runs copyin.Script (ADR 26-12-03-849).
+// The scripts Info and a kill run, with sh, as root.
 const (
-	// copyOutScript writes copyOutReady once it has found the path, then a
-	// tar of it rooted at its base name, so a missing path is an error before
-	// any stream, not an empty one.
-	copyOutScript = `if [ ! -e "$1" ] && [ ! -L "$1" ]; then echo "$1: no such file or directory" >&2; exit 1; fi
-printf R
-exec tar -c -f - -C "$(dirname -- "$1")" -- "$(basename -- "$1")"`
-	copyOutReady = 'R'
-	infoScript   = `uname -m; hostname`
+	infoScript = `uname -m; hostname`
 	// killScript kills, with SIGKILL, every process whose environment or
 	// argv holds the word execVar=$1, an exec's token (command), until a
 	// pass of /proc finds none: it exits 0 then, and killStillRuns if one is
@@ -296,68 +288,15 @@ func (p *process) kill() error {
 	return nil
 }
 
-func (m *vm) CopyTo(ctx context.Context, dir string, tarStream io.Reader) error {
-	in, err := copyin.Stream(ctx, tarStream)
-	if err != nil {
-		return fmt.Errorf("boxd: copy into %s: %w", dir, err)
-	}
-	defer in.Close()
-	var stderr bytes.Buffer
-	code, err := machine.Run(ctx, m, script(copyin.Script, dir), in, io.Discard, &stderr)
-	if err == nil && code != 0 {
-		err = fmt.Errorf("exit %d: %s", code, bytes.TrimSpace(stderr.Bytes()))
-	}
-	if err != nil {
-		return fmt.Errorf("boxd: copy into %s: %w", dir, err)
-	}
-	return nil
+// CopyTo is unsupported: boxd has no copy of its own, and the core copies
+// over Exec (Capabilities.Copy).
+func (m *vm) CopyTo(context.Context, string, io.Reader) error {
+	return fmt.Errorf("boxd: copy in: %w", machine.ErrUnsupported)
 }
 
-func (m *vm) CopyFrom(ctx context.Context, path string) (io.ReadCloser, error) {
-	select {
-	case <-m.done:
-		return nil, errors.New("boxd: guest is stopped")
-	default:
-	}
-	p, err := startExec(ctx, m.api, m.ref.ID, script(copyOutScript, path))
-	if err != nil {
-		return nil, err
-	}
-	_ = p.CloseStdin()
-	reader, writer := io.Pipe()
-	go func() {
-		var stderr bytes.Buffer
-		code, err := p.Wait(writer, &stderr)
-		if err == nil && code != 0 {
-			err = fmt.Errorf("boxd: copy from %s: exit %d: %s", path, code, bytes.TrimSpace(stderr.Bytes()))
-		}
-		writer.CloseWithError(err)
-	}()
-	stream := &copyStream{PipeReader: reader, process: p}
-	var ready [1]byte
-	if _, err := io.ReadFull(reader, ready[:]); err != nil {
-		_ = stream.Close()
-		if errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) {
-			err = fmt.Errorf("boxd: copy from %s: the guest sent nothing", path)
-		}
-		return nil, err
-	}
-	if ready[0] != copyOutReady {
-		_ = stream.Close()
-		return nil, fmt.Errorf("boxd: copy from %s: the guest answered %q before the tar", path, ready[0])
-	}
-	return stream, nil
-}
-
-// copyStream is CopyFrom's tar, whose Close ends the command.
-type copyStream struct {
-	*io.PipeReader
-	process *process
-}
-
-func (s *copyStream) Close() error {
-	s.process.abandon()
-	return s.PipeReader.Close()
+// CopyFrom is unsupported, as CopyTo is.
+func (m *vm) CopyFrom(context.Context, string) (io.ReadCloser, error) {
+	return nil, fmt.Errorf("boxd: copy out: %w", machine.ErrUnsupported)
 }
 
 func (m *vm) Info(ctx context.Context) (machine.GuestInfo, error) {

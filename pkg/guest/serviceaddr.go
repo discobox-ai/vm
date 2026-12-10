@@ -36,8 +36,10 @@ func ServiceFile(goos string) string {
 	return serviceDir(goos) + "/" + serviceName
 }
 
-// SetService writes the ServiceFile of a guest of an OS.
-func SetService(ctx context.Context, g machine.Guest, goos, address string) error {
+// SetService writes the ServiceFile of a guest of an OS, with
+// machine.CopyTo and caps, the guest's driver's. A copy that does not reach
+// the guest fails with machine.ErrUnreachable, and writing it again is safe.
+func SetService(ctx context.Context, caps machine.Capabilities, g machine.Guest, goos, address string) error {
 	var buf bytes.Buffer
 	tw := tar.NewWriter(&buf)
 	data := []byte(address + "\n")
@@ -50,7 +52,7 @@ func SetService(ctx context.Context, g machine.Guest, goos, address string) erro
 	if err := tw.Close(); err != nil {
 		return err
 	}
-	if err := g.CopyTo(ctx, serviceDir(goos), &buf); err != nil {
+	if err := machine.CopyTo(ctx, caps, g, serviceDir(goos), &buf); err != nil {
 		return fmt.Errorf("guest: write %s: %w", ServiceFile(goos), err)
 	}
 	return nil

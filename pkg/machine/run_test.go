@@ -15,9 +15,14 @@ import (
 type stubGuest struct {
 	machine.Guest
 	p *stubProcess
+	// exec, when set, is the process Exec starts in place of p.
+	exec machine.Process
 }
 
 func (g stubGuest) Exec(context.Context, machine.ExecRequest) (machine.Process, error) {
+	if g.exec != nil {
+		return g.exec, nil
+	}
 	return g.p, nil
 }
 
@@ -72,6 +77,78 @@ func TestRunCanceledSaysWhenTheKillIsNotConfirmed(t *testing.T) {
 			}
 			if !errors.Is(err, tc.killErr) || !strings.Contains(err.Error(), "may still be running") {
 				t.Errorf("Run = %v, want it to carry Close's %v", err, tc.killErr)
+			}
+		})
+	}
+}
+
+// stdinProcess records what its stdin was given and runs until its Close.
+type stdinProcess struct {
+	stubProcess
+	mu       sync.Mutex
+	got      []byte
+	stdinEOF bool
+}
+
+func (p *stdinProcess) Write(b []byte) (int, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.got = append(p.got, b...)
+	return len(b), nil
+}
+
+func (p *stdinProcess) CloseStdin() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.stdinEOF = true
+	return nil
+}
+
+// failingReader gives its data, then fails.
+type failingReader struct {
+	data []byte
+	err  error
+}
+
+func (r *failingReader) Read(b []byte) (int, error) {
+	if len(r.data) == 0 {
+		return 0, r.err
+	}
+	n := copy(b, r.data)
+	r.data = r.data[n:]
+	return n, nil
+}
+
+// A read of stdin that fails kills the process instead of closing its
+// stdin (ADR 26-12-10-283 §6): what was read never passes for a whole input,
+// and Run's error is the read's, with the kill's when it is not confirmed.
+func TestRunAFailedStdinReadKillsTheProcess(t *testing.T) {
+	readErr := errors.New("the spool's disk failed")
+	for _, tc := range []struct {
+		name    string
+		killErr error
+	}{
+		{"kill confirmed", nil},
+		{"kill not confirmed", errors.New("the process may still be running")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &stdinProcess{}
+			p.exited, p.killErr, p.killed = true, tc.killErr, make(chan struct{})
+			_, err := machine.Run(t.Context(), stubGuest{p: &p.stubProcess, exec: p}, machine.ExecRequest{Argv: []string{"tar"}},
+				&failingReader{data: []byte("half a tar"), err: readErr}, io.Discard, io.Discard)
+			if !errors.Is(err, readErr) {
+				t.Fatalf("Run = %v, want the read's error", err)
+			}
+			if tc.killErr != nil && !errors.Is(err, tc.killErr) {
+				t.Fatalf("Run = %v, want the kill's error too", err)
+			}
+			p.mu.Lock()
+			defer p.mu.Unlock()
+			if p.stdinEOF {
+				t.Fatal("stdin was closed after a failed read, as though the input were whole")
+			}
+			if string(p.got) != "half a tar" {
+				t.Fatalf("the process was given %q", p.got)
 			}
 		})
 	}

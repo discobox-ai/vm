@@ -87,7 +87,7 @@ func (p *waitFailsProcess) Wait(io.Writer, io.Writer) (int, error) {
 // last frame (Windows then drops it).
 func TestWaitSentinelCrossesTheRelay(t *testing.T) {
 	for _, early := range []bool{false, true} {
-		server := httptest.NewServer(Relay(waitFails{err: fmt.Errorf("archil: process p: systemd is not running in the guest: %w", machine.ErrGuestNotRunning), early: early}))
+		server := httptest.NewServer(Relay(waitFails{err: fmt.Errorf("archil: process p: systemd is not running in the guest: %w", machine.ErrGuestNotRunning), early: early}, machine.Capabilities{Copy: true}))
 		c := NewClient(func(ctx context.Context) (net.Conn, error) {
 			return (&net.Dialer{}).DialContext(ctx, "tcp", server.Listener.Addr().String())
 		})

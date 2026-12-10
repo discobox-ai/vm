@@ -1,8 +1,6 @@
 package archil
 
 import (
-	"bufio"
-	"bytes"
 	"cmp"
 	"context"
 	"crypto/rand"
@@ -1461,14 +1459,14 @@ func runCommand(ctx context.Context, req startRequest, root, hostname string, la
 	case len(argv) == 2 && argv[0] == "systemctl" && argv[1] == "is-system-running":
 		_, _ = io.WriteString(stdout, "starting\n")
 		return 1, nil
-	case isScript(argv, copyin.Script):
+	case isScript(argv, machine.CopyInScript):
 		if err := copyin.Unpack(stdin, arg()); err != nil {
 			_, _ = io.WriteString(stderr, err.Error())
 			return 2, nil
 		}
 		return 0, nil
-	case isScript(argv, copyOutScript):
-		return copyOut(arg(), stdin, stdout, stderr), nil
+	case isScript(argv, machine.CopyOutScript):
+		return copyin.Out(arg(), stdin, stdout, stderr), nil
 	}
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...) //nolint:gosec // G204: the test's own commands
 	cmd.Dir = guest.Resolve(root, dir)
@@ -1485,33 +1483,4 @@ func runCommand(ctx context.Context, req startRequest, root, hostname string, la
 		return exitErr.ExitCode(), nil
 	}
 	return 0, err
-}
-
-// copyOut plays copyOutScript: R once the path is tarred, then a chunk for
-// each count stdin asks for, a short one last.
-func copyOut(path string, stdin io.Reader, stdout, stderr io.Writer) int {
-	if _, err := os.Lstat(path); err != nil {
-		_, _ = io.WriteString(stderr, err.Error())
-		return 1
-	}
-	var tarred bytes.Buffer
-	if err := guest.Pack(&tarred, path, false); err != nil {
-		_, _ = io.WriteString(stderr, err.Error())
-		return 2
-	}
-	_, _ = stdout.Write([]byte{copyOutReady})
-	asks := bufio.NewScanner(stdin)
-	for asks.Scan() {
-		count, err := strconv.Atoi(strings.TrimSpace(asks.Text()))
-		if err != nil {
-			return 2
-		}
-		chunk := tarred.Next(count)
-		_, _ = fmt.Fprintf(stdout, "%d\n", len(chunk))
-		_, _ = stdout.Write(chunk)
-		if len(chunk) < count {
-			return 0
-		}
-	}
-	return 0
 }

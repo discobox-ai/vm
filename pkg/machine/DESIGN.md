@@ -65,6 +65,7 @@ a `Capabilities` field, never a faked method:
 | install (`Install`: the OSes made from media) | windows: a retail ISO | darwin: an IPSW, or `latest` | **none** | **none** | **none** | the host's | **none** | **none** |
 | base (`Config.Base`: what a fresh VM starts from) | **none** | Linux: a guest image, `DefaultLinuxBase` by default | an image, boxd's default by default | an image; **none** unless configured | Linux: a guest image's libkrun kernel and root, `DefaultBase` by default | a name, `scratch` by default | an OCI image; Archil's default by default | an OCI image, pulled into the project once; Daytona's default image unless configured |
 | commit (`Commit`: `Driver.Commit` and `InstanceSpec.From`) | yes | yes | yes | yes | yes | yes, unless made with `NoCommit` (a test option) | yes | yes |
+| copy (`Copy`: `Guest.CopyTo` and `CopyFrom` meet the copy contract on their own) | yes, through the agent | yes, through the agent | **no**: the core copies over Exec | yes, through the agent | yes, through the agent | yes, through the agent | **no**: the core copies over Exec | **no**: the core copies over Exec |
 | sizes (`Definition.Sizes`: applies `InstanceSpec.CPUs` and `Memory`) | yes: the compute system's processors and memory, at every boot | yes: the configuration's CPU count and memory, at every boot | yes: `VmConfig` at create, and a boot resizes a machine of another size | yes: `docker update` (`NanoCpus`, `Memory`, no swap) before every start | yes: libkrun's vCPUs and memory, at every boot | yes: recorded at every boot (`fake.Size`) | yes: `vcpu_count` and `mem_size_mib` at create, and from a committed VM | yes: `cpu` and `cores_max`, `memory_mib` and `memory_max_mib`, at create; a copy keeps its source's |
 | a committed VM (`Commit`) | its record and disk, left in place | its record and bundle, left in place | a snapshot `dvm-<pool>--<name>`; the machine deleted | an image `disco-vm-vm:<pool>--<name>`; the container removed | its record and bundle, left in place | its record and tree, left in place | the stopped sandbox `dvm-<pool>--<name>`, nothing marks it committed | a fork of the stopped sandbox, labeled as the VM, the sandbox itself deleted (Daytona revokes no token, so old ones reach nothing) |
 | disks chain below the seam (`local.Hypervisor.Chains`) | yes: a copy is a differencing VHDX over the committed VM's | no | no | no | no: a reflink, else a sparse copy | no | yes: a copy forks the committed VM's sandbox, which Archil keeps while it has forks (`ErrInUse`) | no: a copy is a fork of the committed VM's disk, which stands on its own |
@@ -174,6 +175,40 @@ once the provider no longer has the VM. A driver that installs, or has no
 base, makes VMs only by copying, so reports `Commit`; `machinetest` asserts
 both. Every driver reports it today; fake's `NoCommit` is the one without,
 so the refusals, and the suite's paths that skip a commit, run on every OS.
+
+## Copy is a capability, and the core copies over exec for a driver without it
+
+`Capabilities.Copy` reports that a driver's `Guest.CopyTo` and `CopyFrom`
+meet the copy contract in `Guest`'s doc on their own: any directory, made,
+results the guest administrator's, the stream's modes and links, a
+directory already there keeping its mode, and no size a workspace would hit
+(ADR 26-12-10-283). It is reported, never probed. A driver without it
+returns `ErrUnsupported` from both and does nothing else, and one whose
+provider meets only part of the contract does not report it. hcs, vz,
+libkrun, docker, and fake copy through the agent and report it; archil,
+boxd, and daytona do not. A served client reports it where its server allows
+`copy`, whatever the served driver reports, since the server copies for it
+(`pkg/machine/served`).
+
+Every caller copies with `machine.CopyTo` and `CopyFrom` and its driver's
+capabilities: `disco-vm cp`, the engine's service file at every start
+(`guest.SetService`), `guest.Relay` (the shim's and served's), and
+`machinetest`. Without `Copy` they run the fallback (`copy.go`) over `Exec`,
+as root, in a Linux guest: a copy in spools the caller's tar on the host,
+sends its directories as a list that `CopyInScript` makes before `tar -x`
+sees the rest (ADR 26-12-03-849), and writes it 512 KiB at a time
+(`CopyChunk`); a copy out runs `CopyOutScript`, which tars the path into an
+unlinked file in `/var/tmp` and answers each count the host asks for with
+a chunk of at most that much, the host stopping at a short one, so no
+provider is sent output nobody asked for. Both ask for `ExactOutput`, so a
+provider that drops output fails them at once rather than leave the host
+waiting. Both scripts first check for their tools and exit
+`CopyMissingTools`, which the core reads as `ErrUnsupported` naming them. A
+copy out is bound to its context until its tar is read, and a reader that
+closes it early kills the process, unless the guest has sent its last
+chunk. An exec that fails with `ErrUnreachable` fails the copy with it, so
+the engine's start retries the service file. `pkg/machine/copyin` plays
+both scripts in Go for the fakes of the drivers without `Copy`.
 
 ## A driver's configuration is its own
 

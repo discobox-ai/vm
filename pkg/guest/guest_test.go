@@ -182,7 +182,7 @@ func TestRelay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := &http.Server{Handler: Relay(agent), ReadHeaderTimeout: 5 * time.Second}
+	server := &http.Server{Handler: Relay(agent, machine.Capabilities{Copy: true}), ReadHeaderTimeout: 5 * time.Second}
 	go func() { _ = server.Serve(l) }()
 	t.Cleanup(func() { _ = server.Close() })
 	client := NewClient(func(ctx context.Context) (net.Conn, error) {

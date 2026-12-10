@@ -164,7 +164,7 @@ func TestSystemdInAContainer(t *testing.T) {
 		if err := tw.Close(); err != nil {
 			t.Fatal(err)
 		}
-		if err := m.CopyTo(ctx, dir, &b); err != nil {
+		if err := machine.CopyTo(ctx, machine.Capabilities{}, m, dir, &b); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -519,9 +519,9 @@ func TestAGuestOperationWithoutSystemdIsAnError(t *testing.T) {
 			}
 			return err
 		},
-		"copy to": func() error { return m.CopyTo(ctx, "/scratch", bytes.NewReader(nil)) },
+		"copy to": func() error { return machine.CopyTo(ctx, machine.Capabilities{}, m, "/scratch", bytes.NewReader(nil)) },
 		"copy from": func() error {
-			r, err := m.CopyFrom(ctx, "/etc")
+			r, err := machine.CopyFrom(ctx, machine.Capabilities{}, m, "/etc")
 			if err == nil {
 				_ = r.Close()
 			}

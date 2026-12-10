@@ -67,13 +67,14 @@ machines and snapshots (the root
   process whose environment or argv holds `DISCO_VM_EXEC=TOKEN` as a whole
   word until a pass of `/proc` finds none (exit 0), or gives up after about
   ten seconds (exit 3, since sudo and sh exit 1 for their own failures).
-  Close is nil on 0 alone. The driver's own boot, settle and shutdown
-  commands, and a copy out, whose reader stops at the tar's end before the
-  stream ends, only cancel their stream (`abandon`).
-  A copy in is `copyin.Script` reading what `copyin.Stream` made of the
-  caller's tar (ADR 26-12-03-849), and a copy out writes one ready
-  byte once it has found the path and then `tar -c`, so a missing path is an
-  error, not an empty tar. Info is `uname -m` and `hostname`. Boot and
+  Close is nil on 0 alone, and an exited process is not looked for. The
+  driver's own boot, settle and shutdown commands only cancel their stream
+  (`abandon`). boxd has no copy of its own and does not report
+  `Capabilities.Copy`: `CopyTo` and `CopyFrom` are `ErrUnsupported`, and
+  the core copies over Exec (ADR 26-12-10-283), a copy out a 512 KiB chunk
+  at a time from a tar spooled in the guest's `/var/tmp`. boxd's stream
+  never drops output, so `ExactOutput` needs nothing of it. Info is
+  `uname -m` and `hostname`. Boot and
   Start return once boxd says the machine is `running`, and wait for
   nothing in the guest. boxd holds an Exec sent while the guest
   boots until it answers; one boxd answers `Unavailable` before the guest
