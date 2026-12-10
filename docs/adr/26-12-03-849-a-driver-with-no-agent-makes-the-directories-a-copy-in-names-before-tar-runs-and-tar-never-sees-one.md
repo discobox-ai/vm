@@ -1,6 +1,8 @@
 # 26-12-03-849 — A driver with no agent makes the directories a copy in names before tar runs, and tar never sees one
 
-- **Status**: Proposed
+- **Status**: Proposed (its copy in run by each driver with no agent
+  superseded by
+  [26-12-10-283](26-12-10-283-copy-is-a-capability-and-the-core-copies-over-exec-for-a-driver-without-it.md))
 - **Date**: 2026-12-03
 
 ## Context

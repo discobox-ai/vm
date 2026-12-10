@@ -7,7 +7,9 @@
   superseded by [26-11-20-447](26-11-20-447-an-archil-guest-runs-systemd-which-the-driver-has-archils-supervisor-start-and-every-guest-operation-enters.md);
   its Attach of a sandbox Archil paused, read as running and resumed by
   its first exec or copy, superseded by [26-11-21-438](26-11-21-438-a-driver-can-pause-a-running-machine-whole-and-start-resumes-it.md);
-  §4's exec with the request's terminal superseded by [26-12-03-648](26-12-03-648-exec-has-no-terminal.md))
+  §4's exec with the request's terminal superseded by [26-12-03-648](26-12-03-648-exec-has-no-terminal.md);
+  its copies as tar over a process the driver runs superseded by
+  [26-12-10-283](26-12-10-283-copy-is-a-capability-and-the-core-copies-over-exec-for-a-driver-without-it.md))
 - **Date**: 2026-11-03
 
 Accepted by the owner by merging #51, 2026-11-03.
