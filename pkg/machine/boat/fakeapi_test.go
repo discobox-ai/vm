@@ -92,6 +92,9 @@ type fakeAPI struct {
 	// ignoreNetwork takes a policy on create, fork and PUT and keeps the
 	// sandbox's as it was, as a Boat that dropped the field would.
 	ignoreNetwork bool
+	// forkDropsPolicy makes a fork sent no policy leave its source's
+	// behind, which Boat doesn't do.
+	forkDropsPolicy bool
 	// noNetworkWrite refuses every policy sent, as Boat does a key without
 	// network.write.
 	noNetworkWrite bool
@@ -829,7 +832,7 @@ func (f *fakeAPI) forkSandbox(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Network != nil && !f.ignoreNetwork {
 		s.net.set(req.Network, true)
-	} else if src.net.own {
+	} else if src.net.own && !f.forkDropsPolicy {
 		s.net.set(&networkPolicy{Mode: src.net.mode, Allow: src.net.allow}, true)
 	}
 	f.sandboxes = append(f.sandboxes, s)

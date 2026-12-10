@@ -101,13 +101,14 @@ func canonical(entries []string) []string {
 }
 
 // holds is whether the policy Boat reports is the fence asked. No fence
-// (nil) is the provider's default: whatever the sandbox's environment
-// applies, which may be a policy of its own, so long as the sandbox holds
-// none of its own. A fence is the sandbox's own policy: deny for an empty
-// fence, allow with the same entries for any other.
+// (nil) is the provider's default, whatever the sandbox's environment
+// applies, or an open policy of the sandbox's own (set on Boat to lift an
+// environment's from one VM), which limits nothing. A fence is the
+// sandbox's own policy: deny for an empty fence, allow with the same
+// entries for any other.
 func holds(n sandboxNetwork, want *machine.Egress) bool {
 	if want == nil {
-		return !n.own()
+		return !n.own() || n.Mode == netOpen
 	}
 	if !n.own() {
 		return false

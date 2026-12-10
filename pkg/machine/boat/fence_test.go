@@ -144,7 +144,6 @@ func TestSetEgressRunningAndStopped(t *testing.T) {
 	}
 }
 
-// A committed VM holds no fence, and a VM made from it holds its own
 // A commit writes no policy: the committed VM keeps the VM's fence, and a
 // copy holds its own spec's, or none (sent environment, since the
 // committed VM holds a fence of its own).
@@ -523,5 +522,83 @@ func stop(ctx context.Context, t *testing.T, d *Driver, inst machine.Instance) {
 	}
 	if err := m.Kill(ctx); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// setOwnPolicy gives the sandbox id a policy of its own, as one set on
+// Boat outside the driver.
+func (f *fakeAPI) setOwnPolicy(id string, p networkPolicy) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, s := range f.sandboxes {
+		if s.id == id {
+			s.net.set(&p, up(s.state))
+			s.net.stale, s.net.pendingReads = false, 0
+		}
+	}
+}
+
+// From the third review: an open policy of a VM's own, set on Boat to
+// lift its environment's from that VM, limits nothing, so the VM reads
+// unfenced, starts and commits; a copy of it is sent environment and
+// follows its environment again.
+func TestAVMsOwnOpenPolicyIsNoFence(t *testing.T) {
+	if testing.Short() {
+		t.Skip("boots the fake's guests")
+	}
+	f, d := fencedDriver(t)
+	f.mu.Lock()
+	f.envPolicy = &networkPolicy{Mode: netDeny}
+	f.mu.Unlock()
+	ctx := context.Background()
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "vm"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.setOwnPolicy(inst.ID, networkPolicy{Mode: netOpen})
+	if got, err := d.Instance(ctx, "vm"); err != nil || got.Egress != nil {
+		t.Fatalf("a VM with its own open policy reads %+v: %v, want unfenced", got.Egress, err)
+	}
+	if _, err := d.Start(ctx, inst, machine.BootOptions{}); err != nil {
+		t.Fatalf("start with its own open policy: %v", err)
+	}
+	stop(ctx, t, d, inst)
+	committed, err := d.Commit(ctx, inst)
+	if err != nil {
+		t.Fatalf("commit with its own open policy: %v", err)
+	}
+	cp, err := d.Create(ctx, machine.InstanceSpec{Name: "copy", From: &committed})
+	if err != nil {
+		t.Fatalf("a copy of a VM with its own open policy: %v", err)
+	}
+	if n := f.netOf(cp.ID); n.own {
+		t.Fatalf("the copy kept a policy of its own %+v, want its environment's", n)
+	}
+	if !(sandboxNetwork{Mode: netAllow, Allow: []string{"x"}, Source: "elsewhere"}).own() {
+		t.Error("a limiting policy of an unknown source read as another's")
+	}
+}
+
+// From the third review: a commit whose fork didn't keep the VM's fence
+// is undone, and the VM keeps its sandbox and its fence.
+func TestACommitRefusesAForkThatLostTheFence(t *testing.T) {
+	if testing.Short() {
+		t.Skip("boots the fake's guests")
+	}
+	f, d := fencedDriver(t)
+	ctx := context.Background()
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "vm", Egress: &machine.Egress{Allow: []string{"example.com"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	f.forkDropsPolicy = true
+	f.mu.Unlock()
+	if _, err := d.Commit(ctx, inst); err == nil {
+		t.Fatal("a commit whose fork lost the fence succeeded")
+	}
+	got, err := d.Instance(ctx, "vm")
+	if err != nil || got.ID != inst.ID || got.Egress == nil || !slices.Equal(got.Egress.Allow, []string{"example.com"}) {
+		t.Fatalf("after the refused commit the VM is %+v: %v, want its sandbox %s and its fence", got, err, inst.ID)
 	}
 }
