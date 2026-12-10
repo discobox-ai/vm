@@ -65,3 +65,10 @@
   leave a VM unfenced that reads as made.
   (PR #304 review; `TestOnlyEnforcedCountsForAFence`,
   `TestAPolicyNotTheFenceAskedIsRefused`.)
+- **No fence is the environment's policy, never a demand for open.** A
+  sandbox sent no policy, or `environment`, follows its environment's,
+  which may limit it: the read-back for no fence accepts any policy that
+  isn't the sandbox's own (Boat's `source`), and waits for it like a
+  fence. A VM reports only its own policy as its fence.
+  (PR #304's second review: an unfenced copy failed where the environment
+  set a policy; `TestAnUnfencedVMFollowsItsEnvironmentsPolicy`.)

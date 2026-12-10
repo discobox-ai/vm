@@ -148,8 +148,10 @@ What the policy does, as seen on Boat on Dec 9, 2026:
   that leaves the fork the VM leaves it fenced. A VM made from a committed
   VM is sent its own spec's fence, or, where it has none and the
   committed VM holds one, its environment's (open).
-- Only Boat's `enforced` counts for a fence, and its `none` for no fence;
-  any other status is waited out and then refused. The policy Boat
+- Only Boat's `enforced` counts for a policy that limits anything, and
+  its `none` for an open one; any other status, or a mode the driver
+  doesn't know, is refused. A VM with no fence follows its environment's
+  policy, if the account sets one, and reads unfenced. The policy Boat
   reports is compared with the one asked (entries in canonical form), and
   a create or a `SetEgress` that gets another fails; the create removes
   its sandbox.

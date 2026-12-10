@@ -287,7 +287,10 @@ func (d *Driver) create(ctx context.Context, spec machine.InstanceSpec, size str
 			if err != nil {
 				return machine.Instance{}, fmt.Errorf("boat: the fence of %s: %w", spec.From.Name, err)
 			}
-			if egressOf(srcNet) != nil {
+			// Only a policy of the committed VM's own is kept by a fork and
+			// must be replaced; one it follows from its environment, the
+			// copy follows too.
+			if fenceOf(srcNet) != nil {
 				if !d.fences {
 					return machine.Instance{}, fmt.Errorf("boat: %s holds a fence (Boat's network policy), which a copy would keep, and networkControls is off to remove it: %w", spec.From.Name, machine.ErrUnsupported)
 				}
@@ -895,9 +898,17 @@ func (d *Driver) Commit(ctx context.Context, inst machine.Instance) (machine.Ins
 	// keeps it for good: a commit cut short may leave the fork the VM, which
 	// must not then be open. No policy is written, so a commit needs neither
 	// network.write nor Boat's plan. A VM made from the committed VM is sent
-	// its own spec's fence, or, where it has none, its environment's
-	// (create).
+	// its own spec's fence; one with none is sent environment only where
+	// the committed VM holds a fence of its own, and otherwise nothing
+	// (create). Before the old sandbox goes, the fork is read to hold the
+	// VM's fence (sameFence).
 	if err := d.waitListed(ctx, inst.Name, id, true); err != nil {
+		return undo(err)
+	}
+	// The fork becomes the VM once the old sandbox goes, so it must hold
+	// the VM's fence first: read both, and keep the old one where they
+	// differ.
+	if err := d.sameFence(ctx, old.ID, id); err != nil {
 		return undo(err)
 	}
 	commitStep("before-delete", id)
@@ -936,6 +947,23 @@ func (d *Driver) Commit(ctx context.Context, inst machine.Instance) (machine.Ins
 		}
 	}
 	return d.fenced(ctx, d.instance(inst.Name, vm))
+}
+
+// sameFence is nil where sandbox b holds the fence sandbox a does, as Boat
+// reports both.
+func (d *Driver) sameFence(ctx context.Context, a, b string) error {
+	na, err := d.api.network(ctx, a)
+	if err != nil {
+		return fmt.Errorf("the fence of sandbox %s: %w", a, err)
+	}
+	nb, err := d.api.network(ctx, b)
+	if err != nil {
+		return fmt.Errorf("the fence of sandbox %s: %w", b, err)
+	}
+	if !holds(nb, fenceOf(na)) {
+		return fmt.Errorf("its fork %s holds the policy %s %v (%s), not the VM's %s %v (%s)", b, nb.Mode, nb.Allow, nb.Source, na.Mode, na.Allow, na.Source)
+	}
+	return nil
 }
 
 // commitStep is called at a step of a commit with its fork's ID; a test

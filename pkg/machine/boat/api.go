@@ -702,6 +702,24 @@ type sandboxNetwork struct {
 	Mode   string   `json:"mode"`
 	Allow  []string `json:"allow"`
 	Status string   `json:"status"`
+	// Source is where the policy comes from: the sandbox's own
+	// (netSourceSandbox), or its environment's or Boat's default, which a
+	// sandbox sent no policy, or environment, follows.
+	Source string `json:"source"`
+}
+
+// netSourceSandbox is a policy a sandbox holds of its own, as against one
+// it follows from its environment.
+const netSourceSandbox = "sandbox"
+
+// own is whether the policy is the sandbox's own: one Boat reports without
+// a source is taken for its own where it limits anything, so a fence is
+// never mistaken for an environment's.
+func (n sandboxNetwork) own() bool {
+	if n.Source == "" {
+		return n.Mode != netOpen
+	}
+	return n.Source == netSourceSandbox
 }
 
 // network reads a sandbox's policy (GET /sandboxes/{id}/network).

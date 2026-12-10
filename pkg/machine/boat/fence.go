@@ -64,6 +64,20 @@ func checkFence(e *machine.Egress) error {
 	return nil
 }
 
+// fenceOf is the fence a sandbox holds as its own: none where it follows
+// its environment's policy, whatever that is, since a VM's fence is its
+// spec's (InstanceSpec.Egress), never its environment's.
+func fenceOf(n sandboxNetwork) *machine.Egress {
+	if !n.own() {
+		return nil
+	}
+	return egressOf(n)
+}
+
+// knownMode is a mode Boat reports (SandboxNetwork.mode). Any other is
+// refused, never read as unfenced.
+func knownMode(m string) bool { return m == netOpen || m == netDeny || m == netAllow }
+
 // canonical is a fence's entries as Boat keeps them, to compare what was
 // asked with what Boat reports: hosts lowercase without a final dot,
 // addresses and ranges in their canonical form, sorted, each once.
@@ -74,7 +88,11 @@ func canonical(entries []string) []string {
 		if a, err := netip.ParseAddr(e); err == nil {
 			e = a.String()
 		} else if p, err := netip.ParsePrefix(e); err == nil {
-			e = p.Masked().String()
+			if p.IsSingleIP() {
+				e = p.Addr().String()
+			} else {
+				e = p.Masked().String()
+			}
 		}
 		out = append(out, e)
 	}
@@ -82,18 +100,22 @@ func canonical(entries []string) []string {
 	return slices.Compact(out)
 }
 
-// holds is whether the policy Boat reports is the fence asked: open for
-// none, deny for an empty fence, allow with the same entries for any
-// other.
+// holds is whether the policy Boat reports is the fence asked. No fence
+// (nil) is the provider's default: whatever the sandbox's environment
+// applies, which may be a policy of its own, so long as the sandbox holds
+// none of its own. A fence is the sandbox's own policy: deny for an empty
+// fence, allow with the same entries for any other.
 func holds(n sandboxNetwork, want *machine.Egress) bool {
-	got := egressOf(n)
-	switch {
-	case want == nil || got == nil:
-		return want == nil && got == nil && n.Mode == netOpen
-	case len(want.Allow) == 0 || len(got.Allow) == 0:
-		return n.Mode == netDeny && len(want.Allow) == 0
+	if want == nil {
+		return !n.own()
 	}
-	return n.Mode == netAllow && slices.Equal(canonical(got.Allow), canonical(want.Allow))
+	if !n.own() {
+		return false
+	}
+	if len(want.Allow) == 0 {
+		return n.Mode == netDeny
+	}
+	return n.Mode == netAllow && slices.Equal(canonical(n.Allow), canonical(want.Allow))
 }
 
 // enforced waits until a running sandbox's host enforces the fence want,
@@ -104,14 +126,19 @@ func holds(n sandboxNetwork, want *machine.Egress) bool {
 func (d *Driver) enforced(ctx context.Context, id string, want *machine.Egress) (sandboxNetwork, error) {
 	ctx, cancel := context.WithTimeout(ctx, fenceLimit)
 	defer cancel()
-	ready := netEnforced
-	if want == nil {
-		ready = netNone
-	}
 	for {
 		n, err := d.api.network(ctx, id)
+		if err == nil && !knownMode(n.Mode) {
+			return n, fmt.Errorf("boat: sandbox %s holds a policy of mode %q, which the driver doesn't know", id, n.Mode)
+		}
 		if err == nil && !holds(n, want) {
-			return n, fmt.Errorf("boat: sandbox %s holds the policy %s %v, not the fence asked", id, n.Mode, n.Allow)
+			return n, fmt.Errorf("boat: sandbox %s holds the policy %s %v (%s), not the fence asked", id, n.Mode, n.Allow, n.Source)
+		}
+		// A policy that limits anything counts once enforced; an open one,
+		// which Boat has nothing to enforce for, reads none.
+		ready := netEnforced
+		if n.Mode == netOpen {
+			ready = netNone
 		}
 		if err == nil && n.Status == ready {
 			return n, nil
@@ -135,7 +162,7 @@ func (d *Driver) enforcedAsSaved(ctx context.Context, id string) error {
 	if err != nil {
 		return fmt.Errorf("boat: the fence of sandbox %s: %w", id, err)
 	}
-	_, err = d.enforced(ctx, id, egressOf(n))
+	_, err = d.enforced(ctx, id, fenceOf(n))
 	return err
 }
 
@@ -145,10 +172,13 @@ func (d *Driver) enforcedAsSaved(ctx context.Context, id string) error {
 // is fenced, nor fenced while it is not.
 func (d *Driver) fenced(ctx context.Context, inst machine.Instance) (machine.Instance, error) {
 	n, err := d.api.network(ctx, inst.ID)
+	if err == nil && !knownMode(n.Mode) {
+		err = fmt.Errorf("a policy of mode %q, which the driver doesn't know", n.Mode)
+	}
 	if err != nil {
 		return inst, fmt.Errorf("boat: the fence of %s: %w", inst.Name, err)
 	}
-	inst.Egress = egressOf(n)
+	inst.Egress = fenceOf(n)
 	return inst, nil
 }
 
