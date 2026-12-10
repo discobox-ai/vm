@@ -20,7 +20,8 @@ import (
 // offline, with placeholder config and a dialer that refuses and counts
 // every connection, and asks it for what its Capabilities say it can't
 // do: a commit, an upgrade or a copy without Commit, an install without
-// Install, a window without View, each fence it doesn't hold (create and
+// Install or of a guest OS it doesn't list, a key without KeysIssue (which
+// answers ErrNoKey or ErrCannotIssue), a window without View, each fence it doesn't hold (create and
 // SetEgress, each on its own), a credential without one, Reach without Members, networks,
 // a display, a bare machine it can't strip, a forward without Ports,
 // another pool's VM or forward without AcrossPools (no driver today lacks
@@ -29,10 +30,11 @@ import (
 // ErrUnsupported without a connection, so a driver can't take what its
 // Capabilities leave out, unseen without a provider account. The other
 // way, a driver that declares a capability and still refuses it, is
-// machinetest's to find. A create carries a committed VM to copy where the
-// driver commits, so a driver with no base, hcs, answers for the refusal
-// asked and not for the missing base. Only Pause and Machine.Dial, which
-// need a running machine, are left to machinetest.
+// machinetest's to find. Each create refusal is asked both ways: fresh
+// where the driver has a base (hcs has none, so it would refuse for the
+// missing base and prove nothing), and as a copy of a committed VM where
+// it commits. Only Pause and Machine.Dial, which need a running machine,
+// are left to machinetest.
 func TestEveryDriverRefusesWhatItDoesNotDeclare(t *testing.T) {
 	for _, name := range machine.Names() {
 		t.Run(name, func(t *testing.T) { refusals(t, name, nil) })
@@ -48,6 +50,10 @@ func refusals(t *testing.T, name string, values map[string]string) {
 	t.Helper()
 	d, dials := offline(t, name, values)
 	caps := d.Capabilities()
+	def, err := machine.DefinitionOf(name)
+	if err != nil {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	inst := machine.Instance{ID: "id-x", Name: "vm", Pool: "p", GuestOS: machine.Linux}
@@ -61,11 +67,15 @@ func refusals(t *testing.T, name string, values map[string]string) {
 	create := func(what string, spec machine.InstanceSpec) {
 		t.Helper()
 		spec.Name = "vm"
-		if caps.Commit && spec.From == nil {
-			spec.From = &committed
+		if spec.From != nil || def.TakesBase() {
+			_, err := d.Create(ctx, spec)
+			refused(what, err)
 		}
-		_, err := d.Create(ctx, spec)
-		refused(what, err)
+		if spec.From == nil && caps.Commit {
+			spec.From = &committed
+			_, err := d.Create(ctx, spec)
+			refused(what+", as a copy", err)
+		}
 	}
 	if !caps.Commit {
 		_, err := d.Commit(ctx, inst)
@@ -77,6 +87,18 @@ func refusals(t *testing.T, name string, values map[string]string) {
 	if len(caps.Install) == 0 {
 		_, err := d.Install(ctx, machine.InstallSpec{GuestOS: machine.Linux}, "vm")
 		refused("Install without Install", err)
+	}
+	for _, os := range []machine.OS{machine.Linux, machine.Windows, machine.Darwin} {
+		if len(caps.Install) > 0 && !caps.Installs(os) {
+			_, err := d.Install(ctx, machine.InstallSpec{GuestOS: os}, "vm")
+			refused(fmt.Sprintf("Install of %s, which Install doesn't list", os), err)
+		}
+	}
+	if caps.Keys.Mode != machine.KeysIssue {
+		_, err := d.IssueKey(ctx, machine.IssueRequest{Name: "k", TTL: time.Hour})
+		if !errors.Is(err, machine.ErrNoKey) && !errors.Is(err, machine.ErrCannotIssue) {
+			t.Errorf("IssueKey without KeysIssue: %v, want ErrNoKey or ErrCannotIssue", err)
+		}
 	}
 	if !caps.View {
 		refused("View without View", d.View(ctx, inst, "t"))
