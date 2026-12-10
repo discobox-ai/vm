@@ -528,52 +528,65 @@ func TestExecCloseSaysWhetherTheProcessIsGone(t *testing.T) {
 	f.refuseSignal.Store(false)
 }
 
-// TestAProcessTheFakeEndsWithItsStdinOpenEnds: a process the fake ends
-// (halt, as a stop or the test's cleanup does) while its stdin is open
-// ends, though nothing ever closed its stdin. Before, its command's Wait
-// waited on a stdin copy no kill could end, so the process never ended,
-// and the cleanup's server Close hung on its log stream (vm#322).
+// TestAProcessTheFakeEndsWithItsStdinOpenEnds: a running process the fake
+// ends (halt, as a stop or the test's cleanup does) while its stdin is open
+// ends, signaled, though nothing ever closed its stdin. Before, its
+// command's Wait waited on a stdin copy no kill could end, so the process
+// never ended, and the cleanup's server Close hung on its log stream
+// (vm#322). The halt waits until the command prints, so it can't get in
+// before the command (and its stdin copy) starts.
 func TestAProcessTheFakeEndsWithItsStdinOpenEnds(t *testing.T) {
 	f, d, inst := startedVM(t)
 	m, err := d.Attach(t.Context(), inst)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.Exec(t.Context(), machine.ExecRequest{Argv: []string{"sleep", "30"}}); err != nil {
+	if _, err := m.Exec(t.Context(), machine.ExecRequest{Argv: []string{"sh", "-c", "echo up; exec sleep 30"}}); err != nil {
 		t.Fatal(err)
 	}
-	f.mu.Lock()
-	var running []*fakeProc
-	for _, p := range f.procs {
-		p.mu.Lock()
-		if !p.done && p.id != "p_systemd" {
-			running = append(running, p)
+	var proc *fakeProc
+	up := time.Now().Add(10 * time.Second)
+	for proc == nil && time.Now().Before(up) {
+		f.mu.Lock()
+		for _, p := range f.procs {
+			p.mu.Lock()
+			for _, fr := range p.frames {
+				if fr.channel == "stdout" && bytes.Contains(fr.data, []byte("up\n")) {
+					proc = p
+				}
+			}
+			p.mu.Unlock()
 		}
-		p.mu.Unlock()
+		f.mu.Unlock()
+		time.Sleep(10 * time.Millisecond)
 	}
+	if proc == nil {
+		t.Fatal("the command did not start within 10s")
+	}
+	f.mu.Lock()
 	for _, s := range f.sandboxes {
-		if s.id == inst.ID {
+		if s.id == proc.sandbox {
 			f.halt(s)
 		}
 	}
 	f.mu.Unlock()
-	if len(running) == 0 {
-		t.Fatal("no running process to end")
-	}
-	for _, p := range running {
-		ended := make(chan struct{})
-		go func() {
-			p.mu.Lock()
-			for !p.done {
-				p.cond.Wait()
-			}
-			p.mu.Unlock()
-			close(ended)
-		}()
-		select {
-		case <-ended:
-		case <-time.After(10 * time.Second):
-			t.Fatalf("%s did not end within 10s of the fake ending it", p.id)
+	ended := make(chan struct{})
+	go func() {
+		proc.mu.Lock()
+		for !proc.done {
+			proc.cond.Wait()
 		}
+		proc.mu.Unlock()
+		close(ended)
+	}()
+	select {
+	case <-ended:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("%s did not end within 10s of the fake ending it", proc.id)
+	}
+	proc.mu.Lock()
+	defer proc.mu.Unlock()
+	if proc.reason != "signaled" {
+		t.Errorf("%s ended %s (code %d), want signaled by the halt", proc.id, proc.reason, proc.code)
 	}
 }

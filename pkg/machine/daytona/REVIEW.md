@@ -114,3 +114,12 @@ version's.
   copies, and Info in Go, so the scripts themselves run only against
   Daytona. They are archil's, which archil's container test runs in a real
   guest.
+- **The fake ends a process by canceling it and closing its stdin pipe,
+  never by cancel alone** (`fakeProc.kill`). `exec.Cmd.Wait`, even after
+  `WaitDelay`, waits for the copy of a stdin that isn't a file, and that
+  copy reads the fake's `io.Pipe` until the pipe is closed. A cancel-only
+  halt left a process running with the client's stdin open, and the
+  cleanup's server Close hung on its log stream until the package timed
+  out (vm#322). A test that ends a fake process waits until the command
+  has started (it prints), so the end can't get in before the stdin copy
+  exists (`TestAProcessTheFakeEndsWithItsStdinOpenEnds`).
