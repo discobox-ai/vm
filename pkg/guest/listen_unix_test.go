@@ -3,6 +3,7 @@
 package guest
 
 import (
+	"errors"
 	"net"
 	"os"
 	"testing"
@@ -10,12 +11,17 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// A signal interrupts a vsock accept with EINTR, which Accept answers by
-// accepting again: returned, it ends http.Server.Serve, and the agent with it.
-func TestVsockAcceptRetriesAnInterruptedAccept(t *testing.T) {
-	// A Unix socket stands in for the listener's: no host these tests run on
-	// need have vsock.
-	path := t.TempDir() + "/s"
+// unixAsVsock is a vsockListener on a Unix socket, which stands in for a
+// vsock one: no host these tests run on need have vsock. A client dials path.
+func unixAsVsock(t *testing.T) (listener *vsockListener, path string) {
+	t.Helper()
+	// Not t.TempDir, whose path is too long for a Unix socket on macOS.
+	dir, err := os.MkdirTemp("", "s")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	path = dir + "/s"
 	fd, err := unix.Socket(unix.AF_UNIX, unix.SOCK_STREAM, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -30,11 +36,18 @@ func TestVsockAcceptRetriesAnInterruptedAccept(t *testing.T) {
 		t.Fatal(err)
 	}
 	file := os.NewFile(uintptr(fd), "listener")
-	defer file.Close()
+	t.Cleanup(func() { _ = file.Close() })
 	raw, err := file.SyscallConn()
 	if err != nil {
 		t.Fatal(err)
 	}
+	return &vsockListener{file: file, raw: raw}, path
+}
+
+// A signal interrupts a vsock accept with EINTR, which Accept answers by
+// accepting again: returned, it ends http.Server.Serve, and the agent with it.
+func TestVsockAcceptRetriesAnInterruptedAccept(t *testing.T) {
+	listener, path := unixAsVsock(t)
 	interrupted := 0
 	orig := acceptSocket
 	t.Cleanup(func() { acceptSocket = orig })
@@ -51,13 +64,36 @@ func TestVsockAcceptRetriesAnInterruptedAccept(t *testing.T) {
 	}
 	defer client.Close()
 
-	conn, err := (&vsockListener{file: file, raw: raw}).Accept()
+	conn, err := listener.Accept()
 	if err != nil {
 		t.Fatalf("Accept after %d interruptions: %v", interrupted, err)
 	}
 	_ = conn.Close()
 	if interrupted != 2 {
 		t.Fatalf("accept was interrupted %d times, want 2", interrupted)
+	}
+}
+
+// An accept that fails for a moment is temporary to http.Server.Serve, which
+// accepts again only for a net.Error that says so, and else ends.
+func TestVsockAcceptFailureThatPassesIsTemporary(t *testing.T) {
+	listener, path := unixAsVsock(t)
+	orig := acceptSocket
+	t.Cleanup(func() { acceptSocket = orig })
+	acceptSocket = func(int) (int, unix.Sockaddr, error) { return -1, nil, unix.EMFILE }
+	client, err := (&net.Dialer{}).DialContext(t.Context(), "unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	_, err = listener.Accept()
+	netErr, ok := err.(net.Error)   //nolint:errorlint // Serve asserts, and does not unwrap
+	if !ok || !netErr.Temporary() { //nolint:staticcheck // what Serve calls
+		t.Fatalf("Accept: %#v, want a temporary net.Error", err)
+	}
+	if !errors.Is(err, unix.EMFILE) {
+		t.Fatalf("Accept: %v, want EMFILE", err)
 	}
 }
 

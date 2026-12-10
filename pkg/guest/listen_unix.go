@@ -52,8 +52,9 @@ func listenVsock(port uint32) (net.Listener, error) {
 //
 // Linux's AF_VSOCK answers EINTR from either whenever a signal is pending, a
 // non-blocking accept with nothing queued included, and SA_RESTART does not
-// restart it. The agent takes SIGCHLD from what it execs, and SIGURG from Go's
-// preemption, so both are called again, as package net does for its sockets.
+// restart it. Every Go process takes SIGURG from the runtime's preemption, and
+// the agent SIGCHLD from what it execs, so both are called again, as package
+// net does for its sockets.
 var (
 	acceptSocket  = unix.Accept
 	connectSocket = unix.Connect
@@ -123,7 +124,9 @@ func (l *vsockListener) Accept() (net.Conn, error) {
 		return nil, rerr
 	}
 	if err != nil {
-		return nil, fmt.Errorf("vsock: accept: %w", err)
+		// A *net.OpError, as package net returns, so that http.Server.Serve
+		// sees a passing failure (EMFILE) as one and accepts again.
+		return nil, &net.OpError{Op: "accept", Net: "vsock", Addr: l.addr, Err: os.NewSyscallError("accept", err)}
 	}
 	if err := unix.SetNonblock(nfd, true); err != nil {
 		_ = unix.Close(nfd)
