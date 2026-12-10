@@ -103,13 +103,19 @@ type Config struct {
 	// after a commit, of a machine still there, is the one that tells; a
 	// stand-in that keeps a deleted machine's credentials tells both.
 	Credentials func(ctx context.Context, inst machine.Instance) ([]string, error)
-	// GoneStatus is what a committed VM's URL answers a credential from
-	// before the commit, on a driver whose commit leaves that credential's
-	// machine gone, since its provider revokes no credential it signed
-	// (daytona: the commit forks the stopped machine and deletes it, and
-	// its provider answers 404 for a machine gone). Zero is 401, refused.
-	// Either way the request never reaches the guest.
-	GoneStatus int
+	// URLRefusalStatus is what the provider's edge answers, besides 401 and
+	// 403, to a URL that holds a token it does not honor: a wrong one, or
+	// one of a machine gone (Daytona's 404). A URL as given must not answer
+	// it, so a guest's own answer of that status never passes for the
+	// edge's. Zero takes none. It says nothing of a credential in a header.
+	URLRefusalStatus int
+	// URLRemovedStatus is what the edge answers, in place of
+	// URLRefusalStatus, to a URL whose token is removed rather than wrong,
+	// where that leaves a hostname the edge fails on instead (Daytona's
+	// 502). A guest with nothing listening may answer a URL as given the
+	// same, so the driver's own tests show the guest never sees it. Zero
+	// is as for a wrong token.
+	URLRemovedStatus int
 	// HostGuest, when set, says why the guest is no machine of its own: a
 	// stand-in whose guest is this host's process, on its network and its
 	// mounts. The suite then looks from inside it for nothing only a machine
@@ -815,7 +821,7 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 			}
 			if reach {
 				for _, u := range urls {
-					refused(ctx, t, cfg.URLClient, again.Credential.InURL(), "with a credential revoked by its ID", u, again.Credential)
+					refused(ctx, t, cfg, again.Credential.InURL(), "with a credential revoked by its ID", u, again.Credential)
 				}
 			}
 		}
@@ -824,14 +830,14 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 				if cred.InURL() {
 					// The token is the URL's: a request with a wrong one
 					// is refused, and so is the URL with it removed.
-					refused(ctx, t, cfg.URLClient, true, "with a wrong token in it", withToken(u, cred.Token, wrongToken(cred.Token)), nil)
-					refused(ctx, t, cfg.URLClient, true, "with its token removed", withToken(u, cred.Token, ""), nil)
+					refused(ctx, t, cfg, true, "with a wrong token in it", withToken(u, cred.Token, wrongToken(cred.Token)), nil)
+					refused(ctx, t, cfg.removed(), true, "with its token removed", withToken(u, cred.Token, ""), nil)
 				} else {
 					for _, c := range []*machine.Credential{nil, {Header: cred.Header, Token: "not-" + cred.Token}} {
-						refused(ctx, t, cfg.URLClient, false, fmt.Sprintf("with credential %v", c != nil), u, c)
+						refused(ctx, t, cfg, false, fmt.Sprintf("with credential %v", c != nil), u, c)
 					}
 				}
-				if code, err := urlStatus(ctx, cfg.URLClient, u, cred); err != nil || code == http.StatusUnauthorized || cred.InURL() && code == http.StatusForbidden {
+				if code, err := urlStatus(ctx, cfg.URLClient, u, cred); err != nil || code == http.StatusUnauthorized || cred.InURL() && (code == http.StatusForbidden || code == cfg.URLRefusalStatus) {
 					// err names the URL, which holds the token where it is
 					// the URL's.
 					t.Fatalf("GET %s with its credential: %d (failed to connect: %v)", redactURL(u, cred), code, err != nil)
@@ -849,9 +855,9 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 		if reach {
 			for _, u := range urls {
 				if cred.InURL() {
-					refused(ctx, t, cfg.URLClient, true, "of a stopped instance, with a wrong token in it", withToken(u, cred.Token, wrongToken(cred.Token)), nil)
+					refused(ctx, t, cfg, true, "of a stopped instance, with a wrong token in it", withToken(u, cred.Token, wrongToken(cred.Token)), nil)
 				} else {
-					refused(ctx, t, cfg.URLClient, false, "of a stopped instance with no credential", u, nil)
+					refused(ctx, t, cfg, false, "of a stopped instance with no credential", u, nil)
 				}
 			}
 			time.Sleep(5 * time.Second)
@@ -875,16 +881,7 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 			none("once it is committed")
 			if reach {
 				for _, u := range urls {
-					// A header credential's provider may answer its gone
-					// VM otherwise than 401 (GoneStatus); a URL that holds
-					// the token is refused as any other.
-					if cfg.GoneStatus != 0 && !cred.InURL() {
-						if code, err := urlStatus(ctx, cfg.URLClient, u, cred); err != nil || code != cfg.GoneStatus {
-							t.Fatalf("GET %s of a committed VM with a credential from before: %d (failed to connect: %v), want %d", u, code, err != nil, cfg.GoneStatus)
-						}
-						continue
-					}
-					refused(ctx, t, cfg.URLClient, cred.InURL(), "of a committed VM with a credential from before", u, cred)
+					refused(ctx, t, cfg, cred.InURL(), "of a committed VM with a credential from before", u, cred)
 				}
 				time.Sleep(5 * time.Second)
 				stopped("once committed and asked for with an old credential")
@@ -1017,13 +1014,13 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 				t.Fatalf("a member's service: %v", err)
 			}
 			if svc.IngressURL != "" {
-				t.Fatalf("member %s has an ingress URL, %s: the internet reaches it", inst.Name, svc.IngressURL)
+				t.Fatalf("member %s has an ingress URL, %s: the internet reaches it", inst.Name, redactURL(svc.IngressURL, svc.Credential))
 			}
 			if c := svc.Credential; c != nil && !cfg.UnreachedIngress {
 				if c.InURL() {
-					refused(ctx, t, cfg.URLClient, true, fmt.Sprintf("of member %s with its token removed", inst.Name), withToken(svc.PoolURL, c.Token, ""), nil)
+					refused(ctx, t, cfg.removed(), true, fmt.Sprintf("of member %s with its token removed", inst.Name), withToken(svc.PoolURL, c.Token, ""), nil)
 				} else {
-					refused(ctx, t, cfg.URLClient, false, fmt.Sprintf("of member %s with no credential", inst.Name), svc.PoolURL, nil)
+					refused(ctx, t, cfg, false, fmt.Sprintf("of member %s with no credential", inst.Name), svc.PoolURL, nil)
 				}
 			}
 		}
@@ -1387,7 +1384,7 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 		}
 		service, err := driver.Service(ctx, inst)
 		if err != nil {
-			t.Fatalf("service of a running instance: %+v, %v", service, err)
+			t.Fatalf("service of a running instance: %s, %v", redactService(service), err)
 		}
 		checkServiceURLs(ctx, t, caps.URLs, service, !cfg.UnreachedIngress && !caps.URLs.Credential)
 		if err := m.Shutdown(ctx, false); err != nil {
@@ -1762,12 +1759,12 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 			t.Fatalf("service of a running instance: %v", err)
 		}
 		if service.IngressURL != "" {
-			t.Fatalf("an instance whose ingress URL is asked off has service %+v, with an ingress URL", service)
+			t.Fatalf("an instance whose ingress URL is asked off has service %s, with an ingress URL", redactService(service))
 		}
 		// A driver with networks gives a peer on none no URL but the
 		// ingress one (boxd); any other always giving a pool URL keeps it.
 		if caps.URLs.Pool == machine.URLAlways && !caps.Networks && service.PoolURL == "" {
-			t.Fatalf("an instance whose ingress URL is asked off has service %+v, with no pool URL, which the driver always gives", service)
+			t.Fatalf("an instance whose ingress URL is asked off has service %s, with no pool URL, which the driver always gives", redactService(service))
 		}
 	})
 
@@ -2223,18 +2220,18 @@ func checkServiceURLs(ctx context.Context, t *testing.T, reach machine.URLCapabi
 	t.Helper()
 	switch {
 	case reach.Ingress == machine.URLNever && service.IngressURL != "":
-		t.Fatalf("the driver gives no ingress URL, and a running instance has %q", service.IngressURL)
+		t.Fatalf("the driver gives no ingress URL, and a running instance has %q", redactURL(service.IngressURL, service.Credential))
 	case reach.Ingress != machine.URLNever && service.IngressURL == "":
-		t.Fatalf("a running instance asked for the driver's default has no ingress URL: %+v", service)
+		t.Fatalf("a running instance asked for the driver's default has no ingress URL: %s", redactService(service))
 	case reach.Pool == machine.URLNever && service.PoolURL != "":
-		t.Fatalf("the driver gives no pool URL, and a running instance has %q", service.PoolURL)
+		t.Fatalf("the driver gives no pool URL, and a running instance has %q", redactURL(service.PoolURL, service.Credential))
 	case !reach.Credential && service.Credential != nil:
 		t.Fatalf("a driver whose URLs need no credential gave one: %+v", service.Credential)
 	case reach.Credential && service.Credential == nil:
-		t.Fatalf("a driver whose URLs need a credential gave none: %+v", service)
+		t.Fatalf("a driver whose URLs need a credential gave none: %s", redactService(service))
 	}
 	if p := service.PoolURL; p != "" && p != service.IngressURL && !strings.HasPrefix(p, "http://") && !strings.HasPrefix(p, "https://") {
-		t.Fatalf("the pool URL of a running instance is %q, neither an HTTP URL nor its ingress URL", p)
+		t.Fatalf("the pool URL of a running instance is %q, neither an HTTP URL nor its ingress URL", redactURL(p, service.Credential))
 	}
 	if service.IngressURL == "" || !connect {
 		return
@@ -2381,6 +2378,14 @@ func probeResolves(ctx context.Context, t *testing.T, urls ...string) []string {
 	return entries
 }
 
+// removed is c as it judges a URL with its token removed.
+func (c Config) removed() Config {
+	if c.URLRemovedStatus != 0 {
+		c.URLRefusalStatus = c.URLRemovedStatus
+	}
+	return c
+}
+
 // urlStatus is the status of a GET of a service's URL, with cred's header
 // where it is not nil, over HTTP/1.1, which a credentialed URL may need.
 func urlStatus(ctx context.Context, client *http.Client, url string, cred *machine.Credential) (int, error) {
@@ -2408,11 +2413,11 @@ func urlStatus(ctx context.Context, client *http.Client, url string, cred *machi
 // driver's credential goes in a header, as archil's edge answers, whatever
 // url carries; and, where its token is in the URL (inURL), 401 or 403, or
 // no connection at all, since a URL with another token in its hostname may
-// name no host.
-func refused(ctx context.Context, t *testing.T, client *http.Client, inURL bool, what, url string, cred *machine.Credential) {
+// name no host, or cfg's URLRefusalStatus.
+func refused(ctx context.Context, t *testing.T, cfg Config, inURL bool, what, url string, cred *machine.Credential) {
 	t.Helper()
-	code, err := urlStatus(ctx, client, url, cred)
-	if refusal(inURL, code, err) {
+	code, err := urlStatus(ctx, cfg.URLClient, url, cred)
+	if refusal(inURL, cfg.URLRefusalStatus, code, err) {
 		return
 	}
 	// err names url, which may hold a token: only whether there was one.
@@ -2421,11 +2426,11 @@ func refused(ctx context.Context, t *testing.T, client *http.Client, inURL bool,
 
 // refusal reports whether a GET's answer, code or err, is a refusal before
 // the guest, as refused says.
-func refusal(inURL bool, code int, err error) bool {
+func refusal(inURL bool, also, code int, err error) bool {
 	switch {
 	case err == nil && code == http.StatusUnauthorized:
 		return true
-	case inURL && err == nil && code == http.StatusForbidden:
+	case inURL && err == nil && (code == http.StatusForbidden || also != 0 && code == also):
 		return true
 	case inURL && err != nil && !errors.Is(err, context.Canceled):
 		return true
@@ -2445,6 +2450,12 @@ func wrongToken(token string) string {
 		}
 		return '0'
 	}, token)
+}
+
+// redactService is s for a failure message: a token in its URLs left out.
+func redactService(s machine.Service) string {
+	s.IngressURL, s.PoolURL = redactURL(s.IngressURL, s.Credential), redactURL(s.PoolURL, s.Credential)
+	return fmt.Sprintf("%+v", s)
 }
 
 // redactURL is u with cred's token left out, where it is in the URL.

@@ -4,8 +4,10 @@ A driver for Daytona's v2 platform (`https://api.daytona.com`), on which
 every Linux sandbox is a Firecracker microVM. It runs on every host OS: the
 hypervisor is Daytona's (ADR 26-11-03-676). ADR
 [26-12-03-271](../../../docs/adr/26-12-03-271-a-daytona-vm-is-a-v2-linux-sandbox-running-systemd-as-archil-does.md)
-records the decisions; this file records how they are carried out
-and what was seen on Daytona.
+records the decisions, and
+[26-12-10-803](../../../docs/adr/26-12-10-803-daytonas-service-urls-are-signed-preview-urls-that-last-an-hour.md)
+the service URLs. This file records how they are carried out and what was
+seen on Daytona.
 
 Its first version (#263 before Dec 5, 2026) called Daytona's v0 API
 (`app.daytona.io`), where a Linux VM needs a `linux-vm` runner the
@@ -47,7 +49,7 @@ driver was rewritten on it, along archil's lines.
   the commit (ADR 26-11-03-606). `Commit` forks the stopped sandbox (`POST
   .../fork`, `memory: false`, about 3 s) under the VM's labels and fence and
   deletes the sandbox, so the committed VM has an identity of its own and a
-  service token from before reaches a sandbox gone (see URLs). A VM created
+  service URL from before names a sandbox gone (see URLs). A VM created
   from it is a fork of its disk too, which stands on its own: the committed
   VM was deleted with its fork booting as before.
   Everything up to the old sandbox's delete is done within `commitWindow`
@@ -214,14 +216,12 @@ driver was rewritten on it, along archil's lines.
   connects to nothing by name for the guest, so a fence that closes DNS
   would cut its allowed names off. `Capabilities.Egress` lists none and
   allow, and a fence asking for `CloseDNS` is refused.
-- **URLs.** `Service` gives the private preview URL of `guest.ServicePort`
-  (`POST .../ports/7302/preview-url`), which answers only a token in
-  `X-Daytona-Preview-Token`: none or a wrong one is a 401 before the guest,
-  and a stopped VM is not woken. The token is a sandbox access token minted
-  for that port alone, with no operation of the sandbox's (a toolbox call
-  with it was refused, 403), for 24 h, new at each call. It is both the
-  ingress URL, unless asked off (a label, since a preview URL has no such
-  setting), and the pool URL.
+- **URLs.** `Service` gives a signed preview URL of `guest.ServicePort`
+  (`POST .../ports/7302/signed-preview-urls`), `https://{port}-{token}.{domain}`,
+  whose token is in the hostname, so its credential has no header and the URL
+  is the secret: no error or log names it. It lasts an hour (`urlLife`), new
+  at each call. It is both the ingress URL, unless asked off (a label, since
+  a preview URL has no such setting), and the pool URL (ADR 26-12-10-803).
 
 ## Pool resources
 
@@ -236,15 +236,11 @@ shared by every pool, so they are not listed. Checked on the fake only.
 
 Each is refused or left off in `Capabilities` rather than faked:
 
-- **Revoking a token.** Daytona's access tokens are JWTs it signs, with an
-  expiry, and nothing revokes one: rotating the sandbox's signing key left
-  them honored, after 70 s too. A commit gives the VM a new sandbox, so an
-  old token reaches a sandbox gone, which Daytona answers 404; a stopped
-  VM's answers 409. The conformance suite wants 401 of a revoked
-  credential; its `GoneStatus`, which the daytona runs set to 404, takes a
-  machine gone instead. So `Service`'s credentials carry no `ID`, and `RevokeCredential` is
-  `ErrUnsupported`: a credential only expires (ADR 26-12-08-286,
-  Deferred).
+- **Revoking one URL.** Daytona revokes a sandbox's signed URLs all
+  together or not at all, so `Service`'s credentials carry no `ID` and
+  `RevokeCredential` is `ErrUnsupported`: a credential only expires. A commit
+  gives the VM a new sandbox, which no URL from before names, and a destroy
+  deletes it.
 - **Close-dns** (above).
 - **Issued keys.** v2 makes a project key only for a signed-in person's
   session, and refuses an API key that asks (its API keys page). `IssueKey`
@@ -302,11 +298,12 @@ project, by hand:
 - A fence held across a stop and a start: the conformance suite reads it
   once created, running, and stopped, and one set while stopped was applied
   at the start (Dec 5, 2026).
-- Service tokens across a commit (`TestTokensAfterACommit`, Dec 6, 2026):
-  401 for no token and a wrong one on a live URL, 200 for its own; after a
-  commit, 404 at the old sandbox's URL, and 401 for the token from before
-  at the committed VM's URL, started, and at a VM made from it, where only
-  a fresh token of their own got 200.
+- Signed preview URLs (`TestTokensAfterACommit`, Dec 10, 2026): one answers
+  200 as given, with no other call to expose the port; a wrong token in its
+  hostname is 404, and the token removed is 502, from Daytona's proxy, which
+  fails to reach `7302-.<domain>`; a stopped VM's is 409, one made while it was stopped too,
+  and neither woke it; after a commit and after a destroy the URL from before
+  is 404, also with the committed VM running.
 - `go tool task test:daytona` passed again on Dec 7, 2026, after main's
   pool work and the switch to the shared copy in, with discobox's base:
   the conformance suite in 16 min and `internal/e2e` in 22 min, in us. A

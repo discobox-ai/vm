@@ -183,3 +183,8 @@
   for that driver: 26-12-03-648 dropped exec's terminal from 0001 and at
   first left archil's 26-11-03-676 §4 and 26-11-20-447 §3 still promising it
   (#267).
+- **A change to a driver's credential changes `internal/e2e` TestURL too.**
+  It runs only against the real provider for a remote driver, so CI stays
+  green while it asserts the old shape: daytona's move from a header to a
+  signed URL left it expecting one URL across calls and a `401` (vm#300). A
+  URL that holds its token is never named in a test's failure message.

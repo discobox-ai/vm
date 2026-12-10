@@ -71,8 +71,8 @@ a `Capabilities` field, never a faked method:
 | bare (`Bare`: a machine holding nothing of the account) | never | never | **strip**: boxd's `isolated` | never | never | never | **always**: nothing of the account is in a sandbox | never, not yet |
 | networks (`Networks`) | no | no | yes: `networks` | no | no | no | no | no |
 | egress (`Egress`: the fences held) | none | `none`: no network device | `none` and `allow`: the egress allowlist | none | `none`: no network device (else a NIC on passt) | none | `none`, `allow`, and `close-dns`: `network.egress`, default `deny`, denying 8.8.8.8 and 1.1.1.1 to close DNS | `none` and `allow`: Daytona's network policy (`block_all`, allowed domains and IPv4 ranges); not `close-dns`, since Daytona resolves allowed names |
-| ingress URL (`Service.IngressURL`) | the shim's owner-only named pipe, `npipe:////./pipe/disco-vm-…` | the shim's owner-only `unix:///…/service.sock` | the default proxy, `https://<machine>.<zone>`, the domain `ListProxies` reports (the zone is the region's: `boxd.sh` in fra, `nyc.boxd.sh` in nyc) | the port the daemon publishes, `http://127.0.0.1:N`; none for a daemon on another host | the shim's owner-only `unix:///…/service.sock` | the shim's loopback port, `http://127.0.0.1:N` (with `noLoopback`, its `service.sock`) | 7302's hostname, `https://…archil.app`, unexposed, with a port token (`Service.Credential`) | the private preview URL of 7302, `https://7302-<id>.<domain>`, unless asked off |
-| credential (`URLs.Credential`: a URL answers only one the driver mints) | no | no | no | no | no | no | **yes**: a port token per `Service`, a day long, in `X-Archil-Token` | **yes**: a sandbox access token for 7302 alone per `Service`, a day long, in `X-Daytona-Preview-Token` |
+| ingress URL (`Service.IngressURL`) | the shim's owner-only named pipe, `npipe:////./pipe/disco-vm-…` | the shim's owner-only `unix:///…/service.sock` | the default proxy, `https://<machine>.<zone>`, the domain `ListProxies` reports (the zone is the region's: `boxd.sh` in fra, `nyc.boxd.sh` in nyc) | the port the daemon publishes, `http://127.0.0.1:N`; none for a daemon on another host | the shim's owner-only `unix:///…/service.sock` | the shim's loopback port, `http://127.0.0.1:N` (with `noLoopback`, its `service.sock`) | 7302's hostname, `https://…archil.app`, unexposed, with a port token (`Service.Credential`) | a signed preview URL of 7302, `https://7302-<token>.<domain>`, new at each call, unless asked off |
+| credential (`URLs.Credential`: a URL answers only one the driver mints) | no | no | no | no | no | no | **yes**: a port token per `Service`, a day long, in `X-Archil-Token` | **yes**: a signed preview URL of 7302 per `Service`, an hour long, its token in the hostname |
 | pool URL (`Service.PoolURL`) | the ingress URL | the ingress URL | `http://<machine>.boxd:7302` on networks, else the ingress URL | the container's address on its network | the ingress URL | the ingress URL (a shared loopback) | the ingress URL | the ingress URL |
 | URLs (`URLs`: given never, when asked, or always) | ingress when asked (its default), pool always | ingress when asked (its default), pool always | ingress when asked (the default proxy, its default); pool always on networks (direct), on none the ingress one, so none with that off | both always (ingress never for a daemon on another host) | ingress when asked (its default), pool always | both always (with `noLoopback`, as vz) | ingress when asked (its default), pool always | ingress when asked (its default), pool always |
 | paused (`State`: `paused`, which Start resumes) | by `Pause` | by `Pause` | `suspended`, `standby`, or `hibernated`, by `Pause` or someone else's `SuspendVm` (the driver turns boxd's idle timers off) | a container `Pause` or someone `docker pause`d | never | by `Pause`, or at its test hook, `fake.Pause` | at a sandbox's 24-hour session limit, or at Archil's pause, `Pause`'s too (`paused`, `pausing`) | `paused` or `pausing`, by `Pause` or Daytona's own at the 24 h lifecycle timeout, which Start resumes |
@@ -347,10 +347,10 @@ credential also carries `Credential.ID`, a non-secret handle, and
 instance, so it works for a member's credential, which is minted on the host,
 and after the VM is committed or gone; a repeat is not an error, an ID of
 neither the pool nor its host is refused, and a driver that mints none is
-`ErrUnsupported`. daytona is the exception: Daytona revokes no single token
-and nothing at a commit, so its credentials carry no ID, `RevokeCredential`
-is `ErrUnsupported`, and a commit only gives the VM a new sandbox, which an
-old token does not name. Token life stays fixed.
+`ErrUnsupported`. daytona is the exception: Daytona revokes no single signed
+URL and the driver revokes none at a commit, so its credentials carry no ID,
+`RevokeCredential` is `ErrUnsupported`, and a commit gives the VM a new
+sandbox, which an old URL does not name. Token life stays fixed.
 
 ## The VM root holds its workspace
 

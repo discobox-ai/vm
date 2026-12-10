@@ -3,7 +3,6 @@ package daytona
 import (
 	"context"
 	"fmt"
-	"net/http"
 	"net/netip"
 	"net/url"
 	"slices"
@@ -199,14 +198,11 @@ func (*Driver) Listen(context.Context, machine.Instance) (string, error) {
 	return fmt.Sprintf("tcp:0.0.0.0:%d", guest.ServicePort), nil
 }
 
-// tokenHeader carries a service's token: Daytona's preview proxy takes a
-// sandbox access token in it, as it takes a preview token (PreviewUrl).
-const tokenHeader = "X-Daytona-Preview-Token" //nolint:gosec // G101: a header's name, not a credential
-
-// tokenLife is how long a service token lasts: Daytona's longest (86400 s,
-// MintSandboxAccessTokenRequest's default cap). A holder renews well before
-// it ends, by asking Service again.
-const tokenLife = 24 * time.Hour
+// urlLife is how long a service URL lasts. Its token is in the hostname,
+// so it is in DNS queries and the TLS SNI in the clear, and Daytona revokes
+// no signed URL alone: the life is what bounds both (Daytona allows 7 days).
+// A holder renews before it ends, by asking Service again.
+const urlLife = time.Hour
 
 // Reach is ErrUnsupported: the driver holds no pool's boundary
 // (Capabilities.Members), so no pool of it has a host (ADR 26-12-01-532 §4).
@@ -214,38 +210,33 @@ func (*Driver) Reach(context.Context, machine.Instance) (machine.Reach, error) {
 	return machine.Reach{}, fmt.Errorf("daytona: a pool with a host: %w", machine.ErrUnsupported)
 }
 
-// Service exposes guest.ServicePort privately, where it is not exposed
-// yet, and gives its preview URL, which answers only a token: the ingress
-// URL, unless asked off, and the pool URL either way, since Daytona gives
-// sandboxes no path to each other. The token is a sandbox access token
-// minted for that port alone, with no operation of the sandbox's (a
-// toolbox call with it was refused, 403, Dec 5, 2026), lasting tokenLife,
-// new at each call, never kept and never put in the guest. A request
-// without it is refused (401) before the guest, and does not start a
-// stopped one (wake_on_request is off).
+// Service gives a signed preview URL of guest.ServicePort, whose token is
+// in its hostname, so its credential has no header: the ingress URL, unless
+// asked off, and the pool URL either way, since Daytona gives sandboxes no
+// path to each other. The URL is for that port alone, lasts urlLife, is new
+// at each call, never kept and never put in the guest.
 func (d *Driver) Service(ctx context.Context, inst machine.Instance) (machine.Service, error) {
 	sb, err := d.sandboxOf(ctx, inst)
 	if err != nil {
 		return machine.Service{}, fmt.Errorf("daytona: %s's service: %w", inst.Name, err)
 	}
-	pv, err := d.api.previewURL(ctx, sb.ID, guest.ServicePort)
+	pv, err := d.api.signedPreviewURL(ctx, sb.ID, guest.ServicePort, urlLife)
 	if err != nil {
 		return machine.Service{}, fmt.Errorf("daytona: %s's service: %w", inst.Name, err)
 	}
+	// No error names the URL or the token: both are the secret.
 	if u, err := url.Parse(pv.URL); err != nil || u.Scheme != "https" || u.Host == "" {
-		return machine.Service{}, fmt.Errorf("daytona: %s's service: Daytona gave the preview URL %q", inst.Name, pv.URL)
+		return machine.Service{}, fmt.Errorf("daytona: %s's service: Daytona gave a preview URL that is no https URL", inst.Name)
 	}
-	var t accessToken
-	body := map[string]any{"operations": []string{}, "ports": []uint32{guest.ServicePort}, "ttl_seconds": int(tokenLife.Seconds())}
-	if err := d.api.call(ctx, http.MethodPost, "/sandboxes/"+url.PathEscape(sb.ID)+"/access-token", nil, body, &t); err != nil {
-		return machine.Service{}, fmt.Errorf("daytona: %s's service: mint a token: %w", inst.Name, err)
-	}
-	if t.Token == "" || t.Expires.IsZero() {
-		return machine.Service{}, fmt.Errorf("daytona: %s's service: a token came with no secret or no expiry", inst.Name)
+	if pv.Expires.IsZero() {
+		return machine.Service{}, fmt.Errorf("daytona: %s's service: a preview URL came with no expiry", inst.Name)
 	}
 	service := machine.Service{
 		PoolURL:    strings.TrimRight(pv.URL, "/"),
-		Credential: &machine.Credential{Header: tokenHeader, Token: t.Token, Expires: t.Expires},
+		Credential: &machine.Credential{Token: pv.Token, Expires: pv.Expires},
+	}
+	if err := service.Credential.Check(service.PoolURL); err != nil {
+		return machine.Service{}, fmt.Errorf("daytona: %s's service: %w", inst.Name, err)
 	}
 	if sb.Labels[labelIngress] != "off" {
 		service.IngressURL = service.PoolURL
@@ -253,12 +244,12 @@ func (d *Driver) Service(ctx context.Context, inst machine.Instance) (machine.Se
 	return service, nil
 }
 
-// RevokeCredential is ErrUnsupported: Daytona's access tokens are JWTs it
-// signs, and nothing revokes one alone, so Service's credentials carry no
-// ID and only expire (ADR 26-12-08-286, Deferred). A commit and a destroy
-// still leave none honored: they are tied to the sandbox, which goes.
+// RevokeCredential is ErrUnsupported: Daytona revokes a sandbox's signed
+// URLs all together, never one, so Service's credentials carry no ID and
+// only expire (ADR 26-12-08-286). A commit and a destroy still leave none
+// honored: a URL names its sandbox, which goes.
 func (d *Driver) RevokeCredential(context.Context, string) error {
-	return fmt.Errorf("daytona: Daytona revokes no single token, so a credential only expires: %w", machine.ErrUnsupported)
+	return fmt.Errorf("daytona: Daytona revokes no single signed URL, so a credential only expires: %w", machine.ErrUnsupported)
 }
 
 // SetEgress replaces a running VM's fence in place (ADR 26-12-08-374): its

@@ -35,9 +35,11 @@ func TestConformance(t *testing.T) {
 		Timeout:    5 * time.Minute,
 		ScratchDir: "/var/lib",
 		Pause:      d.pause,
-		// A commit forks the VM's sandbox and deletes it, and Daytona
-		// answers a token of a sandbox gone 404.
-		GoneStatus: http.StatusNotFound,
+		// Daytona answers a signed URL's token it does not honor 404.
+		URLRefusalStatus: http.StatusNotFound,
+		// With the token removed the hostname names nothing, and its proxy
+		// fails to reach it (TestTokensAfterACommit shows no guest sees it).
+		URLRemovedStatus: http.StatusBadGateway,
 	})
 }
 
@@ -84,15 +86,18 @@ func TestConformanceFakeAPI(t *testing.T) {
 	d := f.driver(t, machine.DefaultPool, "")
 	machinetest.Run(t, d, machinetest.Config{
 		// Not the fake's default size, so a size not kept shows.
-		CPUs:        3,
-		Memory:      3 << 30,
-		Size:        d.size,
-		Timeout:     30 * time.Second,
-		ScratchDir:  "/var/lib",
-		HostGuest:   "the fake Daytona's guest is a process on this host, on its network and its mounts",
-		Pause:       d.pause,
-		URLClient:   f.gatewayClient(),
-		Credentials: func(_ context.Context, inst machine.Instance) ([]string, error) { return f.honoredTokens(inst.ID), nil },
-		GoneStatus:  http.StatusNotFound,
+		CPUs:             3,
+		Memory:           3 << 30,
+		Size:             d.size,
+		Timeout:          30 * time.Second,
+		ScratchDir:       "/var/lib",
+		HostGuest:        "the fake Daytona's guest is a process on this host, on its network and its mounts",
+		Pause:            d.pause,
+		URLClient:        f.gatewayClient(),
+		Credentials:      func(_ context.Context, inst machine.Instance) ([]string, error) { return f.honoredTokens(inst.ID), nil },
+		URLRefusalStatus: http.StatusNotFound,
+		// With the token removed the hostname names nothing, and its proxy
+		// fails to reach it (TestTokensAfterACommit shows no guest sees it).
+		URLRemovedStatus: http.StatusBadGateway,
 	})
 }
