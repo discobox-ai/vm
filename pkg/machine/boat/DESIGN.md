@@ -124,9 +124,9 @@ copy-of-a-copy ones included, and nothing left behind.
   policy after (`pending`, then `enforced`); the driver waits for
   `enforced` before a create returns, so no caller reaches the guest
   first, but the guest's own boot runs in that window. A copy sent no
-  policy keeps its source's, enforced from the start; only a copy whose
-  spec loosens or changes the fence has the window. Not yet measured on
-  Boat. A read of a VM's fence is one more call per VM (`GET
+  policy keeps its source's, and is expected to have it enforced from the
+  start, though nothing has measured that; a copy whose spec loosens or
+  changes the fence has the window. Neither is measured on Boat. A read of a VM's fence is one more call per VM (`GET
   .../network`); a listing leaves out a VM deleted before that read.
 - **No pause or install yet.** Each is refused (`ErrUnsupported`) and the
   conformance suite skips it.
