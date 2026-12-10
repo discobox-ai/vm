@@ -355,8 +355,14 @@ func (c *client) token(ctx context.Context) (string, error) {
 	if resp.StatusCode != http.StatusOK {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 		err := fmt.Errorf("boxd: exchange API key: %s: %s", resp.Status, bytes.TrimSpace(msg))
-		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		switch resp.StatusCode {
+		case http.StatusUnauthorized, http.StatusForbidden:
 			err = fmt.Errorf("%w: %w", err, machine.ErrUnauthorized)
+		case http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+			// boxd's console, or its gateway, cannot serve the exchange for
+			// now (it answers 504 while it cannot reach the home region). A
+			// 500 or a 429 is boxd answering, and stays its own error.
+			err = fmt.Errorf("%w: %w", err, machine.ErrUnavailable)
 		}
 		return "", err
 	}

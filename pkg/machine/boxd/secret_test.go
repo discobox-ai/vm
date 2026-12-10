@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -253,4 +254,42 @@ func sendOf(sends []machine.SecretSend, secret string) machine.SecretSend {
 		}
 	}
 	return machine.SecretSend{}
+}
+
+// TestAnExchangeTheGatewayCannotServeIsUnavailable checks that a 502, 503 or
+// 504 from the token exchange, as boxd's console answers while it cannot
+// reach the home region, is machine.ErrUnavailable through Instance and
+// Instances, and that any other refusal is not: boxd answered.
+func TestAnExchangeTheGatewayCannotServeIsUnavailable(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		want   bool
+	}{
+		{http.StatusBadGateway, true},
+		{http.StatusServiceUnavailable, true},
+		{http.StatusGatewayTimeout, true},
+		{http.StatusInternalServerError, false},
+		{http.StatusTooManyRequests, false},
+	} {
+		t.Run(strconv.Itoa(tc.status), func(t *testing.T) {
+			home := newFakeAPI(t.TempDir())
+			home.region = "fra"
+			serveFake(t, home)
+			tokens := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				http.Error(w, "This console cannot reach the home region now", tc.status)
+			}))
+			t.Cleanup(tokens.Close)
+			home.tokenURL = tokens.URL + "/api/v1/auth/token"
+			home.regions = []*boxdapi.Region{{Id: "fra", ApiEndpoint: home.addr, Home: true, OrgState: "enabled"}}
+			d := fakeKeyed(t, home, machine.DefaultPool, machine.StaticKey(machine.Key{Driver: "boxd", Secret: "bxd_k"}))
+			_, err := d.Instance(t.Context(), "build")
+			if err == nil || errors.Is(err, machine.ErrUnavailable) != tc.want {
+				t.Errorf("Instance: %v, want ErrUnavailable %v", err, tc.want)
+			}
+			_, err = d.Instances(t.Context())
+			if err == nil || errors.Is(err, machine.ErrUnavailable) != tc.want {
+				t.Errorf("Instances: %v, want ErrUnavailable %v", err, tc.want)
+			}
+		})
+	}
 }
