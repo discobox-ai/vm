@@ -61,3 +61,10 @@
   on Windows CI. The relay's drain (vm#244) and `Close`'s read after a
   failed send (vm#292's first test) both met this: make the hang-up a
   connection whose writes fail instead.
+- **A raw socket call here retries `EINTR` itself.** Package net does that for
+  its own sockets, and `listen_unix.go`'s vsock ones are not its. Linux's
+  `AF_VSOCK` answers a pending signal with `EINTR` from a non-blocking
+  `accept` with nothing queued, whatever `SA_RESTART` says, and the agent
+  takes `SIGCHLD` and `SIGURG` all the time. One reached `http.Server.Serve`,
+  which ended the agent, and every stream was reset until systemd started it
+  again (vm#305).
