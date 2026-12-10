@@ -33,10 +33,11 @@ import (
 // machinetest's to find. Each create refusal is asked both ways: fresh
 // where the driver has a base (hcs has none, so it would refuse for the
 // missing base and prove nothing), and as a copy of a committed VM where
-// it commits. A window is asked of Create and of Start. Only Pause and
-// Machine.Dial, which need a running machine, and Boot with a window,
-// which boxd refuses only after reading the VM's state, are left to
-// machinetest.
+// it commits. A window is asked of Create and Start, and of Boot where the
+// driver refuses it before any lookup (not bootsLookUpFirst). Pause and
+// Machine.Dial need a running machine and are left to machinetest. Boot
+// with a window on boxd, archil and daytona isn't checked: they read the
+// VM before they refuse it.
 func TestEveryDriverRefusesWhatItDoesNotDeclare(t *testing.T) {
 	for _, name := range machine.Names() {
 		t.Run(name, func(t *testing.T) { refusals(t, name, nil) })
@@ -134,6 +135,10 @@ func refusals(t *testing.T, name string, values map[string]string) {
 		create("a Create shown on a display without Display", machine.InstanceSpec{Start: &machine.BootOptions{GUI: true}})
 		_, err := d.Start(ctx, inst, machine.BootOptions{GUI: true})
 		refused("a Start shown on a display without Display", err)
+		if !slices.Contains(bootsLookUpFirst, name) {
+			_, err := d.Boot(ctx, inst, machine.BootOptions{GUI: true})
+			refused("a Boot shown on a display without Display", err)
+		}
 	}
 	if !caps.Bare.Strips() {
 		create("a bare Create the driver can't strip", machine.InstanceSpec{Bare: true})
@@ -171,6 +176,10 @@ func refusals(t *testing.T, name string, values map[string]string) {
 		t.Errorf("the refusals dialed %d times; a refusal is decided before any connection", n)
 	}
 }
+
+// bootsLookUpFirst are the drivers whose Boot reads the VM before it
+// refuses a window, so offline it fails on the read, not the refusal.
+var bootsLookUpFirst = []string{"boxd", "archil", "daytona"}
 
 // listsOffline are the drivers whose VMs are only in their directory
 // (Config.Dir), so a listing reaches nothing. Every other driver must dial
