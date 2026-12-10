@@ -47,18 +47,12 @@ func TestStress305(t *testing.T) {
 	type guestVM struct {
 		m    machine.Machine
 		log  *ring
-		logs bool
 		inst machine.Instance
 	}
 	guests := make([]guestVM, vms)
 	for i := range guests {
 		g := &guests[i]
-		g.log, g.logs = &ring{}, i%2 == 0
-		level := "warn"
-		if g.logs {
-			level = "warn,devices::virtio::vsock=debug"
-		}
-		t.Setenv("RUST_LOG", level)
+		g.log = &ring{}
 		inst, err := driver.Create(t.Context(), machine.InstanceSpec{Name: "stress-" + string(rune('a'+i)), CPUs: 2, Memory: 1 << 30})
 		if err != nil {
 			t.Fatal(err)
@@ -80,7 +74,7 @@ func TestStress305(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			failures, n := 0, 0
-			for ; time.Now().Before(deadline) && failures < 3; n++ {
+			for ; time.Now().Before(deadline) && failures < 1; n++ {
 				start := time.Now()
 				step, err := stressRound(g.m)
 				if err == nil {
@@ -94,25 +88,21 @@ func TestStress305(t *testing.T) {
 					stopped = true
 				default:
 				}
-				t.Errorf("vm %d (vsock log %v), round %d, %s, round took %s, guest stopped %v: %v", i, g.logs, n, step, time.Since(start), stopped, err)
-				if g.logs {
-					t.Logf("--- launcher log tail\n%s", g.log.tail(48<<10))
-				} else {
-					t.Logf("--- launcher log tail\n%s", g.log.tail(8<<10))
-				}
+				t.Errorf("vm %d, round %d, %s, round took %s, guest stopped %v: %v", i, n, step, time.Since(start), stopped, err)
+				time.Sleep(10 * time.Second) // the agent restarts after 1s
 				ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 				var out bytes.Buffer
-				_, derr := machine.Run(ctx, g.m, machine.ExecRequest{Argv: []string{"/bin/sh", "-c", `cat /proc/uptime; systemctl show disco-vm-guest -p MainPID -p NRestarts -p ExecMainStartTimestampMonotonic; journalctl -b -u disco-vm-guest --no-pager | tail -40; dmesg | tail -60`}}, nil, &out, &out)
+				_, derr := machine.Run(ctx, g.m, machine.ExecRequest{Argv: []string{"/bin/sh", "-c", `cat /proc/uptime; systemctl show disco-vm-guest -p MainPID -p NRestarts -p ExecMainStartTimestampMonotonic; journalctl -b -u disco-vm-guest --no-pager -o short-monotonic | head -150; journalctl -b --no-pager -o short-monotonic | grep -iE "disco|segfault|trap|oom|killed|signal" | tail -60; dmesg | tail -40`}}, nil, &out, &out)
 				cancel()
 				t.Logf("--- guest (%v)\n%s", derr, out.String())
 				found, _ := filepath.Glob(filepath.Join(os.TempDir(), "TestStress305*", "*", "instances", g.inst.ID, consoleName))
 				for _, path := range found {
 					b, _ := os.ReadFile(path) //nolint:gosec // G304: the test's own console
-					t.Logf("--- console tail\n%s", tail(b, 8<<10))
+					t.Logf("--- console tail\n%s", tail(b, 32<<10))
 				}
 				report.Unlock()
 			}
-			t.Logf("vm %d (vsock log %v): %d rounds, %d failures", i, g.logs, n, failures)
+			t.Logf("vm %d: %d rounds, %d failures", i, n, failures)
 		}()
 	}
 	wg.Wait()
