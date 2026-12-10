@@ -166,8 +166,12 @@ never half-closes:
 
 `go tool task test:libkrun` builds the static binary, the runtime, and the
 amd64 guest image. It then runs `machinetest` (`TestConformance`, gated on
-`DISCO_VM_LIBKRUN_BASE`) and `internal/e2e` with `DISCO_VM_DRIVER=libkrun`.
-CI's `libkrun` job runs it on a GitHub-hosted `ubuntu-24.04` runner, which
+`DISCO_VM_LIBKRUN_BASE`) and `internal/e2e` with `DISCO_VM_DRIVER=libkrun`,
+both on the checkout's runtime build. `go tool task test:libkrun:pinned`
+boots the published one: the command line with no runtime or base set, in
+an empty root, so it pulls `DefaultRuntime` and `DefaultBase` by digest,
+then checks that the launcher runs from that pull and execs in the guest.
+CI's `libkrun` job runs both on a GitHub-hosted `ubuntu-24.04` runner, which
 exposes `/dev/kvm`. Depot's runners are not known to, so that job and the
 release's boot run outside Depot (a `ci.runners` waiver in `.repocheck.yaml`).
 
