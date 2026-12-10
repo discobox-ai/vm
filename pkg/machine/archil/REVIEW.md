@@ -70,7 +70,11 @@
   finished there (Destroy, Upgrade): a retry finds no VM and reports success.
 - **A data disk is mounted by one sandbox.** Mount it only on the sandbox that
   is the VM, never on an upgrade's replacement while the old one lives: an
-  interrupted upgrade leaves the replacement behind, perhaps running.
+  interrupted upgrade leaves the replacement behind, perhaps running. Two
+  upgrades of a VM can both delete the old one (the second reads it gone), so
+  list again and check the replacement is the VM before mounting.
+  Likewise a leftover listed earlier may be the VM by the time it is removed,
+  so look again before removing one, and never count the deleted old root.
 - **The gated tests build the driver too.** A change to how the fake's
   driver is made (`fakeAPI.driver`), or to what `Create` accepts, is run
   through `go tool task test:archil:container` as well: CI skips
