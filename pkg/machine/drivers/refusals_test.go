@@ -23,11 +23,16 @@ import (
 // Install, a window without View, each fence it doesn't hold (create and
 // SetEgress, each on its own), a credential without one, Reach without Members, networks,
 // a display, a bare machine it can't strip, a forward without Ports,
-// another pool's VM or forward without AcrossPools, and a strict URL
-// request its reach can't meet. Each must answer ErrUnsupported without a
-// connection, so a driver's Capabilities and its refusals can't drift
-// apart unseen without a provider account. Only Pause and Machine.Dial,
-// which need a running machine, are left to machinetest.
+// another pool's VM or forward without AcrossPools (no driver today lacks
+// AcrossPools but not Ports, so the forward is refused for Ports first),
+// and a strict URL request its reach can't meet. Each must answer
+// ErrUnsupported without a connection, so a driver can't take what its
+// Capabilities leave out, unseen without a provider account. The other
+// way, a driver that declares a capability and still refuses it, is
+// machinetest's to find. A create carries a committed VM to copy where the
+// driver commits, so a driver with no base, hcs, answers for the refusal
+// asked and not for the missing base. Only Pause and Machine.Dial, which
+// need a running machine, are left to machinetest.
 func TestEveryDriverRefusesWhatItDoesNotDeclare(t *testing.T) {
 	for _, name := range machine.Names() {
 		t.Run(name, func(t *testing.T) { refusals(t, name, nil) })
@@ -56,6 +61,9 @@ func refusals(t *testing.T, name string, values map[string]string) {
 	create := func(what string, spec machine.InstanceSpec) {
 		t.Helper()
 		spec.Name = "vm"
+		if caps.Commit && spec.From == nil {
+			spec.From = &committed
+		}
 		_, err := d.Create(ctx, spec)
 		refused(what, err)
 	}
