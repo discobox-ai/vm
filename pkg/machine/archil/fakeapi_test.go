@@ -153,6 +153,15 @@ type fakeDisk struct {
 type fakeProc struct {
 	sandbox string
 	cancel  context.CancelFunc
+	feed    *io.PipeWriter // writes its stdin
+}
+
+// kill ends the process: it cancels the command and closes its stdin. A
+// cancel alone leaves exec.Cmd.Wait waiting for the copy of a stdin that is
+// not a file, which ends only when the pipe is closed.
+func (p *fakeProc) kill() {
+	p.cancel()
+	_ = p.feed.CloseWithError(errors.New("killed"))
 }
 
 // fakeDefaultImage is what Archil runs when a create names no image.
@@ -205,6 +214,9 @@ func newFakeAPI(t *testing.T, dir string) *fakeAPI {
 		f.srv.Close()
 		f.mu.Lock()
 		defer f.mu.Unlock()
+		for _, p := range f.procs {
+			p.kill()
+		}
 		for _, g := range f.gateways {
 			g.Close()
 		}
@@ -504,7 +516,7 @@ func (f *fakeAPI) halt(s *fakeSandbox) {
 	s.stops++
 	for id, p := range f.procs {
 		if p.sandbox == s.id {
-			p.cancel()
+			p.kill()
 			delete(f.procs, id)
 		}
 	}
@@ -1097,7 +1109,7 @@ func (f *fakeAPI) processAPI(w http.ResponseWriter, r *http.Request) {
 	case "kill":
 		f.mu.Lock()
 		if p := f.procs[req.ProcessID]; p != nil {
-			p.cancel()
+			p.kill()
 		}
 		f.mu.Unlock()
 		event(map[string]any{"type": "killed"})
@@ -1124,14 +1136,14 @@ func (f *fakeAPI) processAPI(w http.ResponseWriter, r *http.Request) {
 	id := fmt.Sprintf("p%d", f.seq)
 	procCtx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	f.procs[id] = &fakeProc{sandbox: s.id, cancel: cancel}
+	stdin, feed := io.Pipe()
+	defer stdin.Close()
+	f.procs[id] = &fakeProc{sandbox: s.id, cancel: cancel, feed: feed}
 	root, name, sb, containers, launched := s.root, s.name, s, f.containers, s.launched
 	f.mu.Unlock()
 
 	event(map[string]any{"type": "started", "process_id": id})
 	out := &frameWriter{ctx: ctx, conn: c}
-	stdin, feed := io.Pipe()
-	defer stdin.Close()
 	go func() {
 		defer cancel()
 		for {
@@ -1434,7 +1446,8 @@ func runCommand(ctx context.Context, req startRequest, root, hostname string, la
 		cmd.Env = append(cmd.Env, k+"="+v)
 	}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, stderr
-	// Its stdin is a pipe the client may never close.
+	// Bounds the wait on output an orphan holds open, not on stdin: Run
+	// returns only once that pipe is closed, as kill does.
 	cmd.WaitDelay = 5 * time.Second
 	err = cmd.Run()
 	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
