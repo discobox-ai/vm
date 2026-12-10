@@ -1359,8 +1359,8 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 	// A started machine outlives the call that started it: another call
 	// attaches to it, its service has an ingress URL this process connects
 	// to where the driver gives one, and a pool URL that is an HTTP URL or
-	// the ingress one where it has any (ADR 26-11-14-610), its guest init's
-	// supervisor answers where it has one, and a guest that powers itself
+	// the ingress one where it has any (ADR 26-11-14-610), its report's
+	// components are valid, and a guest that powers itself
 	// off while nothing watches is found stopped.
 	t.Run("start-attach-and-stop", func(t *testing.T) {
 		inst := create(t, start)
@@ -1388,21 +1388,26 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 			t.Fatalf("service of a running instance: %s, %v", redactService(service), err)
 		}
 		checkServiceURLs(ctx, t, caps.URLs, service, !cfg.UnreachedIngress && !caps.URLs.Credential)
-		// A driver whose guest init a supervisor of its provider runs
-		// reports the supervisor's state, events, and logs of it; any other
-		// is ErrUnsupported.
-		report, err := driver.Supervisor(ctx, inst)
-		supervised := err == nil
-		switch {
-		case errors.Is(err, machine.ErrUnsupported):
-		case err != nil:
-			t.Fatalf("the supervisor of a running instance's init: %v", err)
-		case report.Service == "" || report.State.Command == "" || report.Events.Command == "" || report.Logs.Command == "":
-			t.Fatalf("the supervisor of a running instance's init: %+v, names no service or command", report)
-		case report.State.Error != "" || report.Events.Error != "" || report.Logs.Error != "":
-			t.Fatalf("the supervisor of a running instance's init did not answer: state %q, events %q, logs %q", report.State.Error, report.Events.Error, report.Logs.Error)
-		case report.State.Exit != 0 || report.Events.Exit != 0 || report.Logs.Exit != 0:
-			t.Fatalf("the supervisor of a running instance's init, %s: state exit %d: %s; events exit %d: %s; logs exit %d: %s", report.Service, report.State.Exit, report.State.Output, report.Events.Exit, report.Events.Output, report.Logs.Exit, report.Logs.Output)
+		// Every driver reports a running instance (ADR 26-12-10-732): each
+		// component of a kind the seam names or the driver's own, with a
+		// health; a guest-init one, where it has one, working and read.
+		report, err := driver.Report(ctx, inst)
+		if err != nil {
+			t.Fatalf("report of a running instance: %v", err)
+		}
+		checkReport(t, driver.Name(), report, "a running instance")
+		for _, c := range report.Components {
+			if c.Kind != machine.ComponentGuestInit {
+				continue
+			}
+			if c.Health != machine.HealthOK && c.Health != machine.HealthDegraded {
+				t.Fatalf("the guest init of a running instance, %s: %s, %s", c.Name, c.Health, c.Summary)
+			}
+			for _, d := range c.Details {
+				if d.Error != "" {
+					t.Fatalf("the guest init of a running instance, %s: %s from %s: %s: %s", c.Name, d.Name, d.Source, d.Error, d.Text)
+				}
+			}
 		}
 		if err := m.Shutdown(ctx, false); err != nil {
 			t.Fatalf("shutdown request: %v", err)
@@ -1419,8 +1424,16 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 			time.Sleep(time.Second)
 		}
 		wantState(t, driver, inst, machine.StateStopped, "shut down")
-		if _, err := driver.Supervisor(ctx, inst); supervised && !errors.Is(err, machine.ErrNotRunning) {
-			t.Fatalf("the supervisor of a stopped instance's init: %v, want ErrNotRunning", err)
+		// A stopped instance's guest init runs nowhere to be reported.
+		report, err = driver.Report(ctx, inst)
+		if err != nil {
+			t.Fatalf("report of a stopped instance: %v", err)
+		}
+		checkReport(t, driver.Name(), report, "a stopped instance")
+		for _, c := range report.Components {
+			if c.Kind == machine.ComponentGuestInit {
+				t.Fatalf("report of a stopped instance: a guest init, %+v", c)
+			}
 		}
 	})
 
@@ -2484,4 +2497,19 @@ func redactURL(u string, cred *machine.Credential) string {
 		return withToken(u, cred.Token, "<token>")
 	}
 	return u
+}
+
+// checkReport fails t unless every component of report the driver named
+// driver gave has a kind, the seam's or one of the driver's own
+// (driver.<kind>), and a health the seam names.
+func checkReport(t *testing.T, driver string, report machine.Report, of string) {
+	t.Helper()
+	for _, c := range report.Components {
+		if c.Kind != machine.ComponentGuestInit && (!strings.HasPrefix(c.Kind, driver+".") || c.Kind == driver+".") {
+			t.Fatalf("report of %s: component %q of kind %q, neither the seam's nor %s.<kind>", of, c.Name, c.Kind, driver)
+		}
+		if !c.Health.Known() {
+			t.Fatalf("report of %s: component %s %q of health %q", of, c.Kind, c.Name, c.Health)
+		}
+	}
 }

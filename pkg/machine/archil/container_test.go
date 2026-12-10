@@ -50,7 +50,8 @@ const fakeArchilGrace = 30
 // line, is in <name>.events, which services events prints as Archil does,
 // a JSON object a line, and its output, which services logs prints, in
 // <name>.logs; both take --lines, which the stand-in ignores, and a get
-// answers state.status active or inactive (Archil's, seen 2026-12-09). services stop sends a service TERM, as Archil's stop does,
+// answers a part of Archil's answer (getActive): enabled, false once
+// stopped, and state.status active or inactive. services stop sends a service TERM, as Archil's stop does,
 // kills its loop, and disables it, as Archil's does (<name>.disabled), so
 // no later boot starts it.
 const fakeArchilClient = `#!/bin/sh
@@ -79,7 +80,9 @@ get)
 	[ -f "$d/$3" ] || { echo "archil-sandbox: service not found" >&2; exit 1; }
 	s=inactive
 	kill -0 "$(cat "$d/$3.pid" 2>/dev/null)" 2>/dev/null && s=active
-	printf '{"name":"%s","state":{"status":"%s"}}\n' "$3" "$s" ;;
+	e=true
+	[ -f "$d/$3.disabled" ] && e=false
+	printf '{"enabled":%s,"name":"%s","state":{"restart_count":0,"status":"%s"}}\n' "$e" "$3" "$s" ;;
 events | logs)
 	eval "n=\${$#}"
 	[ -f "$d/$n" ] || { echo "archil-sandbox: service not found" >&2; exit 1; }

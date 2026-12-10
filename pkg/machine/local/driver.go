@@ -993,8 +993,8 @@ func (*Driver) SetEgress(context.Context, machine.Instance, machine.Egress) (mac
 	return machine.Egress{}, machine.ErrUnsupported
 }
 
-// Supervisor is ErrUnsupported: a local guest's init is its kernel's PID 1,
-// under no supervisor.
-func (*Driver) Supervisor(context.Context, machine.Instance) (machine.SupervisorReport, error) {
-	return machine.SupervisorReport{}, fmt.Errorf("no supervisor runs the guest's init: %w", machine.ErrUnsupported)
+// Report is empty: a local guest's init is its kernel's PID 1, under nothing
+// that reports on it.
+func (*Driver) Report(context.Context, machine.Instance) (machine.Report, error) {
+	return machine.Report{}, nil
 }

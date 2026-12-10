@@ -105,10 +105,10 @@ func (*Driver) RevokeCredential(context.Context, string) error {
 	return fmt.Errorf("boxd: no credential to revoke: %w", machine.ErrUnsupported)
 }
 
-// Supervisor is ErrUnsupported: boxd's image boots systemd as its PID 1,
-// under no supervisor of boxd's.
-func (*Driver) Supervisor(context.Context, machine.Instance) (machine.SupervisorReport, error) {
-	return machine.SupervisorReport{}, fmt.Errorf("boxd: no supervisor runs the guest's init: %w", machine.ErrUnsupported)
+// Report is empty: boxd's image boots systemd as its PID 1, under nothing of
+// boxd's that reports on it.
+func (*Driver) Report(context.Context, machine.Instance) (machine.Report, error) {
+	return machine.Report{}, nil
 }
 
 // Reach is the host's pool URL, its name on boxd's internal DNS on the

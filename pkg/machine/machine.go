@@ -1230,53 +1230,90 @@ type Driver interface {
 	// ID and only expire (daytona), returns ErrUnsupported.
 	RevokeCredential(ctx context.Context, id string) error
 
-	// Supervisor is what the provider's supervisor in running inst's guest,
-	// below its init, says of the service that runs that init: its state,
-	// the tail of its events, and the tail of its logs, each bounded. It
-	// runs outside the init's namespaces, so it answers when the init is
-	// gone and every guest operation is ErrGuestNotRunning, which is when an
-	// embedder needs it, to say why. A supervisor's command that answers
-	// with a nonzero status, or that could not be run, is reported in its
-	// SupervisorOutput, so the others still answer; it is an error only when
-	// none could be run. A stopped instance is ErrNotRunning, a paused one
-	// ErrPaused, and one gone ErrNotFound. A driver that reports no
-	// supervisor of its guest's init (every one but archil) returns
-	// ErrUnsupported.
-	Supervisor(ctx context.Context, inst Instance) (SupervisorReport, error)
+	// Report is what the driver can find out about inst beyond its State,
+	// as it is now, as typed components (ADR 26-12-10-732). A driver with
+	// nothing to say returns an empty report without asking its provider,
+	// never ErrUnsupported. A driver that asks reports an instance the
+	// provider no longer has as ErrNotFound, and a provider that cannot be
+	// asked as an error; a component the driver could not
+	// read is reported HealthUnknown with the error in its details, so one
+	// failure costs no other component. A component that needs a running
+	// machine is left out of a stopped or paused instance's report.
+	Report(ctx context.Context, inst Instance) (Report, error)
 }
 
-// SupervisorReport is what a guest's supervisor says of the service that
-// runs the guest's init (Driver.Supervisor).
-type SupervisorReport struct {
-	// Service is the supervisor's name for the service (archil's
+// Report is what a driver can find out about an instance beyond its
+// State (Driver.Report): its components, in the driver's order.
+type Report struct {
+	Components []Component `json:"components,omitempty"`
+}
+
+// Component is one part of an instance a driver reports on.
+type Component struct {
+	// Kind is what the component is: one the seam names (ComponentGuestInit)
+	// means the same on every driver, and a driver's own is prefixed with
+	// its name and a dot ("<driver>.<kind>").
+	Kind string `json:"kind"`
+	// Name says which one, as the provider names it (archil's
 	// disco-vm-systemd).
-	Service string `json:"service"`
-	// State is the service as the supervisor has it now, Events the tail of
-	// what happened to it (starts, exits, restarts), and Logs the tail of
-	// its output.
-	State  SupervisorOutput `json:"state"`
-	Events SupervisorOutput `json:"events"`
-	Logs   SupervisorOutput `json:"logs"`
+	Name string `json:"name,omitempty"`
+	// Health is the component's health as the driver reads it.
+	Health Health `json:"health"`
+	// Summary is one line for a person.
+	Summary string `json:"summary,omitempty"`
+	// Details are what a person needs to see why.
+	Details []Detail `json:"details,omitempty"`
 }
 
-// SupervisorOutputLimit is the most of a supervisor command's output a
-// SupervisorOutput holds: its last bytes.
-const SupervisorOutputLimit = 64 << 10
+// ComponentGuestInit is the service that runs the guest's init (archil's
+// disco-vm-systemd, which Archil's supervisor runs): down when every
+// guest operation is ErrGuestNotRunning.
+const ComponentGuestInit = "guest-init"
 
-// SupervisorOutput is one command of a guest's supervisor, as it ran there.
-type SupervisorOutput struct {
-	// Command is the command line, as run in the guest.
-	Command string `json:"command"`
-	// Exit is its exit status; a nonzero one is the supervisor's answer
-	// (archil's `services get` exits 1 for no such service), not a failure
-	// to ask it.
-	Exit int `json:"exit"`
-	// Output is its stdout and stderr together, its last
-	// SupervisorOutputLimit bytes.
-	Output []byte `json:"output"`
-	// Error, when not empty, is what kept the command from answering (the
-	// provider's process API failing, the command outlasting its bound):
-	// Exit and Output then say nothing.
+// Health is a component's health.
+type Health string
+
+const (
+	// HealthOK is a component working as it should.
+	HealthOK Health = "ok"
+	// HealthDegraded is a component working, but not as it should: starting,
+	// restarting.
+	HealthDegraded Health = "degraded"
+	// HealthDown is a component not working.
+	HealthDown Health = "down"
+	// HealthUnknown is a component the driver could not read.
+	HealthUnknown Health = "unknown"
+)
+
+// Known reports whether h is one of the four healths.
+func (h Health) Known() bool {
+	switch h {
+	case HealthOK, HealthDegraded, HealthDown, HealthUnknown:
+		return true
+	}
+	return false
+}
+
+// ReportDetailLimit is the most of a detail's text a Detail holds: its last
+// bytes.
+const ReportDetailLimit = 64 << 10
+
+// Detail is one thing a driver read of a component.
+type Detail struct {
+	// Name is what it is (state, events, logs).
+	Name string `json:"name"`
+	// Source is where it was read from: a command line, an API path.
+	Source string `json:"source,omitempty"`
+	// MediaType is what Text is, so a viewer can render it:
+	// application/json, application/x-ndjson, text/plain. A structured
+	// type only when Text is that.
+	MediaType string `json:"mediaType,omitempty"`
+	// Text is what was read, its last ReportDetailLimit bytes; text cut
+	// there starts at its first whole line, and is valid UTF-8.
+	Text string `json:"text,omitempty"`
+	// Error, when not empty, is why it could not be read, or that what read
+	// it failed; Text then holds whatever was read, such as a command's own
+	// words for its failure.
 	Error string `json:"error,omitempty"`
 }
 

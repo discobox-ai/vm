@@ -41,9 +41,8 @@ operation on a machine its provider runs but whose guest init is gone (an
 archil guest whose systemd exited) returns `ErrGuestNotRunning`, from Wait
 where the process had started, never an exit status a command could have
 returned; it does not wrap `ErrNotRunning`, and served carries it as
-`guest-not-running`. Why is for `Driver.Supervisor`: the bounded state,
-events, and logs of the init's service, from a supervisor outside the init
-(archil's; every other driver reports none, `ErrUnsupported`, nor does served). A running `Machine` is the
+`guest-not-running`. Why is in the instance's report
+([below](#a-driver-reports-an-instance-as-typed-components)). A running `Machine` is the
 guest's operations (`machine.Guest`: Exec with stdio,
 a user, environment, and directory; CopyTo and CopyFrom, as tar; Info;
 Shutdown), and Kill and Done. And keys: IssueKey, IssuedKeys, and RevokeKey
@@ -495,6 +494,22 @@ the program through `machine.Main`. A driver that shows windows installs a
 `machine.MainLoop` there; vz brings AppKit up on the main thread only when the
 first window is asked for, so no other command (and not the guest agent) ever
 touches it.
+
+## A driver reports an instance as typed components
+
+`Driver.Report` (ADR 26-12-10-732) is what a driver can find out about an
+instance beyond its `State`: `Component`s, each a `Kind`, a `Name`, a
+`Health` (`ok`, `degraded`, `down`, `unknown`), a one-line `Summary`, and
+`Detail`s a person reads to see why, each its `Source`, a `MediaType`, its
+last `ReportDetailLimit` bytes from a whole line, and an `Error` when it
+could not be read. A
+kind the seam names (`ComponentGuestInit`) means the same on every driver,
+so a caller acts on it without knowing the driver; a driver's own is
+`<driver>.<kind>`. A driver with nothing to say reports nothing, never
+`ErrUnsupported`; a component it could not read is `unknown`, never the
+call's error; a component that needs a running machine is left out of a
+stopped one's report. Only archil reports one, its systemd's service as a
+`guest-init`; served carries none.
 
 ## Every copy is cold, and a VM is made fast by what is in it
 

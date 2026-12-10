@@ -1281,8 +1281,10 @@ const fakeExited = ".exited"
 
 // fakeServicesClient stands in for Archil's client's services get, events,
 // and logs, over the services in $FAKE_SERVICES, answering as Archil was
-// seen to (2026-12-09): get a registered service as JSON whose
-// state.status is active, or inactive where fakeExited marks it; events
+// seen to (2026-12-09, 2026-12-10): get a registered service as JSON
+// whose enabled is true and state.status active, or inactive where
+// fakeExited marks it, with no restart (a part of Archil's answer,
+// getActive); events
 // and logs, which take --lines, what the test wrote after the service's
 // file, as .events and .logs; and a service not registered, exit 1. Each
 // never ends where the service's .get-hangs, .events-hangs, or .logs-hangs
@@ -1298,7 +1300,7 @@ case $2 in
 get)
 	s=active
 	[ -f "$f.exited" ] && s=inactive
-	printf '{"name":"%s","state":{"status":"%s"}}\n' "$n" "$s" ;;
+	printf '{"enabled":true,"name":"%s","state":{"restart_count":0,"status":"%s"}}\n' "$n" "$s" ;;
 events | logs) cat "$f.$2" 2>/dev/null || : ;;
 *) echo "fake archil-client: services $2" >&2; exit 2 ;;
 esac`

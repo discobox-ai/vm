@@ -1010,8 +1010,8 @@ func (*Driver) SetEgress(context.Context, machine.Instance, machine.Egress) (mac
 	return machine.Egress{}, machine.ErrUnsupported
 }
 
-// Supervisor is ErrUnsupported: a container's systemd is its PID 1, under
-// no supervisor of the daemon's to ask.
-func (*Driver) Supervisor(context.Context, machine.Instance) (machine.SupervisorReport, error) {
-	return machine.SupervisorReport{}, fmt.Errorf("docker: no supervisor runs the guest's init: %w", machine.ErrUnsupported)
+// Report is empty: the daemon runs the container's systemd as its PID 1,
+// under nothing that reports on it.
+func (*Driver) Report(context.Context, machine.Instance) (machine.Report, error) {
+	return machine.Report{}, nil
 }
