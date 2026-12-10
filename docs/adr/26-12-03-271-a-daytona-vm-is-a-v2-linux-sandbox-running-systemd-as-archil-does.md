@@ -1,6 +1,6 @@
 # 26-12-03-271 — A daytona VM is a Daytona v2 Linux sandbox, a Firecracker VM, running systemd as archil's does
 
-- **Status**: Accepted
+- **Status**: Accepted (§7, the header token, and the deferred signed preview URLs superseded by [26-12-10-803](26-12-10-803-daytonas-service-urls-are-signed-preview-urls-that-last-an-hour.md))
 - **Date**: 2026-12-03
 - Accepted with #288
 
