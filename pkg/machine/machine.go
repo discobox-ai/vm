@@ -1229,6 +1229,55 @@ type Driver interface {
 	// or whose provider revokes none alone, so that its credentials carry no
 	// ID and only expire (daytona), returns ErrUnsupported.
 	RevokeCredential(ctx context.Context, id string) error
+
+	// Supervisor is what the provider's supervisor in running inst's guest,
+	// below its init, says of the service that runs that init: its state,
+	// the tail of its events, and the tail of its logs, each bounded. It
+	// runs outside the init's namespaces, so it answers when the init is
+	// gone and every guest operation is ErrGuestNotRunning, which is when an
+	// embedder needs it, to say why. A supervisor's command that answers
+	// with a nonzero status, or that could not be run, is reported in its
+	// SupervisorOutput, so the others still answer; it is an error only when
+	// none could be run. A stopped instance is ErrNotRunning, a paused one
+	// ErrPaused, and one gone ErrNotFound. A driver that reports no
+	// supervisor of its guest's init (every one but archil) returns
+	// ErrUnsupported.
+	Supervisor(ctx context.Context, inst Instance) (SupervisorReport, error)
+}
+
+// SupervisorReport is what a guest's supervisor says of the service that
+// runs the guest's init (Driver.Supervisor).
+type SupervisorReport struct {
+	// Service is the supervisor's name for the service (archil's
+	// disco-vm-systemd).
+	Service string `json:"service"`
+	// State is the service as the supervisor has it now, Events the tail of
+	// what happened to it (starts, exits, restarts), and Logs the tail of
+	// its output.
+	State  SupervisorOutput `json:"state"`
+	Events SupervisorOutput `json:"events"`
+	Logs   SupervisorOutput `json:"logs"`
+}
+
+// SupervisorOutputLimit is the most of a supervisor command's output a
+// SupervisorOutput holds: its last bytes.
+const SupervisorOutputLimit = 64 << 10
+
+// SupervisorOutput is one command of a guest's supervisor, as it ran there.
+type SupervisorOutput struct {
+	// Command is the command line, as run in the guest.
+	Command string `json:"command"`
+	// Exit is its exit status; a nonzero one is the supervisor's answer
+	// (archil's `services get` exits 1 for no such service), not a failure
+	// to ask it.
+	Exit int `json:"exit"`
+	// Output is its stdout and stderr together, its last
+	// SupervisorOutputLimit bytes.
+	Output []byte `json:"output"`
+	// Error, when not empty, is what kept the command from answering (the
+	// provider's process API failing, the command outlasting its bound):
+	// Exit and Output then say nothing.
+	Error string `json:"error,omitempty"`
 }
 
 // HostListener is a running machine whose guest processes can connect out to

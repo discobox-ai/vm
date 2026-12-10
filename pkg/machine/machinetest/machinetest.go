@@ -1359,8 +1359,9 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 	// A started machine outlives the call that started it: another call
 	// attaches to it, its service has an ingress URL this process connects
 	// to where the driver gives one, and a pool URL that is an HTTP URL or
-	// the ingress one where it has any (ADR 26-11-14-610), and a guest that
-	// powers itself off while nothing watches is found stopped.
+	// the ingress one where it has any (ADR 26-11-14-610), its guest init's
+	// supervisor answers where it has one, and a guest that powers itself
+	// off while nothing watches is found stopped.
 	t.Run("start-attach-and-stop", func(t *testing.T) {
 		inst := create(t, start)
 		startCtx, cancel := context.WithTimeout(ctx, cfg.Timeout)
@@ -1387,6 +1388,22 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 			t.Fatalf("service of a running instance: %s, %v", redactService(service), err)
 		}
 		checkServiceURLs(ctx, t, caps.URLs, service, !cfg.UnreachedIngress && !caps.URLs.Credential)
+		// A driver whose guest init a supervisor of its provider runs
+		// reports the supervisor's state, events, and logs of it; any other
+		// is ErrUnsupported.
+		report, err := driver.Supervisor(ctx, inst)
+		supervised := err == nil
+		switch {
+		case errors.Is(err, machine.ErrUnsupported):
+		case err != nil:
+			t.Fatalf("the supervisor of a running instance's init: %v", err)
+		case report.Service == "" || report.State.Command == "" || report.Events.Command == "" || report.Logs.Command == "":
+			t.Fatalf("the supervisor of a running instance's init: %+v, names no service or command", report)
+		case report.State.Error != "" || report.Events.Error != "" || report.Logs.Error != "":
+			t.Fatalf("the supervisor of a running instance's init did not answer: state %q, events %q, logs %q", report.State.Error, report.Events.Error, report.Logs.Error)
+		case report.State.Exit != 0 || report.Events.Exit != 0 || report.Logs.Exit != 0:
+			t.Fatalf("the supervisor of a running instance's init, %s: state exit %d: %s; events exit %d: %s; logs exit %d: %s", report.Service, report.State.Exit, report.State.Output, report.Events.Exit, report.Events.Output, report.Logs.Exit, report.Logs.Output)
+		}
 		if err := m.Shutdown(ctx, false); err != nil {
 			t.Fatalf("shutdown request: %v", err)
 		}
@@ -1402,6 +1419,9 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 			time.Sleep(time.Second)
 		}
 		wantState(t, driver, inst, machine.StateStopped, "shut down")
+		if _, err := driver.Supervisor(ctx, inst); supervised && !errors.Is(err, machine.ErrNotRunning) {
+			t.Fatalf("the supervisor of a stopped instance's init: %v, want ErrNotRunning", err)
+		}
 	})
 
 	// A create asked to start returns its VM running (ADR 26-11-23-458 §6):

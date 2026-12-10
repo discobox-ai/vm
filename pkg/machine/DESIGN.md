@@ -41,7 +41,9 @@ operation on a machine its provider runs but whose guest init is gone (an
 archil guest whose systemd exited) returns `ErrGuestNotRunning`, from Wait
 where the process had started, never an exit status a command could have
 returned; it does not wrap `ErrNotRunning`, and served carries it as
-`guest-not-running`. A running `Machine` is the
+`guest-not-running`. Why is for `Driver.Supervisor`: the bounded state,
+events, and logs of the init's service, from a supervisor outside the init
+(archil's; every other driver reports none, `ErrUnsupported`, nor does served). A running `Machine` is the
 guest's operations (`machine.Guest`: Exec with stdio,
 a user, environment, and directory; CopyTo and CopyFrom, as tar; Info;
 Shutdown), and Kill and Done. And keys: IssueKey, IssuedKeys, and RevokeKey

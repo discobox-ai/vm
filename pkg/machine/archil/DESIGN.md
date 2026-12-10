@@ -88,6 +88,18 @@ nothing on the host, and the guest runs systemd (ADR 26-11-20-447):
   `machine.ErrGuestNotRunning` and what it said, whatever its exit status:
   a command can exit 125 itself, so the status cannot tell them apart. One
   killed, or whose output Archil dropped, fails as before.
+- **Archil's supervisor says why systemd is gone** (`Driver.Supervisor`,
+  `supervisor.go`): `archil-client services get`, and `services events`
+  and `services logs` with `--lines 1000` (their default is 20; neither
+  follows without `-f`), of `disco-vm-systemd`, each run with
+  `supervisorScript` in Archil's own namespaces, as `ensureScript` and
+  `haltScript` are, never through `enterScript`, so they answer once
+  systemd has exited. The script keeps the last
+  `machine.SupervisorOutputLimit` bytes of each, stdout and stderr
+  together, in the guest, so a long log crosses the process API bounded,
+  and exits the command's own status, which is reported, not an error
+  (`get` exits 1 for no such service). They run at once, each within
+  `supervisorWait`, and one that cannot be run is its output's `Error`.
 - **The guest's operations are Archil's process API** (`process.go`,
   `guest.go`), ported from Archil's MIT TypeScript SDK, since the protocol is
   not in its OpenAPI document: a WebSocket per process, stdin as binary

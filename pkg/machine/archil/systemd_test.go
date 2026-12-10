@@ -251,6 +251,29 @@ func TestSystemdInAContainer(t *testing.T) {
 		t.Fatal(err)
 	}
 	pid1(t, cm)
+	// The supervisor answers for systemd's service while it runs, and once
+	// it is stopped, when no guest operation can enter systemd. Archil's
+	// stop disables the service, so this is the last VM, which no boot
+	// follows.
+	report, err := d.Supervisor(ctx, copied)
+	if err != nil || !strings.Contains(string(report.State.Output), `"status":"active"`) || !strings.Contains(string(report.Events.Output), `"event":"started"`) || report.Logs.Exit != 0 {
+		t.Errorf("Supervisor of a running VM: %+v, %v", report, err)
+	}
+	f.mu.Lock()
+	copyCtr := containerOf(f.sandboxes[len(f.sandboxes)-1])
+	f.mu.Unlock()
+	if out, err := exec.CommandContext(ctx, "docker", "exec", copyCtr, archilClient, "services", "stop", systemdService).CombinedOutput(); err != nil {
+		t.Fatalf("services stop: %v: %s", err, out)
+	}
+	if code, err := machine.Run(ctx, cm, machine.ExecRequest{Argv: []string{"true"}}, nil, io.Discard, io.Discard); !errors.Is(err, machine.ErrGuestNotRunning) {
+		t.Errorf("exec once systemd's service is stopped: exit %d, %v; want machine.ErrGuestNotRunning", code, err)
+	}
+	report, err = d.Supervisor(ctx, copied)
+	if err != nil || !strings.Contains(string(report.State.Output), `"status":"inactive"`) || !strings.HasSuffix(string(report.Events.Output), `"event":"stopped","message":"stopped"}`+"\n") {
+		t.Errorf("Supervisor once systemd's service is stopped: %+v, %v", report, err)
+	}
+	t.Logf("the supervisor once systemd's service is stopped: %s; events %q", report.State.Output, report.Events.Output)
+
 	if err := cm.Kill(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -572,3 +595,137 @@ func TestLegacyWorkspaceFlushUsesGuestMount(t *testing.T) {
 		t.Fatalf("flush must precede stop: %q, %v", got, err)
 	}
 }
+
+// TestTheSupervisorAnswersWhenSystemdIsGone: Supervisor reports Archil's
+// supervisor's get, events, and logs for systemd's service, run outside
+// systemd's namespaces, so they answer once systemd has exited and every
+// guest operation is machine.ErrGuestNotRunning; each output is its last
+// machine.SupervisorOutputLimit bytes, and a service the supervisor does not
+// have is its answer, exit 1, not an error. A stopped VM is
+// machine.ErrNotRunning, and a gone one machine.ErrNotFound.
+func TestTheSupervisorAnswersWhenSystemdIsGone(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the fake Archil's guests run on the host, and Archil's guests are linux")
+	}
+	f := newFakeAPI(t, t.TempDir())
+	ctx := context.Background()
+	d := f.driver(t, "supervisor", "debian:sid")
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "dev"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.Destroy(context.Background(), inst) })
+	if _, err := d.Supervisor(ctx, inst); !errors.Is(err, machine.ErrNotRunning) {
+		t.Errorf("Supervisor of a stopped VM: %v, want machine.ErrNotRunning", err)
+	}
+	m, err := d.Start(ctx, inst, machine.BootOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	report, err := d.Supervisor(ctx, inst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.Service != systemdService || report.State.Exit != 0 || !strings.Contains(string(report.State.Output), `"status":"active"`) {
+		t.Errorf("Supervisor of a running VM: %+v, want %s active", report, systemdService)
+	}
+
+	// systemd exits: the supervisor keeps the service, inactive, with what
+	// it saw, as Archil's events say it (2026-12-09), and a log longer than
+	// the bound.
+	f.mu.Lock()
+	s := f.sandboxes[0]
+	f.mu.Unlock()
+	service := filepath.Join(s.root, fakeServices, systemdService)
+	events := `{"service":"disco-vm-systemd","event":"started","message":"started"}
+{"service":"disco-vm-systemd","event":"failed","message":"exit-code"}
+{"service":"disco-vm-systemd","event":"stopped","message":"stopped"}
+`
+	logs := strings.Repeat("x", machine.SupervisorOutputLimit) + "\nunshare: cannot mount /proc\n"
+	for name, content := range map[string]string{service + ".events": events, service + ".logs": logs, service + fakeExited: ""} {
+		if err := os.WriteFile(name, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if code, err := machine.Run(ctx, m, machine.ExecRequest{Argv: []string{"true"}}, nil, io.Discard, io.Discard); !errors.Is(err, machine.ErrGuestNotRunning) {
+		t.Fatalf("exec once systemd is gone: exit %d, %v; want machine.ErrGuestNotRunning", code, err)
+	}
+	report, err = d.Supervisor(ctx, inst)
+	if err != nil {
+		t.Fatalf("Supervisor once systemd is gone: %v", err)
+	}
+	for _, c := range []struct {
+		name, sub string
+		out       machine.SupervisorOutput
+		want      string
+	}{
+		{"state", "get", report.State, `{"name":"disco-vm-systemd","state":{"status":"inactive"}}` + "\n"},
+		{"events", "events", report.Events, events},
+		{"logs", "logs", report.Logs, logs[len(logs)-machine.SupervisorOutputLimit:]},
+	} {
+		want := archilClient + " services " + c.sub + " " + systemdService
+		if c.sub != "get" {
+			want = archilClient + " services " + c.sub + " --lines 1000 " + systemdService
+		}
+		if c.out.Command != want {
+			t.Errorf("%s's command: %q, want %q", c.name, c.out.Command, want)
+		}
+		if c.out.Exit != 0 || string(c.out.Output) != c.want {
+			t.Errorf("%s once systemd is gone: exit %d, %d bytes ending %q; want exit 0, %d bytes ending %q", c.name, c.out.Exit, len(c.out.Output), tail(c.out.Output), len(c.want), tail([]byte(c.want)))
+		}
+	}
+
+	// A command that does not answer (a log that follows, say) is its
+	// output's Error, within supervisorWait, and the others still answer.
+	defer func(wait time.Duration) { supervisorWait = wait }(supervisorWait)
+	supervisorWait = 2 * time.Second
+	if err := os.WriteFile(service+".logs-hangs", nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	report, err = d.Supervisor(ctx, inst)
+	if err != nil {
+		t.Fatalf("Supervisor whose logs hang: %v", err)
+	}
+	if took := time.Since(start); took > 3*supervisorWait {
+		t.Errorf("Supervisor whose logs hang took %s, past its bound of %s", took, supervisorWait)
+	}
+	if report.Logs.Error == "" || report.State.Error != "" || string(report.Events.Output) != events {
+		t.Errorf("Supervisor whose logs hang: %+v; want logs' Error, and state and events answered", report)
+	}
+	// None answering is an error.
+	for _, sub := range []string{"get", "events"} {
+		if err := os.WriteFile(service+"."+sub+"-hangs", nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if report, err := d.Supervisor(ctx, inst); err == nil {
+		t.Errorf("Supervisor none of whose commands answers: %+v and no error", report)
+	}
+	for _, sub := range []string{"get", "events", "logs"} {
+		if err := os.Remove(service + "." + sub + "-hangs"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// A service the supervisor does not have is its answer.
+	if err := os.Remove(service); err != nil {
+		t.Fatal(err)
+	}
+	report, err = d.Supervisor(ctx, inst)
+	if err != nil {
+		t.Fatalf("Supervisor with no service: %v", err)
+	}
+	if report.State.Exit != 1 || !strings.Contains(string(report.State.Output), "service not found") {
+		t.Errorf("get of no service: exit %d, %q; want exit 1 and the supervisor's words", report.State.Exit, report.State.Output)
+	}
+
+	if err := d.Destroy(ctx, inst); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Supervisor(ctx, inst); !errors.Is(err, machine.ErrNotFound) {
+		t.Errorf("Supervisor of a destroyed VM: %v, want machine.ErrNotFound", err)
+	}
+}
+
+func tail(b []byte) string { return string(b[max(0, len(b)-40):]) }

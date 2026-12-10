@@ -105,6 +105,12 @@ func (*Driver) RevokeCredential(context.Context, string) error {
 	return fmt.Errorf("boxd: no credential to revoke: %w", machine.ErrUnsupported)
 }
 
+// Supervisor is ErrUnsupported: boxd's image boots systemd as its PID 1,
+// under no supervisor of boxd's.
+func (*Driver) Supervisor(context.Context, machine.Instance) (machine.SupervisorReport, error) {
+	return machine.SupervisorReport{}, fmt.Errorf("boxd: no supervisor runs the guest's init: %w", machine.ErrUnsupported)
+}
+
 // Reach is the host's pool URL, its name on boxd's internal DNS on the
 // pool's network, which the member resolves: no address, no credential,
 // and nothing on the path but boxd's network. A VM the boundary does not

@@ -252,6 +252,13 @@ func (d *Driver) RevokeCredential(context.Context, string) error {
 	return fmt.Errorf("daytona: Daytona revokes no single signed URL, so a credential only expires: %w", machine.ErrUnsupported)
 }
 
+// Supervisor is ErrUnsupported. Daytona's toolbox runs the guest's
+// systemd as a process of its own (systemdProcess), whose logs it keeps,
+// but the driver does not report them yet (vm#297).
+func (*Driver) Supervisor(context.Context, machine.Instance) (machine.SupervisorReport, error) {
+	return machine.SupervisorReport{}, fmt.Errorf("daytona: the guest's init is not reported: %w", machine.ErrUnsupported)
+}
+
 // SetEgress replaces a running VM's fence in place (ADR 26-12-08-374): its
 // network policy is written (PUT .../network-policy, by its revision), and
 // the fence Daytona reports applied is returned once it is the one asked

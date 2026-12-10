@@ -1274,6 +1274,61 @@ func fakeSystemd(root string, stderr io.Writer) int {
 	return 0
 }
 
+// fakeExited, after a service's file in fakeServices, marks it exited, as
+// Archil's supervisor has a service whose process ended: the service is
+// still registered, and the guest has no systemd.
+const fakeExited = ".exited"
+
+// fakeServicesClient stands in for Archil's client's services get, events,
+// and logs, over the services in $FAKE_SERVICES, answering as Archil was
+// seen to (2026-12-09): get a registered service as JSON whose
+// state.status is active, or inactive where fakeExited marks it; events
+// and logs, which take --lines, what the test wrote after the service's
+// file, as .events and .logs; and a service not registered, exit 1. Each
+// never ends where the service's .get-hangs, .events-hangs, or .logs-hangs
+// is.
+const fakeServicesClient = `#!/bin/sh
+[ "$1" = services ] || { echo "fake archil-client: $*" >&2; exit 2; }
+eval "n=\${$#}"
+case $2 in events | logs) [ "$3 $4" = "--lines 1000" ] || { echo "fake archil-client: services $*" >&2; exit 2; } ;; esac
+f=$FAKE_SERVICES/$n
+[ -f "$f" ] || { echo "archil-sandbox: service not found" >&2; exit 1; }
+[ -f "$f.$2-hangs" ] && exec sleep 60
+case $2 in
+get)
+	s=active
+	[ -f "$f.exited" ] && s=inactive
+	printf '{"name":"%s","state":{"status":"%s"}}\n' "$n" "$s" ;;
+events | logs) cat "$f.$2" 2>/dev/null || : ;;
+*) echo "fake archil-client: services $2" >&2; exit 2 ;;
+esac`
+
+// fakeSupervisor runs supervisorScript itself, as the guest's sh would, with
+// fakeServicesClient in place of Archil's client, so the fake proves the
+// script's bound and exit status, not only the driver's line.
+func fakeSupervisor(ctx context.Context, root string, argv []string, stdout, stderr io.Writer) (int, error) {
+	client := filepath.Join(os.TempDir(), "disco-vm-fake-archil-client-"+rand.Text())
+	if err := os.WriteFile(client, []byte(fakeServicesClient), 0o700); err != nil { //nolint:gosec // G306: the fake's client, an executable
+		return 0, err
+	}
+	defer func() { _ = os.Remove(client) }()
+	if argv[4] != archilClient {
+		return 0, fmt.Errorf("supervisorScript given client %q, want %q", argv[4], archilClient)
+	}
+	args := append([]string{"-c", argv[2], "sh", client}, argv[5:]...)
+	cmd := exec.CommandContext(ctx, "sh", args...) //nolint:gosec // G204: the driver's own script
+	cmd.Dir = root
+	cmd.Env = append(os.Environ(), "FAKE_SERVICES="+filepath.Join(root, fakeServices))
+	cmd.Stdout, cmd.Stderr = stdout, stderr
+	// A client that hangs holds the output pipes past the script's kill.
+	cmd.WaitDelay = time.Second
+	err := cmd.Run()
+	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
+		return exitErr.ExitCode(), nil
+	}
+	return 0, err
+}
+
 // fakeStops is the file in a sandbox's root where the fake logs what comes
 // before a stop, a line each: "halt" and the data volume flushed (where it
 // is mounted) for each haltScript, then "stop" for each of Archil's stops.
@@ -1339,12 +1394,15 @@ func runCommand(ctx context.Context, req startRequest, root, hostname string, la
 			return fakeSystemd(root, stderr), nil
 		case isScript(argv, haltScript):
 			return fakeHalt(root, argv[4:], stderr), nil
+		case isScript(argv, supervisorScript) && len(argv) >= 8:
+			return fakeSupervisor(ctx, root, argv, stdout, stderr)
 		}
 		return 0, fmt.Errorf("a line that enters no namespace: %q", req.Command)
 	}
 	// The lease wrapper writes its marker before enterScript runs.
 	_, _ = io.WriteString(stdout, leaseMarker+"1\x00")
-	if !fileExists(filepath.Join(root, fakeServices, systemdService)) || time.Now().Before(launched) {
+	service := filepath.Join(root, fakeServices, systemdService)
+	if !fileExists(service) || fileExists(service+fakeExited) || time.Now().Before(launched) {
 		_, _ = io.WriteString(stderr, "systemd is not running in the guest")
 		return 125, nil
 	}

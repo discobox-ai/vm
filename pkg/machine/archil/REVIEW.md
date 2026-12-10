@@ -107,8 +107,9 @@
 - **Every line a guest operation sends enters systemd's namespaces.** A
   process the driver starts runs in Archil's, where `systemctl` reaches no
   systemd and `/run` is not systemd's; only `ensureScript`, which makes
-  systemd run, `haltScript`, which kills it, and the readiness `true` may
-  run there. A new guest script
+  systemd run, `haltScript`, which kills it, `supervisorScript`, which asks
+  Archil's supervisor why systemd is gone and so must answer without it,
+  and the readiness `true` may run there. A new guest script
   goes through `command`, and the fake refuses a line that does not.
 - **Create and Start don't wait for systemd's boot, so nothing after them
   may assume it is done.** They return once systemd's process can be
@@ -122,7 +123,10 @@
 - **The fake container harness stands in for Archil's supervisor.**
   `fakeArchilClient` and `fakeInit` (`container_test.go`) play what vm#86
   saw of `archil-client services`; a change to how the driver uses it is
-  checked on Archil, not against the stand-in alone.
+  checked on Archil, not against the stand-in alone. A stand-in command a
+  test needs plays what Archil was seen to do, not what suits the test:
+  its `services stop` disables the service, as Archil's does, so a test
+  that stops it uses a VM no boot follows (vm#294).
 - **A command entered into systemd's namespaces stays in its nsenter's
   process group.** Archil's kill SIGKILLs the group (seen 2026-11-21: no
   trap ran, and nothing was left), and that is what ends a killed command

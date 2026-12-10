@@ -992,3 +992,9 @@ func checkForwards(name, pool string, forwards []machine.Forward) error {
 func (*Driver) SetEgress(context.Context, machine.Instance, machine.Egress) (machine.Egress, error) {
 	return machine.Egress{}, machine.ErrUnsupported
 }
+
+// Supervisor is ErrUnsupported: a local guest's init is its kernel's PID 1,
+// under no supervisor.
+func (*Driver) Supervisor(context.Context, machine.Instance) (machine.SupervisorReport, error) {
+	return machine.SupervisorReport{}, fmt.Errorf("no supervisor runs the guest's init: %w", machine.ErrUnsupported)
+}
