@@ -207,6 +207,17 @@ type fakeProc struct {
 	broken bool
 }
 
+// kill ends the process: its command's context, and its stdin pipe.
+// Canceling alone is not enough: exec's Wait, even after WaitDelay, waits
+// for its stdin copy, which reads this pipe and ends only when the pipe is
+// closed. A process ended by halt or the cleanup while the client still
+// held its stdin open never ended, and the cleanup's server Close hung on
+// its log stream (vm#322).
+func (p *fakeProc) kill() {
+	p.cancel()
+	_ = p.stdin.CloseWithError(errors.New("killed"))
+}
+
 type fakeFrame struct {
 	channel string
 	data    []byte
@@ -277,7 +288,7 @@ func newFakeAPI(t *testing.T, dir string) *fakeAPI {
 		close(f.closing)
 		f.mu.Lock()
 		for _, p := range f.procs {
-			p.cancel()
+			p.kill()
 		}
 		f.mu.Unlock()
 		f.gateway.Close()
@@ -576,7 +587,7 @@ func (f *fakeAPI) searchSandboxes(w http.ResponseWriter, r *http.Request) {
 func (f *fakeAPI) halt(s *fakeSandbox) {
 	for _, p := range f.procs {
 		if p.sandbox == s.id {
-			p.cancel()
+			p.kill()
 		}
 	}
 	s.systemd = false
@@ -1311,8 +1322,7 @@ func (f *fakeAPI) processSignal(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError, "INTERNAL", "the signal was not delivered")
 		return
 	}
-	p.cancel()
-	_ = p.stdin.CloseWithError(errors.New("killed"))
+	p.kill()
 	w.WriteHeader(http.StatusNoContent)
 }
 
