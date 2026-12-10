@@ -116,8 +116,11 @@ jobs:
 
   # The libkrun driver booted (ADR 26-11-03-530 §9): its runtime and the
   # guest image's libkrun kernel built and verified from the checkout, then
-  # machinetest and internal/e2e on them. GitHub's own Linux runners expose
-  # /dev/kvm; the first step lets the runner's user open it.
+  # machinetest and internal/e2e on them. Then the published runtime
+  # libkrun.DefaultRuntime pins, and the default guest image, pulled by
+  # digest from ghcr.io and booted through the command line: a red last step
+  # can be the registry, or a pinned digest gone from it. GitHub's own Linux
+  # runners expose /dev/kvm; the first step lets the runner's user open it.
   libkrun:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
