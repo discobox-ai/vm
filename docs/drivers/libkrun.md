@@ -167,10 +167,13 @@ never half-closes:
 `go tool task test:libkrun` builds the static binary, the runtime, and the
 amd64 guest image. It then runs `machinetest` (`TestConformance`, gated on
 `DISCO_VM_LIBKRUN_BASE`) and `internal/e2e` with `DISCO_VM_DRIVER=libkrun`,
-both on the checkout's runtime build. `go tool task test:libkrun:pinned`
-boots the published one: the command line with no runtime or base set, in
-an empty root, so it pulls `DefaultRuntime` and `DefaultBase` by digest,
-then checks that the launcher runs from that pull and execs in the guest.
+both on the checkout's runtime build, as a `krun/v*` release must boot its
+new build before its pin moves. `go tool task test:libkrun:pinned` boots the
+published one: `internal/e2e`'s `TestPinnedRuntime` runs the command line
+with no runtime directory and the default base, in an empty root, so it
+pulls `DefaultRuntime` and `DefaultBase` by digest. It checks that the one
+runtime pulled is `DefaultRuntime`'s digest, that the VM's launcher runs from
+it, and execs in the guest.
 CI's `libkrun` job runs both on a GitHub-hosted `ubuntu-24.04` runner, which
 exposes `/dev/kvm`. Depot's runners are not known to, so that job and the
 release's boot run outside Depot (a `ci.runners` waiver in `.repocheck.yaml`).
