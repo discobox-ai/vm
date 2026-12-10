@@ -146,7 +146,8 @@ func TestSetEgressRunningAndStopped(t *testing.T) {
 
 // A committed VM holds no fence, and a VM made from it holds its own
 // A commit writes no policy: the committed VM keeps the VM's fence, and a
-// copy holds its own spec's, or none.
+// copy holds its own spec's, or none (sent environment, since the
+// committed VM holds a fence of its own).
 func TestACommitKeepsTheFenceAndACopyHoldsItsOwn(t *testing.T) {
 	if testing.Short() {
 		t.Skip("boots the fake's guests")
@@ -189,32 +190,83 @@ func TestACommitKeepsTheFenceAndACopyHoldsItsOwn(t *testing.T) {
 }
 
 // Review item 1: with fences on by default, VMs that never had a fence
-// commit and copy on a plan without network controls, and no policy is
-// written or sent.
+// commit and copy on a plan without network controls, and with a key
+// without network.write, and no policy is written or sent.
 func TestUnfencedVMsCommitAndCopyWithoutAPolicy(t *testing.T) {
+	if testing.Short() {
+		t.Skip("boots the fake's guests")
+	}
+	for _, refusal := range []string{"plan", "key"} {
+		f, d := fencedDriver(t)
+		f.mu.Lock()
+		f.noNetworkPlan = refusal == "plan"
+		f.noNetworkWrite = refusal == "key"
+		f.mu.Unlock()
+		ctx := context.Background()
+		inst, err := d.Create(ctx, machine.InstanceSpec{Name: "vm"})
+		if err != nil {
+			t.Fatalf("%s: %v", refusal, err)
+		}
+		committed, err := d.Commit(ctx, inst)
+		if err != nil {
+			t.Fatalf("commit with no network %s: %v", refusal, err)
+		}
+		if _, err := d.Create(ctx, machine.InstanceSpec{Name: "copy", From: &committed}); err != nil {
+			t.Fatalf("a copy with no network %s: %v", refusal, err)
+		}
+		f.mu.Lock()
+		if f.netPuts != 0 || f.netSends != 0 {
+			t.Errorf("no network %s: wrote %d policies and sent %d", refusal, f.netPuts, f.netSends)
+		}
+		f.mu.Unlock()
+	}
+}
+
+// From the second review: where the account's environment sets a policy,
+// a VM with no fence follows it. Its create, commit and copy succeed, it
+// reads unfenced (its fence is its spec's), and a copy of a fenced VM
+// is sent environment and follows it too.
+func TestAnUnfencedVMFollowsItsEnvironmentsPolicy(t *testing.T) {
 	if testing.Short() {
 		t.Skip("boots the fake's guests")
 	}
 	f, d := fencedDriver(t)
 	f.mu.Lock()
-	f.noNetworkPlan = true
+	f.envPolicy = &networkPolicy{Mode: netAllow, Allow: []string{"example.com"}}
 	f.mu.Unlock()
 	ctx := context.Background()
-	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "vm"})
+	plain, err := d.Create(ctx, machine.InstanceSpec{Name: "plain", Start: &machine.BootOptions{}})
+	if err != nil {
+		t.Fatalf("an unfenced create under an environment policy: %v", err)
+	}
+	if plain.Egress != nil {
+		t.Fatalf("an unfenced VM reads %+v, want none of its own", plain.Egress)
+	}
+	stop(ctx, t, d, plain)
+	committed, err := d.Commit(ctx, plain)
+	if err != nil {
+		t.Fatalf("commit under an environment policy: %v", err)
+	}
+	if _, err := d.Create(ctx, machine.InstanceSpec{Name: "copy", From: &committed}); err != nil {
+		t.Fatalf("an unfenced copy under an environment policy: %v", err)
+	}
+	fenced, err := d.Create(ctx, machine.InstanceSpec{Name: "fenced", Egress: &machine.Egress{}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	committed, err := d.Commit(ctx, inst)
+	fc, err := d.Commit(ctx, fenced)
 	if err != nil {
-		t.Fatalf("commit on a plan without network controls: %v", err)
+		t.Fatal(err)
 	}
-	if _, err := d.Create(ctx, machine.InstanceSpec{Name: "copy", From: &committed}); err != nil {
-		t.Fatalf("a copy on a plan without network controls: %v", err)
+	open, err := d.Create(ctx, machine.InstanceSpec{Name: "open", From: &fc})
+	if err != nil {
+		t.Fatalf("an unfenced copy of a fenced VM under an environment policy: %v", err)
 	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.netPuts != 0 || f.netSends != 0 {
-		t.Fatalf("wrote %d policies and sent %d", f.netPuts, f.netSends)
+	if open.Egress != nil {
+		t.Fatalf("an unfenced copy of a fenced VM reads %+v", open.Egress)
+	}
+	if n := f.netOf(open.ID); n.own {
+		t.Fatalf("the copy holds a policy of its own %+v, want its environment's", n)
 	}
 }
 
@@ -308,6 +360,12 @@ func TestAPolicyNotTheFenceAskedIsRefused(t *testing.T) {
 	}
 	if holds(sandboxNetwork{Mode: netAllow, Allow: []string{"example.com"}}, &machine.Egress{}) {
 		t.Error("an allow list read as an empty fence")
+	}
+	if !holds(sandboxNetwork{Mode: netAllow, Allow: []string{"203.0.113.7/32", "2001:db8::1/128"}, Source: netSourceSandbox}, &machine.Egress{Allow: []string{"203.0.113.7", "2001:db8::1"}}) {
+		t.Error("an address and its single-address range read as different fences")
+	}
+	if holds(sandboxNetwork{Mode: netDeny, Source: "environment"}, &machine.Egress{}) {
+		t.Error("an environment's deny read as the VM's own fence")
 	}
 }
 

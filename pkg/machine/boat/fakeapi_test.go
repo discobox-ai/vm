@@ -92,6 +92,12 @@ type fakeAPI struct {
 	// ignoreNetwork takes a policy on create, fork and PUT and keeps the
 	// sandbox's as it was, as a Boat that dropped the field would.
 	ignoreNetwork bool
+	// noNetworkWrite refuses every policy sent, as Boat does a key without
+	// network.write.
+	noNetworkWrite bool
+	// envPolicy is the account environment's policy, which a sandbox with
+	// none of its own follows; nil is Boat's default, open.
+	envPolicy *networkPolicy
 	// netSends counts creates and forks sent a policy; netGets, reads of
 	// one.
 	netSends, netGets int
@@ -156,6 +162,9 @@ type fakeSandbox struct {
 // pending for one read while the sandbox runs, as Boat's host applies it
 // after saving it, and until the next start while it is stopped.
 type fakeNet struct {
+	// own is a policy of the sandbox's own; without one it follows its
+	// environment's (fakeAPI.envPolicy), or Boat's default, open.
+	own   bool
 	mode  string
 	allow []string
 	// stale is a change the sandbox's host has not applied; pendingReads
@@ -165,10 +174,10 @@ type fakeNet struct {
 }
 
 func (n *fakeNet) set(p *networkPolicy, running bool) {
-	if p.Mode == netEnvironment || p.Mode == netOpen {
-		n.mode, n.allow = netOpen, nil
+	if p.Mode == netEnvironment {
+		n.own, n.mode, n.allow = false, "", nil
 	} else {
-		n.mode, n.allow = p.Mode, slices.Clone(p.Allow)
+		n.own, n.mode, n.allow = true, p.Mode, slices.Clone(p.Allow)
 	}
 	n.stale = true
 	if running {
@@ -176,9 +185,21 @@ func (n *fakeNet) set(p *networkPolicy, running bool) {
 	}
 }
 
-func (n *fakeNet) status(running bool) string {
+// effective is the mode and entries the sandbox is held to, and where they
+// come from.
+func (n *fakeNet) effective(env *networkPolicy) (string, []string, string) {
 	switch {
-	case n.mode == netOpen || n.mode == "":
+	case n.own:
+		return n.mode, n.allow, netSourceSandbox
+	case env != nil:
+		return env.Mode, env.Allow, "environment"
+	}
+	return netOpen, nil, "default"
+}
+
+func (n *fakeNet) status(mode string, running bool) string {
+	switch {
+	case mode == netOpen:
 		return "none"
 	case n.stale && !running:
 		return netPending
@@ -190,20 +211,21 @@ func (n *fakeNet) status(running bool) string {
 	return "enforced"
 }
 
-func (n *fakeNet) view(running bool) map[string]any {
-	mode := n.mode
-	if mode == "" {
-		mode = netOpen
-	}
-	allow := n.allow
+func (n *fakeNet) view(env *networkPolicy, running bool) map[string]any {
+	mode, allow, source := n.effective(env)
 	if allow == nil {
 		allow = []string{}
 	}
-	return map[string]any{"mode": mode, "allow": allow, "inbound": "open", "status": n.status(running), "updatedAt": time.Now().UTC().Format(time.RFC3339)}
+	return map[string]any{"mode": mode, "allow": allow, "inbound": "open", "status": n.status(mode, running), "source": source,
+		"updatedAt": time.Now().UTC().Format(time.RFC3339)}
 }
 
 // checkPolicy answers a policy Boat would refuse and is whether it took it.
 func (f *fakeAPI) checkPolicy(w http.ResponseWriter, p *networkPolicy) bool {
+	if f.noNetworkWrite {
+		fail(w, http.StatusForbidden, "api_key_action_forbidden", "This API key cannot perform network.write.")
+		return false
+	}
 	if f.noNetworkPlan {
 		fail(w, http.StatusForbidden, "plan_required", "Your plan does not include network controls. It comes with the $500/month plan and higher.")
 		return false
@@ -245,7 +267,7 @@ func (f *fakeAPI) getNetwork(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusNotFound, "not_found", "Sandbox not found.")
 		return
 	}
-	view := s.net.view(up(s.state))
+	view := s.net.view(f.envPolicy, up(s.state))
 	if f.netStatus != "" {
 		view["status"] = f.netStatus
 	}
@@ -271,7 +293,7 @@ func (f *fakeAPI) putNetwork(w http.ResponseWriter, r *http.Request) {
 	if !f.ignoreNetwork {
 		s.net.set(&p, up(s.state))
 	}
-	reply(w, http.StatusOK, map[string]any{"ok": true, "type": "network.updated", "network": s.net.view(up(s.state))})
+	reply(w, http.StatusOK, map[string]any{"ok": true, "type": "network.updated", "network": s.net.view(f.envPolicy, up(s.state))})
 }
 
 // fakeHosted is a hosted port's token, in its URL, and the cookie the edge
@@ -807,7 +829,7 @@ func (f *fakeAPI) forkSandbox(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Network != nil && !f.ignoreNetwork {
 		s.net.set(req.Network, true)
-	} else if src.net.mode != "" && src.net.mode != netOpen {
+	} else if src.net.own {
 		s.net.set(&networkPolicy{Mode: src.net.mode, Allow: src.net.allow}, true)
 	}
 	f.sandboxes = append(f.sandboxes, s)
