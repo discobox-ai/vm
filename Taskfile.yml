@@ -392,6 +392,36 @@ tasks:
       - go test -count=1 -timeout 30m -v ./pkg/machine/libkrun
       - DISCO_VM_DRIVER=libkrun go test -count=1 -timeout 30m -v ./internal/e2e
 
+  # The pinned runtime, booted the way a user boots it: the command line with
+  # no runtime directory and no base set, in an empty root, so Prepare pulls
+  # libkrun.DefaultRuntime and linuximage.DefaultBase by digest. test:libkrun
+  # boots the checkout's runtime build; this is the published one.
+  test:libkrun:pinned:
+    desc: Boot a VM through the command line from the pinned libkrun runtime and guest image, pulled into an empty root (needs /dev/kvm)
+    platforms: [linux/amd64]
+    deps:
+      - build
+    cmds:
+      - |
+        set -eu
+        unset DISCO_VM_KRUN_RUNTIME DISCO_VM_BASE DISCO_VM_LIBKRUN_BASE
+        root=$(mktemp -d)
+        trap 'DISCO_VM_ROOT=$root {{.BINARY}} --driver libkrun rm -f pinned >/dev/null 2>&1 || true; rm -rf "$root"' EXIT
+        export DISCO_VM_ROOT=$root
+        vm() { echo "+ disco-vm --driver libkrun $*"; {{.BINARY}} --driver libkrun "$@"; }
+        echo "+ ls $root"; ls -A "$root"
+        vm info | grep -E '^(driver|check):'
+        vm run pinned
+        echo '+ the one runtime pulled, and the launcher running from it:'
+        src=$(find "$root" -path '*/libkrun/runtime/*/source.json')
+        [ -n "$src" ] && [ "$(echo "$src" | wc -l)" = 1 ] || { echo "want one runtime pulled, have: $src"; exit 1; }
+        cat "$src"; echo
+        grep -q '"ref":"[^"]*@sha256:' "$src" || { echo "the runtime was not pulled by digest"; exit 1; }
+        pgrep -af krun-launch | sed "s|$root|\$ROOT|g"
+        pgrep -af krun-launch | grep -qF "$(dirname "$src")/"
+        vm exec pinned -- sh -c 'uname -sr; . /etc/os-release; echo "$PRETTY_NAME"; systemctl is-system-running || true'
+        vm rm -f pinned
+
   # boxd itself, from any host: machinetest (TestConformance, in pool
   # conformance; DISCO_VM_BOXD_FROM names a committed VM there to start from)
   # and internal/e2e (in pool e2e, or DISCO_VM_E2E_POOL's), each from a fresh

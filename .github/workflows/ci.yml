@@ -131,6 +131,9 @@ jobs:
       - uses: ./.github/actions/task
         with:
           target: test:libkrun
+      - uses: ./.github/actions/task
+        with:
+          target: test:libkrun:pinned
 
   # disco-vm ships on macOS, and vz is cgo: darwin is linted and tested only
   # here.
