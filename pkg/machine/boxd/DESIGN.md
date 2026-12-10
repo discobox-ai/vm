@@ -248,7 +248,12 @@ machines and snapshots (the root
   missing key, with no adapter to ask, is `errNoCredentials`, and a key the exchange or a call
   refuses (`Unauthenticated`, at a call's start or on a stream's message) is
   `machine.ErrUnauthorized`, and drops the cached JWT so the next call
-  exchanges the key, or mints an in-machine token, again. `--debug` prints a new key's answer without its
+  exchanges the key, or mints an in-machine token, again. An exchange its
+  console or gateway cannot serve for now (502, 503, 504) is
+  `machine.ErrUnavailable`; a 500 or a 429 is boxd's own answer, and a
+  failure to reach it is its transport's error. A gRPC call's outage stays
+  gRPC's `Unavailable`, which boxd also answers for a guest it cannot reach
+  yet, so it is not marked. `--debug` prints a new key's answer without its
   secret. An issued key outliving its TTL is taken back (`ErrCannotIssue`,
   naming it if the delete fails), and a name is issued once while a key of
   it lives (`machine.ErrExists`).

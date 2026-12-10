@@ -283,7 +283,9 @@ list, so a typo never reads as revoked. A provider's refusal of a key is
 `ErrUnauthorized`. A call that the provider's service, or the gateway in
 front of it, answers as unable to serve for now (HTTP 502, 503, or 504) is
 `ErrUnavailable`, so a caller waits it out as it would a network fault and
-never takes it for a refusal (archil; boxd's gRPC says so in its own codes).
+never takes it for a refusal (archil, daytona, and boxd's API-key exchange,
+its one HTTP call; boxd's gRPC calls say so in their own code, `Unavailable`,
+which its guest also answers while it is not reachable yet).
 
 `Bare` at create asks for a machine that holds nothing of the provider's
 account, and `Networks` places it on the caller's networks (ADR
