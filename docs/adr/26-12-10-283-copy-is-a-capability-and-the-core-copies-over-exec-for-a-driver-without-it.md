@@ -110,14 +110,23 @@ with no change made, and this ADR goes the other way.
    only an `ErrUnsupported` pair. discobox's own calls to `Guest.CopyTo`
    and `CopyFrom` move to the `machine` functions in the change that takes
    this version of disco-vm.
-5. **Exec reports lost output at the loss.** The copy-out protocol asks
-   for a chunk and waits for it, so output that went missing would leave
-   it waiting forever. `Process`'s doc gains a rule: a driver whose
-   provider can drop a process's output fails `Wait` at the first loss,
-   with that as its error, and kills the process. That's what daytona's
-   `Exec` does already. archil's `Exec` starts every process exact, and
-   its `exact` parameter goes. A driver whose exec never drops output
-   (boxd's stream, the agent's) already meets the rule.
+5. **An exec can ask to fail at the first lost output.** The copy-out
+   protocol asks for a chunk and waits for it, so output that went
+   missing would leave it waiting forever. `ExecRequest` gains
+   `ExactOutput bool` (`json:"exactOutput,omitempty"`), which every driver
+   honours. A process started with it whose provider drops any of its
+   output fails `Wait` at the first loss, with that as its error, and is
+   killed. Both of the fallback's scripts run with it. Without it, a
+   driver keeps what it does today: archil lets the process run to its
+   end and reports the loss at exit (`process.go:455`), so its side
+   effects complete. Daytona fails and kills at the loss either way,
+   because a process that never ends would otherwise never report it
+   (`daytona/toolbox.go:311`). archil's `Exec` passes the field as its
+   `exact` parameter, and its private exact start for `CopyFrom` goes. A
+   driver whose exec never drops output (boxd's stream, the agent's)
+   meets the field by doing nothing. The field crosses `served` and the
+   agent's protocol like `ExecRequest`'s other fields, and `served`'s
+   version check keeps a client from reaching a server that would drop it.
 6. **`machine.Run` doesn't close stdin after a failed read.** If reading
    the caller's stdin fails, `Run` closes the process (killing it) rather
    than closing its stdin, and returns the read error, joined with
@@ -179,11 +188,17 @@ with no change made, and this ADR goes the other way.
   copy-outs to test and maintain again, for one driver's throughput. The
   chunked copy costs boxd a round trip per 512 KiB and guest disk equal
   to the tar. That cost is accepted (see Deferred).
+- **Every archil exec exact**, so that the fallback needs no field. That
+  would kill a user's `disco-vm exec`, a package install, or a discobox
+  setup script partway through whenever its output outran Archil's
+  buffer, leaving the guest half-changed. Today such a process runs to its
+  end, and only its caller learns that some output is gone. Losing a log
+  is better than a half-done install, so only a caller that can't go on
+  without every byte (the copy-out protocol) asks for an exact process.
 - **An optional interface by which archil's fallback asks for an exact
   process.** `CLAUDE.md` rules out optional interfaces for behavior the
-  system needs. Failing `Wait` at a loss is also right for any exec: a
-  process whose output is gone can't be told apart from one that wrote
-  less, and daytona already works this way.
+  system needs. A field on `ExecRequest` is part of the seam, honoured by
+  every driver.
 - **A timeout on a chunk that never comes.** A slow `tar -c` on a large
   tree looks the same as lost output until the timeout, and any bound
   either fails healthy copies or makes lost ones wait for it.
@@ -208,8 +223,9 @@ with no change made, and this ADR goes the other way.
 - boxd's copy out stops streaming. It now spools in `/var/tmp`, and costs a
   round trip per 512 KiB. A guest with no room in `/var/tmp` for the tar
   can't be copied out of.
-- On archil, an exec whose output Archil drops now fails and is killed at
-  the loss, rather than running on and failing at its exit.
+- A user's exec on archil is unchanged: if Archil drops its output, it
+  still runs to its end and fails at its exit. Only an exec that asks for
+  `ExactOutput` (the fallback's) is killed at the loss.
 - A copy whose input fails to read no longer completes in the guest.
 - The proof table in `DESIGN.md` gains a copy row, recording for each
   driver which path it takes and the run that proved it.
