@@ -68,3 +68,10 @@
   takes `SIGCHLD` and `SIGURG` all the time. One reached `http.Server.Serve`,
   which ended the agent, and every stream was reset until systemd started it
   again (vm#305).
+- **A test's Unix socket goes in a short `os.MkdirTemp` directory, never
+  `t.TempDir()`.** Darwin's socket path is 104 bytes at most, and a macOS
+  `TMPDIR` with a long test name in it is over.
+- **A failed `accept(2)` is returned as a `*net.OpError`, as package net does.**
+  `http.Server.Serve` retries only a `net.Error` that says it is temporary,
+  asserted and not unwrapped; any other ends the server, and with it the
+  agent.
