@@ -48,8 +48,30 @@ func listenVsock(port uint32) (net.Listener, error) {
 	return &vsockListener{file: file, raw: raw, addr: vsockAddr{CID: unix.VMADDR_CID_ANY, Port: port}}, nil
 }
 
-// dialVsockHost connects to the host (CID 2) on a vsock port.
+// The vsock calls that a signal interrupts, which a test stands in for.
+//
+// Linux's AF_VSOCK answers EINTR from either whenever a signal is pending, a
+// non-blocking accept with nothing queued included, and SA_RESTART does not
+// restart it. The agent takes SIGCHLD from what it execs, and SIGURG from Go's
+// preemption, so both are called again, as package net does for its sockets.
+var (
+	acceptSocket  = unix.Accept
+	connectSocket = unix.Connect
+)
+
+// dialVsockHost connects to the host (CID 2) on a vsock port. A connect a
+// signal interrupted is made again on a new socket: the kernel has abandoned
+// the old one's.
 func dialVsockHost(port uint32) (net.Conn, error) {
+	for {
+		conn, err := connectVsockHost(port)
+		if !errors.Is(err, unix.EINTR) {
+			return conn, err
+		}
+	}
+}
+
+func connectVsockHost(port uint32) (net.Conn, error) {
 	syscall.ForkLock.RLock()
 	fd, err := unix.Socket(unix.AF_VSOCK, unix.SOCK_STREAM, 0)
 	if err == nil {
@@ -59,7 +81,7 @@ func dialVsockHost(port uint32) (net.Conn, error) {
 	if err != nil {
 		return nil, fmt.Errorf("vsock: socket: %w", err)
 	}
-	if err := unix.Connect(fd, &unix.SockaddrVM{CID: unix.VMADDR_CID_HOST, Port: port}); err != nil {
+	if err := connectSocket(fd, &unix.SockaddrVM{CID: unix.VMADDR_CID_HOST, Port: port}); err != nil {
 		_ = unix.Close(fd)
 		return nil, fmt.Errorf("vsock: connect to the host on port %d: %w", port, err)
 	}
@@ -84,12 +106,18 @@ func (l *vsockListener) Accept() (net.Conn, error) {
 		err error
 	)
 	if rerr := l.raw.Read(func(fd uintptr) bool {
-		syscall.ForkLock.RLock()
-		nfd, sa, err = unix.Accept(int(fd))
-		if err == nil {
-			unix.CloseOnExec(nfd)
+		for {
+			syscall.ForkLock.RLock()
+			nfd, sa, err = acceptSocket(int(fd))
+			if err == nil {
+				unix.CloseOnExec(nfd)
+			}
+			syscall.ForkLock.RUnlock()
+			// An EINTR returned to Serve ends the agent.
+			if !errors.Is(err, unix.EINTR) {
+				break
+			}
 		}
-		syscall.ForkLock.RUnlock()
 		return !errors.Is(err, unix.EAGAIN)
 	}); rerr != nil {
 		return nil, rerr
