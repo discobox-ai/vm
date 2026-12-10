@@ -1,9 +1,17 @@
 # 26-12-10-283 — Copy is a capability a driver reports, and the core copies over exec for a driver without it
 
-- **Status**: Proposed (would supersede in part, since it has shipped:
+- **Status**: Accepted (supersedes in part
   [26-12-03-849](26-12-03-849-a-driver-with-no-agent-makes-the-directories-a-copy-in-names-before-tar-runs-and-tar-never-sees-one.md),
-  its copy in run by each driver with no agent)
+  its copy in run by each driver with no agent;
+  [0001](0001-a-driver-runs-guest-operations-and-exposes-one-service-endpoint.md)
+  §1, boxd copying itself;
+  [26-11-03-676](26-11-03-676-an-archil-driver-puts-nothing-in-its-guests-and-makes-a-vm-a-sandbox-named-for-it.md),
+  archil's copies; and
+  [26-12-03-271](26-12-03-271-a-daytona-vm-is-a-v2-linux-sandbox-running-systemd-as-archil-does.md)
+  §5, daytona's copies)
 - **Date**: 2026-12-10
+
+Accepted by the owner by merging #317, 2026-12-10.
 
 ## Context
 

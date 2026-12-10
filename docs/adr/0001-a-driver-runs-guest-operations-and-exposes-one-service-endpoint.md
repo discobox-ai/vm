@@ -3,7 +3,9 @@
 - **Status**: Accepted (§1's boxd shutdown superseded by 26-10-15-833; §1's
   exec TTY and its resizes superseded by
   [26-12-03-648](26-12-03-648-exec-has-no-terminal.md); §3's raw guest ports
-  leaving the seam superseded by 26-10-31-990)
+  leaving the seam superseded by 26-10-31-990; §1's boxd copying itself,
+  tar over its `Exec`, superseded by
+  [26-12-10-283](26-12-10-283-copy-is-a-capability-and-the-core-copies-over-exec-for-a-driver-without-it.md))
 - **Date**: 2026-10-09
 
 ## Context
