@@ -1439,7 +1439,9 @@ func (f *fakeAPI) run(ctx context.Context, s *fakeSandbox, req startRequest, std
 		cmd.Env = append(cmd.Env, k+"="+v)
 	}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, stderr
-	// Its stdin is a pipe the client may never close.
+	// WaitDelay bounds only stdout and stderr that an orphan of the command
+	// holds open. It can't end the copy of stdin, which reads the fake's
+	// pipe until that is closed: kill closes it.
 	cmd.WaitDelay = 5 * time.Second
 	err := cmd.Run()
 	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
