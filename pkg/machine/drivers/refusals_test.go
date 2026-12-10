@@ -33,8 +33,10 @@ import (
 // machinetest's to find. Each create refusal is asked both ways: fresh
 // where the driver has a base (hcs has none, so it would refuse for the
 // missing base and prove nothing), and as a copy of a committed VM where
-// it commits. Only Pause and Machine.Dial, which need a running machine,
-// are left to machinetest.
+// it commits. A window is asked of Create and of Start. Only Pause and
+// Machine.Dial, which need a running machine, and Boot with a window,
+// which boxd refuses only after reading the VM's state, are left to
+// machinetest.
 func TestEveryDriverRefusesWhatItDoesNotDeclare(t *testing.T) {
 	for _, name := range machine.Names() {
 		t.Run(name, func(t *testing.T) { refusals(t, name, nil) })
@@ -130,6 +132,8 @@ func refusals(t *testing.T, name string, values map[string]string) {
 	}
 	if !caps.Display {
 		create("a Create shown on a display without Display", machine.InstanceSpec{Start: &machine.BootOptions{GUI: true}})
+		_, err := d.Start(ctx, inst, machine.BootOptions{GUI: true})
+		refused("a Start shown on a display without Display", err)
 	}
 	if !caps.Bare.Strips() {
 		create("a bare Create the driver can't strip", machine.InstanceSpec{Bare: true})
