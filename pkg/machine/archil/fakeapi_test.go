@@ -1342,11 +1342,13 @@ func runCommand(ctx context.Context, req startRequest, root, hostname string, la
 		}
 		return 0, fmt.Errorf("a line that enters no namespace: %q", req.Command)
 	}
+	// The lease wrapper writes its marker before enterScript runs.
+	_, _ = io.WriteString(stdout, leaseMarker+"1\x00")
 	if !fileExists(filepath.Join(root, fakeServices, systemdService)) || time.Now().Before(launched) {
 		_, _ = io.WriteString(stderr, "systemd is not running in the guest")
 		return 125, nil
 	}
-	_, _ = io.WriteString(stdout, leaseMarker+"1\x00"+enteredMarker)
+	_, _ = io.WriteString(stdout, enteredMarker)
 	arg := func() string { return guest.Resolve(root, argv[len(argv)-1]) }
 	switch {
 	case isScript(argv, infoScript):

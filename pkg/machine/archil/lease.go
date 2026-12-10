@@ -73,6 +73,16 @@ func processLeasePID(out []byte, enteredAt int) (string, bool) {
 	return pid, err == nil && n > 0
 }
 
+// leaseMarkerEnd is the length of the lease wrapper's marker at the start of
+// out, or 0 when out does not start with a whole one.
+func leaseMarkerEnd(out []byte) int {
+	rest, ok := bytes.CutPrefix(out, []byte(leaseMarker))
+	if end := bytes.IndexByte(rest, 0); ok && end >= 0 {
+		return len(leaseMarker) + end + 1
+	}
+	return 0
+}
+
 func (p *process) renewLease(ctx context.Context, pid, token string) {
 	ticker := time.NewTicker(leaseInterval)
 	defer ticker.Stop()

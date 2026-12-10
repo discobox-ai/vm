@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -478,6 +479,8 @@ func TestAGuestOperationWithoutSystemdIsAnError(t *testing.T) {
 	if err := os.Remove(filepath.Join(s.root, fakeServices, systemdService)); err != nil {
 		t.Fatal(err)
 	}
+	notRunning := regexp.MustCompile("^archil: process [^ :]+: systemd is not running in the guest: " +
+		regexp.QuoteMeta(machine.ErrGuestNotRunning.Error()) + "$")
 	for op, call := range map[string]func() error{
 		"exec": func() error {
 			code, err := machine.Run(ctx, m, machine.ExecRequest{Argv: []string{"true"}}, nil, io.Discard, io.Discard)
@@ -505,6 +508,10 @@ func TestAGuestOperationWithoutSystemdIsAnError(t *testing.T) {
 		}
 		if err != nil && !strings.Contains(err.Error(), "systemd is not running in the guest") {
 			t.Errorf("%s on a VM whose systemd is gone: %v, want the guest's own words", op, err)
+		}
+		// An exec's error is its leased process's, with nothing added.
+		if op == "exec" && err != nil && !notRunning.MatchString(err.Error()) {
+			t.Errorf("exec on a VM whose systemd is gone: %q, want it to match %q", err, notRunning)
 		}
 	}
 }
