@@ -2,11 +2,11 @@
 
 - **Status**: Accepted (supersedes in part ADR 26-12-09-169: for Archil VMs
   with data disks, its rollout and existing data rules, and its rule that a
-  replacement attaches no disk found by name; and its refusal of an Archil
-  configuration that has `dataDisk`)
+  replacement attaches no disk found by name; its refusal of `dataDisk`
+  superseded by 26-12-10-516)
 - **Date**: 2026-12-09
 
-Accepted with #331.
+Accepted with #306.
 
 ## Context
 
@@ -49,17 +49,8 @@ New VMs stay as 169 has them: no data disk, and a sandbox labeled
   started, since its guest would come up without its workspace. It can be
   destroyed.
 
-**The `dataDisk` setting is retired**: a configuration that has it, `true` or
-`false`, opens, with a warning, as one without it, and nothing in an
-instance, a capability, or the engine says whether a VM has a disk. An
-embedder needs no knowledge of data disks (vm#326). The command line has no
-flag for it. Other drivers keep 169's rules.
-
-**Upgrades of one VM are not serialized.** Of two at once, the older new
-root is the VM; the other's upgrade fails and leaves its own, without the
-disk, until the next upgrade or destroy. A failed upgrade keeps its new root,
-which may be incomplete, when the VM has no other sandbox, and says to
-upgrade it again.
+The `dataDisk` setting stays removed and refused. Other drivers keep 169's
+rules.
 
 ## Alternatives rejected
 
@@ -71,16 +62,14 @@ upgrade it again.
 - Delete a disk of the name when Destroy finds no sandbox, as the old driver
   did. That is deleting by name alone, and 169 keeps such a disk as the only
   copy of a workspace.
-- Keep `dataDisk` removed and refused. An embedder that stores the driver's
-  configuration could not open a pool made with the key until it rewrote its
-  stored rows, and a driver's fields do not change while it has pools.
 - Delete the disk before the VM's sandbox, so a retried Destroy finds it.
   Archil refuses to delete a sandbox with forks, and by then the workspace of
   a VM that stays would be gone.
 
 ## Consequences
 
-An embedder updates without moving data or rewriting a stored configuration. A Destroy that deletes the sandbox and then fails to delete
+An embedder updates without moving data, and still drops `dataDisk` from its
+configuration. A Destroy that deletes the sandbox and then fails to delete
 the disk reports the disk's ID and leaves it: it shows in the pool's resource
 listing, and an operator deletes it. Each Start, Destroy and Upgrade of a
 sandbox without the label lists its disk.
