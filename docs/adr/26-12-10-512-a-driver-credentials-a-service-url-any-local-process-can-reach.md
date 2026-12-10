@@ -30,7 +30,7 @@ driver:
 | Driver | State | Source |
 |---|---|---|
 | vz, libkrun, hcs | **Closed.** Both URLs are an owner-only `service.sock` (`0o600`) or named pipe. The loopback port was removed by 26-11-14-610 §6. | `pkg/machine/local/shim.go:176`, `servicesock_other.go`, `servicesock_windows.go` |
-| docker | **Open.** `vmConfig` publishes `servicePortKey` on `127.0.0.1` at every start (`pkg/machine/docker/docker.go:520`); `Service` reads the published port and the container's bridge address (`:835`). Neither checks anything. | `pkg/machine/docker/docker.go` |
+| docker | **Open.** `vmConfig` publishes `servicePortKey` on `127.0.0.1` at every start (`pkg/machine/docker/docker.go:524-527`); `Service` (`:898`) reads the published port (`:913`) and the container's bridge address (`:931`). Neither checks anything. | `pkg/machine/docker/docker.go` |
 | fake | **Open, test-only.** `listenService` binds `127.0.0.1:0` because a fake guest is a host process sharing the host's loopback. | `pkg/machine/local/shim.go:listenService` |
 | boxd | **Open by design**, and out of this issue's threat model (below). | `pkg/machine/boxd/service.go` |
 | archil, daytona | **Credentialed.** `Service` mints a per-call token (`URLCapabilities.Credential`), checked at the provider's edge, outside the guest (311, 945). | `pkg/machine/archil/edge.go`, `pkg/machine/daytona/edge.go` |
@@ -55,11 +55,16 @@ URLs an owner-only socket; nothing but the owner's processes can open it.
   shim: "the daemon owns everything... there is no shim" (`pkg/machine/docker/DESIGN.md`).
   disco-vm's only route into a running container today is a `docker exec`
   relay (`dialExec`, used by `dialAgent` for the agent's socket): a
-  short-lived process per connection, not a listener. The committed VM's
-  guest root also has write access to the agent binary path the daemon
-  mounts in (`agentPath`), so nothing in the guest can be trusted to check
-  a secret disco-vm handed it, confirming the DESIGN.md's own listed
-  threat and that this is the provider's edge to hold, not the guest's.
+  short-lived process per connection, not a listener. The agent at
+  `agentPath` is copied into the image once, at readying (`putArchive`,
+  `docker.go:267`), and baked in by the `docker commit` that follows; it is
+  not a daemon-managed mount. But the container's root is the guest's own,
+  writable end to end (ADR 0002, 26-10-23-410), so the guest's root can
+  overwrite that file after boot, same as any other — confirmed against a
+  real daemon (replacing the binary at that path and restarting the VM runs
+  the replacement as PID 1). Nothing in the guest can be trusted to check a
+  secret disco-vm handed it, which is why this is the provider's edge to
+  hold, not the guest's.
 - **docker's pool URL** (the container's bridge address) is reached by any
   other container on the same Docker network — a boundary Docker already
   owns (any container on a user-defined bridge reaches any other
@@ -114,21 +119,26 @@ already closed this way.
   change to the container: the container still listens on `0.0.0.0:7302`
   inside its own network namespace, exactly as `Listen` reports today;
   only the daemon's publish of it is gone.
-- **`Service` mints a credential each call** (`machine.Credential{Header:
-  "X-Disco-Vm-Token", Token, Expires}`), checked by the edge before it
-  opens the exec relay; a request without it, or with an old one, is
-  refused before anything reaches the guest, as archil's edge refuses
-  before the guest. The edge keeps the one currently-minted token in its
-  own process memory — a driver may hold state in its own process, only
-  not in the engine (26-10-23-417) — so unlike archil, `RevokeCredential`
-  is real revocation, not merely "not listed any more": it tells the edge
-  to drop the token, closing it to new connections, and is `ErrNotFound`
-  once the container (and so the edge) is gone. A connection already open
-  is not cut, as 311 §4 and 286 already allow.
+- **`Service` mints one credential per call** (`machine.Credential{Header:
+  "X-Disco-Vm-Token", Token, Expires}`), as 311 §3 already has it: one
+  credential for every URL the `Service` call returns, not one per scope.
+  The edge checks it before opening the exec relay for the ingress URL; a
+  request without it, or with an old one, is refused before anything
+  reaches the guest, as archil's edge refuses before the guest. Nothing
+  checks it on the pool path (next bullet), so the same credential simply
+  goes unused there, exactly as a driver with only one URL today leaves
+  the unused scope's field empty.
+  The edge keeps the one currently-minted token in its own process memory
+  — a driver may hold state in its own process, only not in the engine
+  (26-10-23-417). `RevokeCredential` tells the edge to drop the token, so
+  it is real revocation and not merely "not listed any more"; as 286 §2
+  requires of every driver, it is idempotent — a token already dropped, or
+  a container (and so its edge) already gone, is not an error, read the
+  same as an already-revoked one.
 - **The pool URL is unchanged**: `http://<bridge address>:7302`, a direct
-  path with no edge in front of it, for the reason given in Context. It
-  carries no credential (`Credential` on `Service.PoolURL` is nil); a
-  caller on the same Docker network reaches it exactly as today.
+  path with no edge in front of it, for the reason given in Context. A
+  caller on the same Docker network reaches it exactly as today, with or
+  without the credential `Service` minted for the ingress URL.
 - **A caller that calls `Engine.Dial` directly** (not through the ingress
   URL) is unaffected: `Dial` already goes through the agent's exec relay
   and was never the published port.
