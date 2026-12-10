@@ -21,7 +21,8 @@ commit as a fork are done. The conformance suite passes against Boat itself
 again on Dec 9, 2026 at `9389a9f`, after the review of PR #289, 846 s)
 and against a fake of Boat's API. A VM's service is at its port's hosted
 URL, which answers only the port's token, in the URL; this is built and
-passes against the fake, and is not yet run against Boat itself. Egress
+passes against the fake, and was checked by hand on Boat itself (Dec 10,
+2026); its conformance case and `internal/e2e` are not yet run there. Egress
 fences are not done (below). See
 [pkg/machine/boat/DESIGN.md](../../pkg/machine/boat/DESIGN.md) for what it
 does, what was seen on Boat, and what is not done, and ADR
@@ -84,7 +85,10 @@ the token in it is the port's, the same for every caller and every call,
 with no expiry, and Boat revokes none alone. It ends with the sandbox, so a
 destroy or a commit retires it. `disco-vm url --credential` prints `(in the
 URL)` and `never` for it. The owner accepted such a token on Dec 9, 2026
-(#290), in place of a credential minted per caller.
+(#290), in place of a credential minted per caller. Boat hosts a port of a
+running sandbox alone, so `url` of a stopped VM is refused as not running.
+The URL is a link: Boat's edge answers it with a redirect that drops the
+token and sets a cookie, so a client keeps cookies, as a browser does.
 
 These facts are from Boat's documents and from Boat itself, read and seen on
 2026-12-08.
