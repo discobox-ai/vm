@@ -46,14 +46,15 @@ version's.
   leaves them billed forever.
 - **One read of a status just after a start may say starting** (`sb.runs`,
   `settled`). A check for `running` alone skipped a shutdown's flush.
-- **A commit forks, and deletes the original.** Daytona revokes no token it
-  signs, so a committed VM kept as its own stopped sandbox would answer its
-  old service tokens if it were started. Forking it gives it a sandbox the
-  tokens don't name. Daytona answers an old token 404 (the sandbox it names
-  is gone), not the 401 the suite wants of a revoked credential, so the
-  daytona runs set `machinetest.Config.GoneStatus` to 404, a field added
-  for it; every other driver's runs keep 401. A change that keeps the
-  committed VM's old sandbox makes it 409, which fails.
+- **A commit forks, and deletes the original.** A signed URL names its
+  sandbox and the driver revokes none, so a committed VM kept as its own
+  stopped sandbox would answer its old URLs if it were started. Forking it
+  gives it a sandbox the URLs don't name.
+- **A service URL is the secret.** Its token is in the hostname: no error or
+  log holds the URL (`Service`, `TestTokensAfterACommit`). Daytona answers a
+  token it does not honor 404, so the daytona runs set
+  `machinetest.Config.URLRefusalStatus`, and `URLRemovedStatus` for the
+  token removed (502).
 - **The key goes to Daytona's API alone.** The toolbox's host is per region
   and comes from the API, so it is called with a token minted for one
   sandbox (`api.accessToken`), cached only with the key it was minted with,

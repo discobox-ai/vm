@@ -34,8 +34,8 @@ func TestRefusedWithATokenInTheURL(t *testing.T) {
 	if err := cred.Check(u); err != nil {
 		t.Fatal(err)
 	}
-	refused(ctx, t, nil, true, "with a wrong token in it", withToken(u, token, wrongToken(token)), nil)
-	refused(ctx, t, nil, true, "with its token removed", withToken(u, token, ""), nil)
+	refused(ctx, t, Config{}, true, "with a wrong token in it", withToken(u, token, wrongToken(token)), nil)
+	refused(ctx, t, Config{}, true, "with its token removed", withToken(u, token, ""), nil)
 	if code, err := urlStatus(ctx, nil, u, cred); err != nil || code != http.StatusOK {
 		t.Fatalf("GET the URL as given: %d, %v", code, err)
 	}
@@ -49,27 +49,33 @@ func TestRefusedWithATokenInTheURL(t *testing.T) {
 
 // TestRefusalByShape: where the credential goes in a header, a URL is
 // refused only by 401, as before URL credentials; where it is in the URL,
-// by 401, 403, or a failed connection.
+// by 401, 403, or a failed connection, and by the status a driver's runs
+// name for its provider's edge.
 func TestRefusalByShape(t *testing.T) {
 	dns := errors.New("no such host")
 	for _, c := range []struct {
 		inURL bool
+		also  int
 		code  int
 		err   error
 		want  bool
 	}{
-		{false, http.StatusUnauthorized, nil, true},
-		{false, http.StatusForbidden, nil, false},
-		{false, 0, dns, false},
-		{false, http.StatusOK, nil, false},
-		{true, http.StatusUnauthorized, nil, true},
-		{true, http.StatusForbidden, nil, true},
-		{true, 0, dns, true},
-		{true, 0, context.Canceled, false},
-		{true, http.StatusOK, nil, false},
+		{false, 0, http.StatusUnauthorized, nil, true},
+		{false, 0, http.StatusForbidden, nil, false},
+		{false, 0, 0, dns, false},
+		{false, 0, http.StatusOK, nil, false},
+		{false, http.StatusNotFound, http.StatusNotFound, nil, false},
+		{true, 0, http.StatusUnauthorized, nil, true},
+		{true, 0, http.StatusForbidden, nil, true},
+		{true, 0, 0, dns, true},
+		{true, 0, 0, context.Canceled, false},
+		{true, 0, http.StatusOK, nil, false},
+		{true, 0, http.StatusNotFound, nil, false},
+		{true, http.StatusNotFound, http.StatusNotFound, nil, true},
+		{true, http.StatusNotFound, http.StatusConflict, nil, false},
 	} {
-		if got := refusal(c.inURL, c.code, c.err); got != c.want {
-			t.Errorf("refusal(inURL %v, %d, %v) = %v, want %v", c.inURL, c.code, c.err, got, c.want)
+		if got := refusal(c.inURL, c.also, c.code, c.err); got != c.want {
+			t.Errorf("refusal(inURL %v, %d, %d, %v) = %v, want %v", c.inURL, c.also, c.code, c.err, got, c.want)
 		}
 	}
 }

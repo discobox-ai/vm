@@ -166,7 +166,7 @@ func TestASecondCreateOfANameGivesWay(t *testing.T) {
 	f.lag = 200 * time.Millisecond
 	older := &fakeSandbox{id: "sbx_older", name: "dvm-p--a", status: statusStopped, root: t.TempDir(),
 		labels: map[string]string{labelRegion: d.region, labelPool: "p", labelInstance: "a"}, cores: 1, memoryMiB: 1024,
-		created: time.Now().Add(-time.Minute), listedFrom: time.Now().Add(100 * time.Millisecond), gateways: map[uint32]string{}}
+		created: time.Now().Add(-time.Minute), listedFrom: time.Now().Add(100 * time.Millisecond)}
 	f.mu.Lock()
 	f.sandboxes = append(f.sandboxes, older)
 	f.mu.Unlock()
@@ -1592,5 +1592,34 @@ func TestACopyInSendsFullChunks(t *testing.T) {
 	f.mu.Unlock()
 	if want := size/stdinChunk + 2; calls > want {
 		t.Fatalf("a %d-byte copy made %d stdin calls, want at most %d", size, calls, want)
+	}
+}
+
+// TestAServiceURLHoldsItsToken: a service's URL is a signed preview URL,
+// its token in the URL and no header to send, lasting urlLife, with no ID,
+// since Daytona revokes no signed URL alone.
+func TestAServiceURLHoldsItsToken(t *testing.T) {
+	f := newFakeAPI(t, t.TempDir())
+	d := f.driver(t, "p", "")
+	ctx := t.Context()
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := time.Now()
+	svc, err := d.Service(ctx, inst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := svc.Credential
+	if c == nil || !c.InURL() || c.ID != "" {
+		t.Fatalf("a credential in the URL with no ID: got one %v, header or ID set", c != nil)
+	}
+	if err := c.Check(svc.IngressURL, svc.PoolURL); err != nil {
+		t.Fatal(err)
+	}
+	// The expiry is given to the second.
+	if life := c.Expires.Sub(before); life < urlLife-2*time.Second || life > urlLife+time.Minute {
+		t.Fatalf("a URL that lasts %s, want %s", life, urlLife)
 	}
 }

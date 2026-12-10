@@ -5,13 +5,13 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"crypto/tls"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -85,9 +85,9 @@ type fakeAPI struct {
 	// closing is closed when the fake closes, ending the calls a deaf
 	// toolbox holds.
 	closing chan struct{}
-	// gateways serve each sandbox port's preview URL, over TLS.
-	gateways   []*httptest.Server
-	gatewayTLS *tls.Config
+	// gateway serves every signed preview URL, over TLS: the token in a
+	// request's hostname says whose it is.
+	gateway *httptest.Server
 	// requests are every request's host, path, and Authorization, for the
 	// test of where the key goes.
 	requests []fakeRequest
@@ -177,13 +177,12 @@ type fakeSandbox struct {
 	systemd bool
 	// deaf is set while the sandbox's toolbox hangs every call.
 	deaf      bool
-	gateways  map[uint32]string
 	lifecycle lifecycle
 }
 
 type fakeImage struct{ id, name, ref string }
 
-// fakeToken is a toolbox token (toolbox), or a service's (port).
+// fakeToken is a toolbox token (toolbox), or a signed preview URL's (port).
 type fakeToken struct {
 	sandbox string
 	secret  string
@@ -246,7 +245,7 @@ func newFakeAPI(t *testing.T, dir string) *fakeAPI {
 	mux.HandleFunc("GET /sandboxes/{id}/network-policy", f.getNetwork)
 	mux.HandleFunc("PUT /sandboxes/{id}/network-policy", f.putNetwork)
 	mux.HandleFunc("POST /sandboxes/{id}/access-token", f.mintToken)
-	mux.HandleFunc("POST /sandboxes/{id}/ports/{port}/preview-url", f.previewURL)
+	mux.HandleFunc("POST /sandboxes/{id}/ports/{port}/signed-preview-urls", f.signedPreviewURL)
 	mux.HandleFunc("POST /images", f.createImage)
 	mux.HandleFunc("GET /images/{id}", f.getImage)
 	mux.HandleFunc("POST /toolbox/{id}/processes", f.startProcess)
@@ -273,21 +272,15 @@ func newFakeAPI(t *testing.T, dir string) *fakeAPI {
 		}
 		mux.ServeHTTP(w, r)
 	}))
-	gw := httptest.NewUnstartedServer(nil)
-	gw.StartTLS()
-	f.gatewayTLS = &tls.Config{RootCAs: gw.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs} //nolint:gosec // G402: the test's own CA
-	gw.Close()
+	f.gateway = httptest.NewTLSServer(http.HandlerFunc(f.serveGateway))
 	t.Cleanup(func() {
 		close(f.closing)
 		f.mu.Lock()
 		for _, p := range f.procs {
 			p.cancel()
 		}
-		gateways := f.gateways
 		f.mu.Unlock()
-		for _, g := range gateways {
-			g.Close()
-		}
+		f.gateway.Close()
 		f.srv.Close()
 	})
 	return f
@@ -458,7 +451,7 @@ func (f *fakeAPI) createSandbox(w http.ResponseWriter, r *http.Request) {
 	s := &fakeSandbox{
 		id: "sbx_" + randomHex(8), name: req.Name, status: statusRunning, labels: req.Labels, root: root,
 		cores: req.CoresMax, memoryMiB: req.MemoryMaxMiB, created: now, listedFrom: now.Add(f.lag),
-		gateways: map[uint32]string{}, lifecycle: req.Lifecycle, deaf: f.takeDeaf(),
+		lifecycle: req.Lifecycle, deaf: f.takeDeaf(),
 		staleNext: f.staleStarts, idempotency: req.IdempotencyKey,
 	}
 	if s.cores == 0 {
@@ -736,7 +729,7 @@ func (f *fakeAPI) forkSandbox(w http.ResponseWriter, r *http.Request) {
 	s := &fakeSandbox{
 		id: "sbx_" + randomHex(8), name: req.Name, status: statusStopped, labels: map[string]string{}, root: root,
 		cores: src.cores, memoryMiB: src.memoryMiB, created: now, listedFrom: now.Add(f.lag), forkedFrom: src.id,
-		desired: src.desired, applied: src.applied, rev: src.rev, gateways: map[uint32]string{}, lifecycle: src.lifecycle,
+		desired: src.desired, applied: src.applied, rev: src.rev, lifecycle: src.lifecycle,
 	}
 	f.sandboxes = append(f.sandboxes, s)
 	if f.dropFork.CompareAndSwap(true, false) {
@@ -901,12 +894,10 @@ func (f *fakeAPI) putNetwork(w http.ResponseWriter, r *http.Request) {
 	reply(w, http.StatusOK, s.policy())
 }
 
-// mintToken mints a sandbox access token: a toolbox token, or one for a
-// port alone.
+// mintToken mints a sandbox access token for the toolbox.
 func (f *fakeAPI) mintToken(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Operations []string `json:"operations"`
-		Ports      []uint32 `json:"ports"`
 		TTL        int      `json:"ttl_seconds"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -931,60 +922,78 @@ func (f *fakeAPI) mintToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	t := &fakeToken{sandbox: s.id, secret: "tok_" + randomHex(16), toolbox: slices.Contains(req.Operations, "toolbox"), expires: time.Now().Add(time.Duration(req.TTL) * time.Second).Truncate(time.Second)}
-	if len(req.Ports) == 1 {
-		t.port = req.Ports[0]
-	}
 	f.tokens = append(f.tokens, t)
 	reply(w, http.StatusCreated, map[string]any{"access_token": t.secret, "expires_at": t.expires, "token_type": "Bearer", "operations": req.Operations})
 }
 
-// previewURL gives a sandbox port's preview URL, served from its first use
-// for as long as the fake runs, and a preview token the fake does not take
-// (the driver sends a port token).
-func (f *fakeAPI) previewURL(w http.ResponseWriter, r *http.Request) {
+// fakeDomain is the preview URLs' domain: httptest's certificate covers
+// every name under it, and gatewayClient dials the gateway for each.
+const fakeDomain = "example.com"
+
+// signedPreviewURL makes a signed preview URL of a sandbox's port, its
+// token in the hostname, lasting what is asked, 60 s by default and 7 days
+// at most.
+func (f *fakeAPI) signedPreviewURL(w http.ResponseWriter, r *http.Request) {
 	port, err := strconv.ParseUint(r.PathValue("port"), 10, 32)
 	if err != nil {
 		fail(w, http.StatusBadRequest, "BAD_REQUEST", "bad port")
 		return
 	}
+	req := struct {
+		Expires int `json:"expires_in_seconds"`
+	}{Expires: 60}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+		fail(w, http.StatusBadRequest, "BAD_REQUEST", err.Error())
+		return
+	}
+	if req.Expires < 1 || req.Expires > 604800 {
+		fail(w, http.StatusBadRequest, "BAD_REQUEST", "expires_in_seconds out of range")
+		return
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	s := f.sandbox(w, r)
-	if s == nil {
+	switch {
+	case s == nil:
+		return
+	case !live(sandbox{Status: s.status}):
+		fail(w, http.StatusConflict, "CONFLICT", "the sandbox is in a terminal status")
 		return
 	}
-	host, ok := s.gateways[uint32(port)]
-	if !ok {
-		id := s.id
-		g := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			f.serveGateway(w, r, id, uint32(port))
-		}))
-		g.StartTLS()
-		f.gateways = append(f.gateways, g)
-		host = g.Listener.Addr().String()
-		s.gateways[uint32(port)] = host
-	}
-	reply(w, http.StatusOK, map[string]string{"url": "https://" + host + "/", "token": "preview_" + randomHex(8)})
+	t := &fakeToken{sandbox: s.id, secret: "sgn" + randomHex(16), port: uint32(port), expires: time.Now().Add(time.Duration(req.Expires) * time.Second).Truncate(time.Second)}
+	f.tokens = append(f.tokens, t)
+	_, gwPort, _ := net.SplitHostPort(f.gateway.Listener.Addr().String())
+	reply(w, http.StatusCreated, map[string]any{
+		"url":   fmt.Sprintf("https://%d-%s.%s:%s/", port, t.secret, fakeDomain, gwPort),
+		"token": t.secret, "expires_at": t.expires,
+	})
 }
 
-// serveGateway is Daytona's preview proxy, as it answered on Dec 5, 2026: a
-// request with no honored token for the port is refused (401) before the
-// sandbox sees it, and wakes nothing (wake_on_request is off); one with a
-// token is a 409 for a sandbox stopped, a 404 for one deleted, and for one
-// running a 502, since no guest service runs behind the fake.
-func (f *fakeAPI) serveGateway(w http.ResponseWriter, r *http.Request, id string, port uint32) {
+// serveGateway is Daytona's preview proxy, as it answered on Dec 10, 2026: a
+// request whose hostname holds no honored token for the port is refused
+// (404), and one with the token removed fails (502), both before the sandbox
+// sees it; one with a token is a 409 for a sandbox stopped, which it does not
+// wake, a 404 for one deleted, and for one running a 502, since no guest
+// service runs behind the fake.
+func (f *fakeAPI) serveGateway(w http.ResponseWriter, r *http.Request) {
+	label, _, _ := strings.Cut(r.Host, ".")
+	port, secret, _ := strings.Cut(label, "-")
+	if secret == "" {
+		http.Error(w, "upstream failed: no such host", http.StatusBadGateway)
+		return
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	token := r.Header.Get(tokenHeader)
-	if !slices.ContainsFunc(f.tokens, func(t *fakeToken) bool {
-		return t.sandbox == id && t.port == port && t.secret == token && time.Now().Before(t.expires)
-	}) {
-		http.Error(w, "a preview token is required", http.StatusUnauthorized)
+	i := slices.IndexFunc(f.tokens, func(t *fakeToken) bool {
+		return t.port != 0 && strconv.FormatUint(uint64(t.port), 10) == port && t.secret == secret && time.Now().Before(t.expires)
+	})
+	if i < 0 {
+		http.Error(w, "no such preview", http.StatusNotFound)
 		return
 	}
 	for _, s := range f.sandboxes {
 		switch {
-		case s.id != id:
+		case s.id != f.tokens[i].sandbox:
 		case s.status == statusDeleted:
 			http.Error(w, "no such sandbox", http.StatusNotFound)
 			return
@@ -1017,7 +1026,11 @@ func (f *fakeAPI) honoredTokens(id string) []string {
 }
 
 func (f *fakeAPI) gatewayClient() *http.Client {
-	return &http.Client{Transport: &http.Transport{TLSClientConfig: f.gatewayTLS}}
+	tr := f.gateway.Client().Transport.(*http.Transport).Clone()
+	tr.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, f.gateway.Listener.Addr().String())
+	}
+	return &http.Client{Transport: tr}
 }
 
 func (f *fakeAPI) createImage(w http.ResponseWriter, r *http.Request) {

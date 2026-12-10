@@ -106,8 +106,8 @@ func (*Driver) Capabilities() machine.Capabilities {
 		// memory, and Start's resume restores it; the guest's clock was
 		// within a second of the host's after one (Dec 5, 2026).
 		Pause: true,
-		// A preview URL answers only a token Service mints: the ingress
-		// URL, unless asked off, and the pool URL either way.
+		// A signed preview URL holds the token that alone opens it: the
+		// ingress URL, unless asked off, and the pool URL either way.
 		URLs: machine.URLCapabilities{Ingress: machine.URLOptional, Pool: machine.URLAlways, Credential: true},
 	}
 }

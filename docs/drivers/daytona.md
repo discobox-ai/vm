@@ -65,8 +65,9 @@ Daytona pauses a running VM after 24 h, its plan's longest timeout; `start`
 resumes it. A fence is Daytona's network policy, enforced outside the VM:
 `--egress none`, or a list of names, wildcards, and IPv4 ranges. A fence that
 closes DNS is refused: Daytona's resolver answers the names a list allows. A
-VM's service is reached at its private preview URL, with a token `url`
-gives, which lasts 24 h.
+VM's service is reached at a signed preview URL, which `url` gives: the URL
+itself holds the token and is the secret, in its hostname, and lasts an hour.
+No one URL can be revoked.
 
 A test points the driver at another API with the configuration's `baseUrl`
 (`--daytona-base-url`, `$DAYTONA_BASE_URL`), which is sent the key, so it is

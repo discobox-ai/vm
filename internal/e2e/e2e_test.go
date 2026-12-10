@@ -39,6 +39,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	neturl "net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -76,9 +77,9 @@ type target struct {
 	// slow says the install is too slow to repeat in every test, so root is
 	// required.
 	slow bool
-	// lastingURL says a VM's URL outlives a stop (boxd's proxy, archil's
-	// exposed port), so url answers while it is stopped, the same as while
-	// it runs.
+	// lastingURL says url answers while a VM is stopped: boxd's proxy and
+	// archil's exposed port give the same URL as while it runs, and
+	// daytona signs a new one.
 	lastingURL bool
 	// noFrom says a VM made from a committed one does not say which (boxd
 	// does not say which snapshot a machine was restored from), so ls and
@@ -942,15 +943,27 @@ func TestURL(t *testing.T) {
 	} else if code != 0 || !strings.Contains(answer, " 200 ") {
 		t.Fatalf("dial svc %d: exit %d\n%s", guest.AgentPort, code, answer)
 	}
-	// The ingress URL: boxd's, archil's, or daytona's lasting HTTPS URL; a loopback port fake's
+	// The ingress URL: boxd's or archil's lasting HTTPS URL, or daytona's
+	// signed one, new at each call; a loopback port fake's
 	// shim serves, or the Docker daemon publishes; or, on vz, libkrun, and
 	// hcs, an owner-only socket the shim serves.
 	url := strings.TrimSpace(e.ok("url", "svc"))
-	if scoped := strings.TrimSpace(e.ok("url", "--scope", "ingress", "svc")); scoped != url {
+	// Where the token is part of the URL, each call prints another URL,
+	// which is the secret: nothing here compares two, or names one.
+	inURL := e.caps.URLs.Credential && strings.Contains(e.ok("url", "--credential", "svc"), "\n(in the URL)\n")
+	shown := url
+	if inURL {
+		shown = "(a URL holding its token)"
+		if !strings.HasPrefix(url, "https://") {
+			t.Fatal("url svc is not https")
+		}
+	}
+	if scoped := strings.TrimSpace(e.ok("url", "--scope", "ingress", "svc")); !inURL && scoped != url {
 		t.Fatalf("url --scope ingress svc = %q, and url svc %q", scoped, url)
 	}
 	switch tg.driver {
-	case "boxd", "archil", "daytona":
+	case "daytona":
+	case "boxd", "archil":
 		if url != stopped[machine.URLIngress] {
 			t.Fatalf("url svc = %q running, and %q stopped", url, stopped[machine.URLIngress])
 		}
@@ -974,7 +987,7 @@ func TestURL(t *testing.T) {
 	// through the shims, at its socket.
 	pool, code := e.run("url", "--scope", "pool", "svc")
 	pool = strings.TrimSpace(pool)
-	if tg.lastingURL && pool != stopped[machine.URLPool] {
+	if tg.lastingURL && !inURL && pool != stopped[machine.URLPool] {
 		t.Fatalf("url --scope pool svc = %q running, and %q stopped", pool, stopped[machine.URLPool])
 	}
 	switch tg.driver {
@@ -983,7 +996,10 @@ func TestURL(t *testing.T) {
 			t.Fatalf("url --scope pool svc = %q, exit %d; want the container's address at 7302", pool, code)
 		}
 	default:
-		if code != 0 || pool != url {
+		switch {
+		case inURL && (code != 0 || !strings.HasPrefix(pool, "https://")):
+			t.Fatalf("url --scope pool svc: exit %d, want an https URL", code)
+		case !inURL && (code != 0 || pool != url):
 			t.Fatalf("url --scope pool svc = %q, exit %d; want the ingress URL, %s", pool, code, url)
 		}
 	}
@@ -1024,16 +1040,17 @@ func TestURL(t *testing.T) {
 		// A server in the guest, listening where the service file says,
 		// answers at the ingress URL, with the credential the driver
 		// mints where its URLs answer only one, and refuses a request
-		// without it (archil).
+		// without it (archil). A URL that holds its token (daytona) is
+		// asked for as it is: the conformance suite checks what it refuses.
 		credential := ""
-		if e.caps.URLs.Credential {
+		if e.caps.URLs.Credential && !inURL {
 			lines := strings.Split(strings.TrimSpace(e.ok("url", "--credential", "svc")), "\n")
 			if len(lines) != 3 || lines[0] != url || !strings.Contains(lines[1], ": ") {
 				t.Fatalf("url --credential svc printed %q", lines)
 			}
 			credential = lines[1]
 			if _, err := get(t.Context(), url, ""); err == nil || !strings.Contains(err.Error(), "401") {
-				t.Fatalf("GET %s with no credential: %v, want 401", url, err)
+				t.Fatalf("GET %s with no credential: %v, want 401", shown, err)
 			}
 		}
 		var got string
@@ -1041,7 +1058,13 @@ func TestURL(t *testing.T) {
 			got, err = get(t.Context(), url, credential)
 		}
 		if got != greeting {
-			t.Fatalf("GET %s of the guest's server: %q, %v", url, got, err)
+			// A client's error names the URL's host, which is where a
+			// signed URL holds its token.
+			failure := fmt.Sprint(err)
+			if parsed, perr := neturl.Parse(url); inURL && perr == nil {
+				failure = strings.ReplaceAll(failure, parsed.Hostname(), "<host>")
+			}
+			t.Fatalf("GET %s of the guest's server: %q, %s", shown, got, failure)
 		}
 	}
 	e.ok("rm", "-f", "svc")

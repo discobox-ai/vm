@@ -502,18 +502,21 @@ func (a *api) setNetwork(ctx context.Context, id, etag string, rules networkRule
 	return err
 }
 
-// preview is a port's private preview URL and the token that alone reaches
-// it, sent in the X-Daytona-Preview-Token header (PreviewUrl).
-type preview struct {
-	URL   string `json:"url"`
-	Token string `json:"token"`
+// signedPreview is a port's signed preview URL (SignedPreviewUrl): the
+// token stands in the hostname, so the URL alone reaches the port until it
+// expires.
+type signedPreview struct {
+	URL     string    `json:"url"`
+	Token   string    `json:"token"`
+	Expires time.Time `json:"expires_at"`
 }
 
-// previewURL exposes a port privately, where it is not exposed yet, and
-// gives its URL and token (POST .../ports/{port}/preview-url).
-func (a *api) previewURL(ctx context.Context, id string, port uint32) (preview, error) {
-	var p preview
-	err := a.call(ctx, http.MethodPost, fmt.Sprintf("/sandboxes/%s/ports/%d/preview-url", url.PathEscape(id), port), nil, nil, &p)
+// signedPreviewURL makes a signed preview URL of a port, lasting ttl (POST
+// .../ports/{port}/signed-preview-urls).
+func (a *api) signedPreviewURL(ctx context.Context, id string, port uint32, ttl time.Duration) (signedPreview, error) {
+	var p signedPreview
+	body := map[string]any{"expires_in_seconds": int(ttl.Seconds())}
+	err := a.call(ctx, http.MethodPost, fmt.Sprintf("/sandboxes/%s/ports/%d/signed-preview-urls", url.PathEscape(id), port), nil, body, &p)
 	return p, err
 }
 
