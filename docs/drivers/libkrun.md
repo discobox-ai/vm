@@ -43,12 +43,13 @@ The runtime is one directory (`pkg/machine/libkrun/runtime`, built by
   `lib/` (by hand, 2026-11-03). The image build runs its
   `--version` that way in an empty filesystem.
 - `libkrun.DefaultRuntime` names the runtime image,
-  `ghcr.io/discobox-ai/disco-vm-krun`. Prepare pulls it into
-  `cache/libkrun/runtime/<digest>`, with go-containerregistry and no daemon.
-  It checks the platform and the files, and runs the launcher's
-  `--version`, all before renaming the pull into place. A cached digest needs
-  no network. A tag falls back to its newest pull when the registry cannot be
-  reached.
+  `ghcr.io/discobox-ai/disco-vm-krun`, pinned by digest (`v1`). Prepare
+  pulls it into `cache/libkrun/runtime/<digest>`, with go-containerregistry
+  and no daemon. It checks the platform and the files, and runs the
+  launcher's `--version`, all before renaming the pull into place. A cached
+  pull of that digest, whatever reference it was pulled by, needs no
+  network. With none cached, Prepare needs the registry, and fails naming
+  it when it cannot be reached.
 - The configuration's `runtime` (`--libkrun-runtime`, `$DISCO_VM_KRUN_RUNTIME`;
   ADR 26-11-11-215) names an absolute runtime directory to use as it is.
 - A runtime whose `runtime.json` names another launch configuration version
@@ -56,14 +57,13 @@ The runtime is one directory (`pkg/machine/libkrun/runtime`, built by
 - Releases are a `krun/vN` tag (`.github/workflows/krun-runtime.yml`), in
   one job. It builds the runtime and boots the pinned guest image on it
   (`test:libkrun` with `DISCO_VM_LIBKRUN_BASE=default`). Then it pushes that
-  same build from the cache and prints the digest to pin. Until the first
-  release, `DefaultRuntime` is the `v1` tag. Prepare
-  asks the registry for it, and Boot uses the cached pull.
+  same build from the cache and prints the digest to pin, which moves into
+  `DefaultRuntime` by hand.
 - **Release order.** `linuximage.DefaultBase` pins the published
   `disco-vm-linux:v2` image, which carries `krun/vmlinux`. The `krun/v*`
   release boots that guest before publishing the runtime to pin as
-  `DefaultRuntime`. Until the runtime is published, set
-  `DISCO_VM_KRUN_RUNTIME` to a local runtime build.
+  `DefaultRuntime`. A runtime change that has no release yet runs with
+  `DISCO_VM_KRUN_RUNTIME` set to a local runtime build.
 - Every source the runtime and the kernel are built from (libkrun, passt,
   libkrunfw, Linux) is pinned by its SHA-256 in its Dockerfile. Both build on
   Ubuntu 26.04 LTS at the Taskfile's pin, the runtime with Ubuntu's own

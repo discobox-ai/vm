@@ -291,6 +291,51 @@ func runtimeImage(t *testing.T, files map[string]string, arch string) v1.Image {
 	return img
 }
 
+// DefaultRuntime is pinned by digest (ADR 26-11-03-530 §3), so what a VM
+// runs with is the build the krun/v* release booted, and a cached pull of
+// that digest serves Prepare and Boot with no registry at all.
+func TestDefaultRuntimeIsPinnedByDigest(t *testing.T) {
+	d, err := name.NewDigest(DefaultRuntime, name.StrictValidation)
+	if err != nil {
+		t.Fatalf("DefaultRuntime %q is not a digest reference: %v", DefaultRuntime, err)
+	}
+	if got := d.Context().Name(); got != "ghcr.io/discobox-ai/disco-vm-krun" {
+		t.Fatalf("DefaultRuntime names %s", got)
+	}
+	cache := t.TempDir()
+	dir := filepath.Join(cache, "runtime", strings.TrimPrefix(d.DigestStr(), "sha256:"))
+	for file, content := range fakeRuntime(t, launchVersion, "") {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, file)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, file), []byte(content), 0o755); err != nil { //nolint:gosec // G306: a fake runtime's launcher runs
+			t.Fatal(err)
+		}
+	}
+	// Pulled by another name for the same image: the digest alone finds it.
+	src := `{"ref":"ghcr.io/discobox-ai/disco-vm-krun:v1","digest":"` + d.DigestStr() + `"}`
+	if err := os.WriteFile(filepath.Join(dir, runtimeSourceName), []byte(src), 0o644); err != nil { //nolint:gosec // G306: a reference and a digest
+		t.Fatal(err)
+	}
+	// A tag would ask the registry first; the digest must not.
+	h := &Hypervisor{cacheDir: cache, transport: noRegistry{t}}
+	got, err := h.runtime(t.Context(), cache, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != dir {
+		t.Fatalf("Prepare ran with %s, not the cached pull %s", got, dir)
+	}
+}
+
+// noRegistry fails a test that calls a registry.
+type noRegistry struct{ t *testing.T }
+
+func (n noRegistry) RoundTrip(r *http.Request) (*http.Response, error) {
+	n.t.Errorf("called the registry: %s", r.URL)
+	return nil, errors.New("no registry")
+}
+
 // A runtime is pulled once per digest into the cache, executable, and only
 // once its launcher runs; one for another platform, or whose launcher does
 // not run, is refused and never cached.
