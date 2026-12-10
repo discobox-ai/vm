@@ -41,13 +41,17 @@ func init() {
 // waitLimit bounds each wait for a sandbox to change state.
 const waitLimit = 10 * time.Minute
 
-// stopLimit bounds the driver's own stops (stopAndWait): Archil is given
-// this long from taking a stop until it reports the sandbox stopped, as the
-// engine gives a guest a minute to power off before it forces it. Archil
-// has no harder stop to force one with, so a sandbox still running is an
-// error, not a wait of waitLimit (vm#295: a create's new sandbox was seen to
-// take its stop and run on for minutes; a stop asked of it later stopped it).
+// stopLimit bounds each ask of the driver's own stops (stopAndWait): Archil
+// is given this long from taking a stop to report the sandbox stopped, and
+// is then asked once more, the nearest Archil has to forcing a guest off, and
+// given as long again. Archil's stop is mostly done in seconds, but was seen
+// to take a minute (2026-12-09) and, once, to be taken and not carried out
+// for minutes, where a stop asked later was (vm#295); a sandbox still not
+// stopped after both is an error, not a wait of waitLimit.
 const stopLimit = time.Minute
+
+// errNotStopped is a stop that stopAndWait gave up on.
+var errNotStopped = errors.New("did not stop")
 
 // Driver is the archil driver.
 type Driver struct {
@@ -149,10 +153,10 @@ func (a *api) waitFor(ctx context.Context, id string, states ...string) (sandbox
 	}
 }
 
-// stopAndWait stops a sandbox that runs and waits until it has, for
-// d.stopLimit at most once Archil has taken the stop: one still not
-// stopped then is an error naming the status Archil last reported. A
-// running one has systemd killed and its writes flushed first (haltScript),
+// stopAndWait stops a sandbox that runs and waits until it has: for
+// d.stopLimit once Archil has taken the stop, then, asking the stop again,
+// as long once more. One still not stopped then is errNotStopped, naming
+// the status Archil reports. A running one has systemd killed and its writes flushed first (haltScript),
 // the legacy workspace's where the guest reports that mount, so Archil's
 // stop waits for nothing in the guest; a guest that does not answer, or whose flush fails, is
 // stopped all the same.
@@ -178,20 +182,31 @@ func (d *Driver) stopAndWait(ctx context.Context, id string) error {
 			return fmt.Errorf("archil: stop %s: %w", s.Name, err)
 		}
 	}
-	wait, cancel := context.WithTimeout(ctx, d.stopLimit)
-	defer cancel()
-	_, err = d.api.waitFor(wait, id, "stopped", "exited")
-	if err != nil && ctx.Err() == nil && wait.Err() != nil {
-		// The bound may have run out during a read: read once more.
-		status := "unknown"
-		readCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		if now, err := d.api.sandbox(readCtx, id); err == nil {
-			status = now.Status
-		}
+	for ask := 1; ; ask++ {
+		wait, cancel := context.WithTimeout(ctx, d.stopLimit)
+		_, err = d.api.waitFor(wait, id, "stopped", "exited")
+		timedOut := err != nil && ctx.Err() == nil && wait.Err() != nil
 		cancel()
-		return fmt.Errorf("archil: %s did not stop within %s of its stop: Archil reports it %s", s.Name, d.stopLimit, status)
+		if !timedOut {
+			return err
+		}
+		// The bound may have run out during a read: read once more.
+		readCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		now, rerr := d.api.sandbox(readCtx, id)
+		cancel()
+		switch {
+		case rerr == nil && stopped(now):
+			return nil
+		case rerr != nil:
+			now.Status = "unknown"
+		}
+		if ask == 2 {
+			return fmt.Errorf("archil: %s %w within %s of its stop, asked twice: Archil reports it %s", s.Name, errNotStopped, 2*d.stopLimit, now.Status)
+		}
+		if err := d.api.stopAccepted(ctx, id); err != nil {
+			return fmt.Errorf("archil: stop %s again, still %s after %s: %w", s.Name, now.Status, d.stopLimit, err)
+		}
 	}
-	return err
 }
 
 func stopped(s sandbox) bool { return s.Status == "stopped" || s.Status == "exited" }
@@ -245,7 +260,7 @@ func (d *Driver) Create(ctx context.Context, spec machine.InstanceSpec) (machine
 	made := &made{d: d}
 	inst, err := d.create(ctx, spec, made)
 	if err != nil {
-		if left := made.undo(); left != nil {
+		if left := made.undo(err); left != nil {
 			return machine.Instance{}, fmt.Errorf("%w; and a sandbox made for %q is left: %w", err, spec.Name, left)
 		}
 		return machine.Instance{}, err
@@ -259,15 +274,20 @@ type made struct {
 	sandbox string
 }
 
-// undo removes what was made, stopping the sandbox first, and returns why a
-// sandbox it could not delete is left. Archil deletes no sandbox that runs,
-// so one whose stop it took and never carried out (vm#295) is left:
-// labeled as the VM, it is a VM, which Destroy removes whole.
-func (m *made) undo() error {
+// undo removes what was made after a failure, cause, stopping the
+// sandbox first, and returns why a sandbox it could not delete is left.
+// Archil deletes no sandbox that runs, so one whose stop it took and never
+// carried out (vm#295) is left, labeled as the VM: Destroy removes it. A
+// cause that is such a stop is not asked again, which would only wait as
+// long once more.
+func (m *made) undo(cause error) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	if m.sandbox != "" {
-		stopErr := m.d.stopAndWait(ctx, m.sandbox)
+		var stopErr error
+		if !errors.Is(cause, errNotStopped) {
+			stopErr = m.d.stopAndWait(ctx, m.sandbox)
+		}
 		// A fork may carry its source's tokens.
 		_ = m.d.revokeTokens(ctx, m.sandbox)
 		if err := m.d.api.deleteSandbox(ctx, m.sandbox); err != nil && !isNotFound(err) {

@@ -157,7 +157,10 @@
 - **A stop the driver waits on is bounded by `stopLimit`, not `waitLimit`.**
   A sandbox that took its stop and runs on held a create in "starting" for
   minutes (vm#295). A new wait for a stop the driver asked goes through
-  `stopAndWait`, which fails at `stopLimit` with Archil's status.
+  `stopAndWait`, which asks again at `stopLimit` and fails at the second
+  with Archil's status. Don't make it one ask, or shorten it: a stop on
+  Archil itself took a minute, and a one-minute bound failed a create whose
+  sandbox stopped just after it (2026-12-09).
 - **A failed create says what it left.** `made.undo` returns why a sandbox
   it could not delete is left, and Create's error carries it; a dropped
   undo error once read "may still be running" of a sandbox it had removed,
