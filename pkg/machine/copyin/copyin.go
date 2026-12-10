@@ -1,14 +1,14 @@
-// Package copyin is how a driver with no agent in its guest copies a tar
-// in (ADR 26-12-03-849): Stream reads the caller's tar on the host, and
-// Script, run with sh as root in the guest, extracts what Stream made of
-// it. tar is never given a directory entry, so no copy, cut short or not,
-// changes the mode of a directory the guest already had.
+// Package copyin plays the core's copy fallback in Go, for a fake guest
+// whose root is a host directory (ADR 26-12-10-283): Unpack does what
+// machine.CopyInScript does with what machine.CopyInStream made, and Out
+// what machine.CopyOutScript does. The fakes of the drivers with no agent
+// (archil, boxd, daytona) answer the scripts with them.
 package copyin
 
 import (
 	"archive/tar"
 	"bufio"
-	"context"
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -16,159 +16,15 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/discobox-ai/vm/pkg/guest"
 )
 
-// Script extracts what Stream made into the directory $1, which it makes.
-// It reads the list of directories a line at a time (sh's read takes no
-// more of a pipe than its line), leaves one already there alone, and makes
-// the missing ones with their modes; then tar extracts the rest of stdin,
-// which has no directory entry. What tar unpacks is root's. It runs on GNU's
-// tools and BusyBox's alike.
-//
-// The missing directories are made in batches, in the list's order: a run
-// of up to 256 with one mode is one mkdir and one chmod, since a process for
-// each would be slower than tar by far for a tree that is new. The list keeps
-// the archive's order, which lists a directory before its contents as tar
-// and Pack write one; a parent listed only after a child whose batch has
-// already run is left as mkdir -p made it. A copy killed between a
-// batch's mkdir and its chmod leaves that batch at the guest's default mode;
-// no directory already there is ever changed.
-const Script = `mkdir -p -- "$1" && cd -- "$1" || exit
-set --
-b=
-while IFS= read -r l && [ -n "$l" ]; do
-	m=${l%% *}
-	p=${l#* }
-	case $m in e*)
-		m=${m#e}
-		p=$(printf '%bx' "$p")
-		p=${p%x}
-	esac
-	[ -d "$p" ] && continue
-	if [ -e "$p" ] || [ -L "$p" ]; then rm -f -- "$p" || exit; fi
-	if [ "$m" != "$b" ] || [ $# -ge 256 ]; then
-		if [ $# -gt 0 ]; then mkdir -p -- "$@" && chmod "$b" -- "$@" || exit; fi
-		set --
-		b=$m
-	fi
-	set -- "$@" "$p"
-done
-if [ $# -gt 0 ]; then mkdir -p -- "$@" && chmod "$b" -- "$@" || exit; fi
-exec tar -x -o -f -`
-
-// Stream reads tarStream to its end and returns what Script reads: a line
-// "MODE PATH" for each directory entry, in the archive's order, then an
-// empty line, then a tar of every other entry. MODE is five octal digits
-// (the extra leading zero lets GNU chmod clear a setgid bit a new directory
-// inherited); a path holding a newline is escaped for printf's %b and its
-// mode marked with "e". The tar is spooled to a temporary file, which Close
-// removes. A directory entry naming the destination itself is dropped. ctx
-// ends the reading: a canceled copy stops spooling and leaves no file.
-func Stream(ctx context.Context, tarStream io.Reader) (io.ReadCloser, error) {
-	f, err := os.CreateTemp("", "disco-vm-copy-*.tar")
-	if err != nil {
-		return nil, fmt.Errorf("copy in: %w", err)
-	}
-	s := &stream{file: f}
-	var dirs strings.Builder
-	if err := spool(ctxReader{ctx, tarStream}, f, &dirs); err != nil {
-		_ = s.Close()
-		return nil, fmt.Errorf("copy in: %w", err)
-	}
-	if _, err := f.Seek(0, io.SeekStart); err != nil {
-		_ = s.Close()
-		return nil, fmt.Errorf("copy in: %w", err)
-	}
-	dirs.WriteByte('\n')
-	s.Reader = io.MultiReader(strings.NewReader(dirs.String()), f)
-	return s, nil
-}
-
-// ctxReader is a reader that fails once ctx is done.
-type ctxReader struct {
-	ctx context.Context //nolint:containedctx // it bounds the reads of one Stream
-	r   io.Reader
-}
-
-func (c ctxReader) Read(p []byte) (int, error) {
-	if err := c.ctx.Err(); err != nil {
-		return 0, err
-	}
-	return c.r.Read(p)
-}
-
-// spool writes every entry of r but its directories to w as a tar, and a
-// line for each directory to dirs.
-func spool(r io.Reader, w io.Writer, dirs *strings.Builder) error {
-	buf := bufio.NewWriter(w)
-	tr, tw := tar.NewReader(r), tar.NewWriter(buf)
-	for {
-		h, err := tr.Next()
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			return err
-		}
-		if h.Typeflag == tar.TypeDir {
-			if name := strings.TrimPrefix(path.Clean("/"+h.Name), "/"); name != "" {
-				dirs.WriteString(line(h.Mode, name))
-			}
-			continue
-		}
-		// The tar is written again, in whatever format holds the header; a
-		// sparse file was read whole and is written whole.
-		h.Format = tar.FormatUnknown
-		if h.Typeflag == tar.TypeGNUSparse {
-			h.Typeflag = tar.TypeReg
-		}
-		for k := range h.PAXRecords {
-			if strings.HasPrefix(k, "GNU.sparse.") {
-				delete(h.PAXRecords, k)
-			}
-		}
-		if err := tw.WriteHeader(h); err != nil {
-			return err
-		}
-		if _, err := io.Copy(tw, tr); err != nil { //nolint:gosec // G110: the caller's own copy into its guest, not untrusted input
-			return err
-		}
-	}
-	if err := tw.Close(); err != nil {
-		return err
-	}
-	return buf.Flush()
-}
-
-// line is a directory's line of the list.
-func line(mode int64, name string) string {
-	flag := ""
-	if strings.Contains(name, "\n") {
-		flag = "e"
-		name = strings.NewReplacer(`\`, `\\`, "\n", `\n`).Replace(name)
-	}
-	return fmt.Sprintf("%s%05o %s\n", flag, mode&0o7777, name)
-}
-
-type stream struct {
-	io.Reader
-	file *os.File
-}
-
-func (s *stream) Close() error {
-	err := s.file.Close()
-	if rmErr := os.Remove(s.file.Name()); err == nil {
-		err = rmErr
-	}
-	return err
-}
-
-// Unpack does in Go what Script does with what Stream made, for a fake
-// guest whose root is a host directory: the list's missing directories are
-// made with their modes, and the tar after it is guest.Unpack's.
+// Unpack does in Go what machine.CopyInScript does with what
+// machine.CopyInStream made: the list's missing directories are made with
+// their modes, and the tar after it is guest.Unpack's.
 func Unpack(r io.Reader, dir string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
@@ -238,4 +94,63 @@ func fileMode(m uint32) fs.FileMode {
 		mode |= fs.ModeSticky
 	}
 	return mode
+}
+
+// Out does in Go what machine.CopyOutScript does for path: R once the path
+// is tarred, then a chunk for each count stdin asks for, after its size on a
+// line, a short one last. It returns the script's exit code, with its
+// error on stderr: 1 for a path that does not exist. The files are the host
+// user's, and the tar says they are root's, as a guest's tar run as root
+// does.
+func Out(path string, stdin io.Reader, stdout, stderr io.Writer) int {
+	if _, err := os.Lstat(path); err != nil {
+		_, _ = io.WriteString(stderr, err.Error())
+		return 1
+	}
+	var tarred bytes.Buffer
+	if err := asRoot(&tarred, path); err != nil {
+		_, _ = io.WriteString(stderr, err.Error())
+		return 2
+	}
+	_, _ = io.WriteString(stdout, "R")
+	asks := bufio.NewScanner(stdin)
+	for asks.Scan() {
+		count, err := strconv.Atoi(strings.TrimSpace(asks.Text()))
+		if err != nil {
+			_, _ = fmt.Fprintf(stderr, "a bad count %q", asks.Text())
+			return 2
+		}
+		chunk := tarred.Next(count)
+		_, _ = fmt.Fprintf(stdout, "%d\n", len(chunk))
+		_, _ = stdout.Write(chunk)
+		if len(chunk) < count {
+			return 0
+		}
+	}
+	return 0
+}
+
+// asRoot writes guest.Pack's tar of path to w, every entry root's.
+func asRoot(w io.Writer, path string) error {
+	var packed bytes.Buffer
+	if err := guest.Pack(&packed, path, false); err != nil {
+		return err
+	}
+	tr, tw := tar.NewReader(&packed), tar.NewWriter(w)
+	for {
+		h, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			return tw.Close()
+		}
+		if err != nil {
+			return err
+		}
+		h.Uid, h.Gid, h.Uname, h.Gname = 0, 0, "root", "root"
+		if err := tw.WriteHeader(h); err != nil {
+			return err
+		}
+		if _, err := io.Copy(tw, tr); err != nil { //nolint:gosec // G110: the fake's own tar
+			return err
+		}
+	}
 }

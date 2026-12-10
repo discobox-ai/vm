@@ -7,11 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1515,48 +1512,8 @@ func TestAWriteErrorFailsWait(t *testing.T) {
 	}
 }
 
-// TestCopyOutScriptFailsOnARead runs copyOutScript itself with a dd that
-// fails: it ends with an error and announces no chunk, where it once sent
-// a short chunk the host took for the last, and so a whole tar.
-func TestCopyOutScriptFailsOnARead(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skip("the script reads /proc/self/fd")
-	}
-	src := filepath.Join(t.TempDir(), "file")
-	if err := os.WriteFile(src, []byte("hello"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	run := func(path string) (string, string, error) {
-		cmd := exec.CommandContext(t.Context(), "sh", "-c", copyOutScript, "sh", src)
-		cmd.Env = append(os.Environ(), "PATH="+path)
-		cmd.Stdin = strings.NewReader(strconv.Itoa(copyChunk) + "\n")
-		var out, errOut bytes.Buffer
-		cmd.Stdout, cmd.Stderr = &out, &errOut
-		err := cmd.Run()
-		return out.String(), errOut.String(), err
-	}
-	out, _, err := run(os.Getenv("PATH"))
-	if err != nil || !strings.HasPrefix(out, "R") || !strings.Contains(out, "\n") {
-		t.Fatalf("the script with a working dd: %q, %v", out, err)
-	}
-	shim := t.TempDir()
-	if err := os.WriteFile(filepath.Join(shim, "dd"), []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil { //nolint:gosec // G306: the shim must run
-		t.Fatal(err)
-	}
-	out, errOut, err := run(shim + string(os.PathListSeparator) + os.Getenv("PATH"))
-	if err == nil {
-		t.Fatalf("the script with a dd that fails succeeded: %q", out)
-	}
-	if out != "R" {
-		t.Fatalf("the script with a dd that fails sent %q, want R and no chunk", out)
-	}
-	if !strings.Contains(errOut, "reading the tar failed") {
-		t.Fatalf("stderr %q, want the read's failure", errOut)
-	}
-}
-
-// TestACopyInSendsFullChunks: a copy's stream reaches the toolbox in
-// stdinChunk pieces, not io.Copy's 32 KiB, since each piece is a call.
+// TestACopyInSendsFullChunks: the core's copy in reaches the toolbox in
+// machine.CopyChunk pieces, not io.Copy's 32 KiB, since each piece is a call.
 func TestACopyInSendsFullChunks(t *testing.T) {
 	f := newFakeAPI(t, t.TempDir())
 	d := f.driver(t, "p", "")
@@ -1584,13 +1541,13 @@ func TestACopyInSendsFullChunks(t *testing.T) {
 	f.mu.Lock()
 	before := f.stdinCalls
 	f.mu.Unlock()
-	if err := m.CopyTo(ctx, "/tmp/copy", &buf); err != nil {
+	if err := machine.CopyTo(ctx, d.Capabilities(), m, "/tmp/copy", &buf); err != nil {
 		t.Fatal(err)
 	}
 	f.mu.Lock()
 	calls := f.stdinCalls - before
 	f.mu.Unlock()
-	if want := size/stdinChunk + 2; calls > want {
+	if want := size/machine.CopyChunk + 2; calls > want {
 		t.Fatalf("a %d-byte copy made %d stdin calls, want at most %d", size, calls, want)
 	}
 }

@@ -156,8 +156,8 @@ func TestAllowListRefuses(t *testing.T) {
 	c := client(t, dial, "v1")
 
 	caps := c.Capabilities()
-	if caps.Commit || caps.Pause || caps.Ports || len(caps.Install) > 0 || caps.Keys.Mode != machine.KeysNone {
-		t.Fatalf("capabilities %+v, want commit, pause, ports, volumes, install, and keys narrowed away", caps)
+	if caps.Commit || caps.Pause || caps.Ports || caps.Copy || len(caps.Install) > 0 || caps.Keys.Mode != machine.KeysNone {
+		t.Fatalf("capabilities %+v, want commit, pause, ports, copy, volumes, install, and keys narrowed away", caps)
 	}
 
 	inst, err := c.Create(ctx, machine.InstanceSpec{Name: "allowed", CPUs: 1})
@@ -202,8 +202,16 @@ func TestAllowListRefuses(t *testing.T) {
 	if _, err := m.Exec(ctx, machine.ExecRequest{Argv: []string{"true"}}); !errors.Is(err, served.ErrRefused) {
 		t.Fatalf("exec: %v, want ErrRefused", err)
 	}
-	if err := m.CopyTo(ctx, "/scratch", bytes.NewReader(nil)); !errors.Is(err, served.ErrRefused) {
-		t.Fatalf("copy: %v, want ErrRefused", err)
+	// Copy refused, the client's own copies are unsupported, as a driver
+	// without Copy's are, and machine.CopyTo would copy over exec.
+	if err := m.CopyTo(ctx, "/scratch", bytes.NewReader(nil)); !errors.Is(err, served.ErrRefused) || !errors.Is(err, machine.ErrUnsupported) {
+		t.Fatalf("copy: %v, want ErrRefused and ErrUnsupported", err)
+	}
+	if _, err := m.CopyFrom(ctx, "/etc"); !errors.Is(err, served.ErrRefused) || !errors.Is(err, machine.ErrUnsupported) {
+		t.Fatalf("copy out: %v, want ErrRefused and ErrUnsupported", err)
+	}
+	if err := machine.CopyTo(ctx, caps, m, "/scratch", bytes.NewReader(nil)); !errors.Is(err, served.ErrRefused) {
+		t.Fatalf("copy over a refused exec: %v, want ErrRefused", err)
 	}
 	// The server refuses them itself, to a client that asks anyway.
 	for _, req := range []string{

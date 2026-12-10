@@ -526,7 +526,7 @@ func TestListingPages(t *testing.T) {
 	}
 }
 
-// fakeCopy serves a process API that plays copyOutScript over blob: R, then
+// fakeCopy serves a process API that plays machine.CopyOutScript over blob: R, then
 // a chunk for each count asked on stdin, as the script answers. With drop,
 // the second chunk's bytes come after a gap in the offsets, as Archil sends
 // output it dropped part of. With tarring, it never gets past the tar: it
@@ -617,19 +617,20 @@ func fakeCopy(t *testing.T, blob []byte, drop, tarring bool, killed *atomic.Bool
 	return &api{base: srv.URL, keys: machine.StaticKey(machine.Key{Secret: "secret"}), http: srv.Client()}
 }
 
-// TestCopyFrom: a copy out comes back whole over several chunks, including
-// one whose size is a multiple of a chunk (its last chunk empty), and a
-// chunk Archil dropped part of fails the copy rather than hang it, and
-// kills the process, which never exited.
+// TestCopyFrom: the core's copy out over an archil exec comes back whole
+// over several chunks, including one whose size is a multiple of a chunk
+// (its last chunk empty), and a chunk Archil dropped part of fails the copy
+// rather than hang it, and kills the process, which never exited: the copy
+// asks for ExactOutput, which archil's exec honors.
 func TestCopyFrom(t *testing.T) {
-	for _, size := range []int{10, 2*copyChunk + 100, 2 * copyChunk} {
+	for _, size := range []int{10, 2*machine.CopyChunk + 100, 2 * machine.CopyChunk} {
 		blob := make([]byte, size)
 		for i := range blob {
 			blob[i] = byte(i * 7)
 		}
 		var killed atomic.Bool
 		m := newMachine(fakeCopy(t, blob, false, false, &killed), "sb1", "dev")
-		rc, err := m.CopyFrom(context.Background(), "/x")
+		rc, err := machine.CopyFrom(context.Background(), machine.Capabilities{}, m, "/x")
 		if err != nil {
 			t.Fatalf("%d bytes: %v", size, err)
 		}
@@ -644,8 +645,8 @@ func TestCopyFrom(t *testing.T) {
 	}
 
 	var killed atomic.Bool
-	m := newMachine(fakeCopy(t, make([]byte, 3*copyChunk), true, false, &killed), "sb1", "dev")
-	rc, err := m.CopyFrom(context.Background(), "/x")
+	m := newMachine(fakeCopy(t, make([]byte, 3*machine.CopyChunk), true, false, &killed), "sb1", "dev")
+	rc, err := machine.CopyFrom(context.Background(), machine.Capabilities{}, m, "/x")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -670,15 +671,15 @@ func TestCopyFrom(t *testing.T) {
 // interrupted exec does, rather than running to the end of its tar.
 func TestACanceledCopyFromEndsItsProcess(t *testing.T) {
 	var killed atomic.Bool
-	m := newMachine(fakeCopy(t, make([]byte, 64*copyChunk), false, false, &killed), "sb1", "dev")
+	m := newMachine(fakeCopy(t, make([]byte, 64*machine.CopyChunk), false, false, &killed), "sb1", "dev")
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	rc, err := m.CopyFrom(ctx, "/x")
+	rc, err := machine.CopyFrom(ctx, machine.Capabilities{}, m, "/x")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer rc.Close()
-	if _, err := io.ReadFull(rc, make([]byte, copyChunk)); err != nil {
+	if _, err := io.ReadFull(rc, make([]byte, machine.CopyChunk)); err != nil {
 		t.Fatal(err)
 	}
 	cancel()
@@ -717,7 +718,7 @@ func TestACopyFromCanceledWhileTarringEndsItsProcess(t *testing.T) {
 	defer cancel()
 	copied := make(chan error, 1)
 	go func() {
-		rc, err := m.CopyFrom(ctx, "/x")
+		rc, err := machine.CopyFrom(ctx, machine.Capabilities{}, m, "/x")
 		if err == nil {
 			_ = rc.Close()
 		}

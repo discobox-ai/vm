@@ -116,6 +116,7 @@ func (d *Hypervisor) Capabilities() machine.Capabilities {
 		Ports:       true,
 		AcrossPools: true,
 		Agent:       true,
+		Copy:        true,
 		Install:     []machine.OS{machine.OS(runtime.GOOS)},
 		Commit:      true,
 		Pause:       !d.NoPause,

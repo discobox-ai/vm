@@ -123,7 +123,13 @@ the server refuses it whatever the client does. A VM's guest operations upgrade
 their connection to the agent's protocol, answered by `guest.Relay` over the
 attached machine, with each request checked against the list (exec, copy,
 info, shutdown); `dial` upgrades to the guest port's stream, the agent's or
-the service's alone. That is the shim's control API's shape
+the service's alone. The relay copies with `machine.CopyTo` and `CopyFrom`
+and the served driver's own capabilities, so a driver without `Copy` is
+copied for over its exec on the server, governed by `copy`, not `exec`, and
+the client reports `Copy` exactly when `copy` is allowed (ADR 26-12-10-283
+§8). A client refused `copy` refuses `CopyTo` and `CopyFrom` with
+`ErrRefused` and `machine.ErrUnsupported`, and `machine.CopyTo` copies over
+the remote exec instead, where `exec` is allowed. That is the shim's control API's shape
 (`pkg/machine/local`), and the splice and buffered connection are shared
 from `internal/netutil`.
 

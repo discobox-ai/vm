@@ -644,7 +644,7 @@ func (e *Engine) announceService(ctx context.Context, inst Instance, g machine.G
 		return fmt.Errorf("instance %s: %w", inst.Name, err)
 	}
 	err = machine.UntilReachable(ctx, func() error {
-		return guest.SetService(ctx, g, string(inst.GuestOS), listen)
+		return guest.SetService(ctx, e.Driver.Capabilities(), g, string(inst.GuestOS), listen)
 	})
 	if err != nil {
 		return fmt.Errorf("instance %s: %w", inst.Name, err)

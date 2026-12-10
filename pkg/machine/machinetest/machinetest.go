@@ -48,6 +48,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -383,7 +384,8 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 		if info.OS != string(guestOS) {
 			t.Fatalf("guest reports OS %q, want %q", info.OS, guestOS)
 		}
-		if err := m.CopyTo(ctx, marker, tarOf(t, "proof.txt", "committed")); err != nil {
+		t.Run("copies", func(t *testing.T) { checkCopies(t, caps, m, info, marker) })
+		if err := machine.CopyTo(ctx, caps, m, marker, tarOf(t, "proof.txt", "committed")); err != nil {
 			t.Fatalf("write marker: %v", err)
 		}
 		checkExec(t, m, guestOS, marker)
@@ -392,7 +394,7 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 			if _, err := driver.Commit(ctx, inst); !errors.Is(err, machine.ErrUnsupported) {
 				t.Fatalf("a driver that does not commit committed a running VM: %v, want ErrUnsupported", err)
 			}
-			if got := readMarker(t, m, marker+"/proof.txt"); got != "committed" {
+			if got := readMarker(t, caps, m, marker+"/proof.txt"); got != "committed" {
 				t.Fatalf("a refused commit left the running VM reading %q", got)
 			}
 		}
@@ -420,7 +422,7 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 			t.Fatalf("a refused copy left %s: %v, want ErrNotFound", copied.Name, err)
 		}
 		m = boot(t, inst)
-		if got := readMarker(t, m, marker+"/proof.txt"); got != "committed" {
+		if got := readMarker(t, caps, m, marker+"/proof.txt"); got != "committed" {
 			t.Fatalf("a VM whose commit was refused reads %q once booted again", got)
 		}
 		shutdown(t, m)
@@ -538,11 +540,11 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 		siblingM := boot(t, sibling)
 
 		if limit != 1 && caps.Commit {
-			if got := readMarker(t, childM, marker+"/proof.txt"); got != "committed" {
+			if got := readMarker(t, caps, childM, marker+"/proof.txt"); got != "committed" {
 				t.Fatalf("a VM created from the committed one reads %q", got)
 			}
 		}
-		if _, err := siblingM.CopyFrom(ctx, marker+"/proof.txt"); err == nil {
+		if _, err := machine.CopyFrom(ctx, caps, siblingM, marker+"/proof.txt"); err == nil {
 			t.Fatal("a VM of the start saw a write committed to another")
 		}
 	})
@@ -1156,7 +1158,7 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 		peer := create(t, copied)
 		pm := start(t, peer)
 		proof := randomHex(8)
-		if err := pm.CopyTo(ctx, marker, tarOf(t, "peer.txt", proof)); err != nil {
+		if err := machine.CopyTo(ctx, caps, pm, marker, tarOf(t, "peer.txt", proof)); err != nil {
 			t.Fatal(err)
 		}
 		// The peer is killed below, a power cut, and must still hold the
@@ -1268,7 +1270,7 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 		}
 		t.Cleanup(func() { _ = sm.Kill(context.Background()) })
 		reachable(t, sm)
-		if err := sm.CopyTo(ctx, marker, tarOf(t, "pool.txt", proof)); err != nil {
+		if err := machine.CopyTo(ctx, caps, sm, marker, tarOf(t, "pool.txt", proof)); err != nil {
 			t.Fatal(err)
 		}
 		shutdown(t, sm)
@@ -1328,7 +1330,7 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 		}
 		t.Cleanup(func() { _ = m.Kill(context.Background()) })
 		reachable(t, m)
-		if got := readMarker(t, m, marker+"/pool.txt"); got != proof {
+		if got := readMarker(t, caps, m, marker+"/pool.txt"); got != proof {
 			t.Fatalf("a VM from pool %s's committed VM reads %q, want its proof", other, got)
 		}
 		if len(spec.Forwards) == 0 {
@@ -1530,14 +1532,14 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 		}
 		reachable(t, m)
 		dir := marker
-		if err := m.CopyTo(ctx, dir, tarOf(t, "data.txt", "kept")); err != nil {
+		if err := machine.CopyTo(ctx, caps, m, dir, tarOf(t, "data.txt", "kept")); err != nil {
 			t.Fatalf("write to the workspace of a VM created started: %v", err)
 		}
 		shutdown(t, m)
 		fenced("once it stops")
 		m = boot(t, inst)
 		fenced("booted again")
-		if got := readMarker(t, m, dir+"/data.txt"); got != "kept" {
+		if got := readMarker(t, caps, m, dir+"/data.txt"); got != "kept" {
 			t.Fatalf("the workspace of a VM created started reads %q after a stop and a boot", got)
 		}
 		shutdown(t, m)
@@ -1868,10 +1870,10 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 		}
 		t.Cleanup(func() { _ = m.Kill(context.Background()) })
 		reachable(t, m)
-		if err := m.CopyTo(ctx, marker, tarOf(t, "keyed.txt", "keyed")); err != nil {
+		if err := machine.CopyTo(ctx, caps, m, marker, tarOf(t, "keyed.txt", "keyed")); err != nil {
 			t.Fatalf("copy in with the issued key: %v", err)
 		}
-		if got := readMarker(t, m, marker+"/keyed.txt"); got != "keyed" {
+		if got := readMarker(t, caps, m, marker+"/keyed.txt"); got != "keyed" {
 			t.Fatalf("read back %q", got)
 		}
 		shutdown(t, m)
@@ -1901,7 +1903,7 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 	t.Run("root-replacement-refused", func(t *testing.T) {
 		inst := create(t, copied)
 		m := boot(t, inst)
-		if err := m.CopyTo(ctx, marker, tarOf(t, "workspace.txt", "on the root")); err != nil {
+		if err := machine.CopyTo(ctx, caps, m, marker, tarOf(t, "workspace.txt", "on the root")); err != nil {
 			t.Fatal(err)
 		}
 		shutdown(t, m)
@@ -1913,7 +1915,7 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 			t.Fatalf("root replacement changed the VM: %+v, %v", got, err)
 		}
 		m = boot(t, got)
-		if got := readMarker(t, m, marker+"/workspace.txt"); got != "on the root" {
+		if got := readMarker(t, caps, m, marker+"/workspace.txt"); got != "on the root" {
 			t.Fatalf("workspace after refused root replacement: %q", got)
 		}
 		shutdown(t, m)
@@ -1930,7 +1932,7 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 		}
 		inst := create(t, of(committed))
 		m := boot(t, inst)
-		if err := m.CopyTo(ctx, marker, tarOf(t, "second.txt", "second")); err != nil {
+		if err := machine.CopyTo(ctx, caps, m, marker, tarOf(t, "second.txt", "second")); err != nil {
 			t.Fatalf("write marker: %v", err)
 		}
 		shutdown(t, m)
@@ -1946,10 +1948,10 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 			}
 		}
 		m = boot(t, create(t, of(second)))
-		if got := readMarker(t, m, marker+"/proof.txt"); got != "committed" {
+		if got := readMarker(t, caps, m, marker+"/proof.txt"); got != "committed" {
 			t.Fatalf("a VM of the second committed VM reads %q from the first", got)
 		}
-		if got := readMarker(t, m, marker+"/second.txt"); got != "second" {
+		if got := readMarker(t, caps, m, marker+"/second.txt"); got != "second" {
 			t.Fatalf("a VM of the second committed VM reads %q from its own", got)
 		}
 	})
@@ -2135,9 +2137,9 @@ func tarOf(t *testing.T, name, content string) io.Reader {
 	return &buf
 }
 
-func readMarker(t *testing.T, g machine.Guest, path string) string {
+func readMarker(t *testing.T, caps machine.Capabilities, g machine.Guest, path string) string {
 	t.Helper()
-	stream, err := g.CopyFrom(context.Background(), path)
+	stream, err := machine.CopyFrom(context.Background(), caps, g, path)
 	if err != nil {
 		t.Fatalf("read %s: %v", path, err)
 	}
@@ -2151,6 +2153,125 @@ func readMarker(t *testing.T, g machine.Guest, path string) string {
 		t.Fatal(err)
 	}
 	return string(data)
+}
+
+// checkCopies checks how a running guest copies (ADR 26-12-10-283 §9). A
+// driver without Capabilities.Copy refuses both copies with ErrUnsupported
+// (the suite's other copies then run the fallback). The fallback runs
+// against every Linux guest that is not the fake's, as though the driver
+// reported no Copy: a tree's modes, links, and owner come back as copied
+// in, a missing path is an error, and a copy out canceled midway fails with
+// the context's error.
+func checkCopies(t *testing.T, caps machine.Capabilities, m machine.Guest, info machine.GuestInfo, dir string) {
+	t.Helper()
+	ctx := t.Context()
+	if !caps.Copy {
+		if err := m.CopyTo(ctx, dir, tarOf(t, "refused.txt", "refused")); !errors.Is(err, machine.ErrUnsupported) {
+			t.Errorf("a driver without Copy copied in: %v, want ErrUnsupported", err)
+		}
+		if rc, err := m.CopyFrom(ctx, "/"); !errors.Is(err, machine.ErrUnsupported) {
+			if err == nil {
+				_ = rc.Close()
+			}
+			t.Errorf("a driver without Copy copied out: %v, want ErrUnsupported", err)
+		}
+	}
+	if info.OS != string(machine.Linux) || info.Fake {
+		t.Logf("the exec fallback is not run on a %s guest (fake %t)", info.OS, info.Fake)
+		return
+	}
+	fallback := machine.Capabilities{}
+	dir += "/fallback"
+	big := bytes.Repeat([]byte("disco-vm "), 4*machine.CopyChunk/9+1)
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	for _, h := range []*tar.Header{
+		{Name: "tree/", Mode: 0o750, Typeflag: tar.TypeDir},
+		{Name: "tree/secret", Mode: 0o640, Size: int64(len("secret")), Typeflag: tar.TypeReg},
+		{Name: "tree/link", Mode: 0o777, Linkname: "secret", Typeflag: tar.TypeSymlink},
+		{Name: "tree/big", Mode: 0o644, Size: int64(len(big)), Typeflag: tar.TypeReg},
+	} {
+		if err := tw.WriteHeader(h); err != nil {
+			t.Fatal(err)
+		}
+		switch h.Name {
+		case "tree/secret":
+			_, _ = tw.Write([]byte("secret"))
+		case "tree/big":
+			_, _ = tw.Write(big)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := machine.CopyTo(ctx, fallback, m, dir, &buf); err != nil {
+		t.Fatalf("copy in over exec: %v", err)
+	}
+	stream, err := machine.CopyFrom(ctx, fallback, m, dir+"/tree")
+	if err != nil {
+		t.Fatalf("copy out over exec: %v", err)
+	}
+	got := map[string]*tar.Header{}
+	bodies := map[string][]byte{}
+	tr := tar.NewReader(stream)
+	for {
+		h, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			_ = stream.Close()
+			t.Fatalf("copy out over exec: %v", err)
+		}
+		name := strings.TrimSuffix(h.Name, "/")
+		got[name] = h
+		if bodies[name], err = io.ReadAll(tr); err != nil {
+			_ = stream.Close()
+			t.Fatalf("copy out over exec, %s: %v", name, err)
+		}
+	}
+	_ = stream.Close()
+	for name, want := range map[string]int64{"tree": 0o750, "tree/secret": 0o640, "tree/big": 0o644} {
+		h := got[name]
+		if h == nil {
+			t.Fatalf("copied out over exec: no %s in %v", name, slices.Collect(maps.Keys(got)))
+		}
+		if h.Mode&0o7777 != want || h.Uid != 0 || h.Gid != 0 {
+			t.Errorf("%s came back mode %o, owner %d:%d, want %o, root's", name, h.Mode&0o7777, h.Uid, h.Gid, want)
+		}
+	}
+	if h := got["tree/link"]; h == nil || h.Typeflag != tar.TypeSymlink || h.Linkname != "secret" {
+		t.Errorf("tree/link came back %+v, want a link to secret", h)
+	}
+	if string(bodies["tree/secret"]) != "secret" || !bytes.Equal(bodies["tree/big"], big) {
+		t.Errorf("the files came back %q and %d bytes", bodies["tree/secret"], len(bodies["tree/big"]))
+	}
+	if rc, err := machine.CopyFrom(ctx, fallback, m, dir+"/missing"); err == nil {
+		_ = rc.Close()
+		t.Error("a copy out over exec of a missing path was not refused")
+	}
+
+	cancelCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stream, err = machine.CopyFrom(cancelCtx, fallback, m, dir+"/tree/big")
+	if err != nil {
+		t.Fatalf("copy out over exec: %v", err)
+	}
+	defer stream.Close()
+	if _, err := io.ReadFull(stream, make([]byte, machine.CopyChunk)); err != nil {
+		t.Fatalf("copy out over exec, its first chunk: %v", err)
+	}
+	cancel()
+	done := make(chan error, 1)
+	go func() { _, err := io.Copy(io.Discard, stream); done <- err }()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("a copy out over exec canceled midway ended with %v, want the context's error", err)
+		}
+	case <-time.After(time.Minute):
+		t.Fatal("a copy out over exec canceled midway hung")
+	}
 }
 
 // checkExec runs a process in dir with an added variable and stdin, and

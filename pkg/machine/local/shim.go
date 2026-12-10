@@ -327,7 +327,7 @@ func (d *Driver) runShim(ctx context.Context, id string, gui bool) error {
 	// Other processes reach the machine's guest operations here, on
 	// connections the relay serves once they are upgraded.
 	relay := newConnListener(listener.Addr())
-	relayServer := &http.Server{Handler: guest.Relay(m), ReadHeaderTimeout: 30 * time.Second}
+	relayServer := &http.Server{Handler: guest.Relay(m, d.Capabilities()), ReadHeaderTimeout: 30 * time.Second}
 	go func() { _ = relayServer.Serve(relay) }()
 	defer relayServer.Close()
 	mux.HandleFunc("GET /guest", func(w http.ResponseWriter, _ *http.Request) {

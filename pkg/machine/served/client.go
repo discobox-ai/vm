@@ -413,16 +413,20 @@ func (m *remoteMachine) Exec(ctx context.Context, req machine.ExecRequest) (mach
 	return m.Client.Exec(ctx, req)
 }
 
+// CopyTo is the server's copy, which it makes for a driver of its own
+// without Copy too. One the server refuses is unsupported here as well
+// (Capabilities.Copy is false), so machine.CopyTo copies over Exec instead.
 func (m *remoteMachine) CopyTo(ctx context.Context, dir string, tarStream io.Reader) error {
 	if err := m.allow(OpCopy); err != nil {
-		return err
+		return fmt.Errorf("%w: %w", err, machine.ErrUnsupported)
 	}
 	return m.Client.CopyTo(ctx, dir, tarStream)
 }
 
+// CopyFrom is the server's copy, refused as CopyTo is.
 func (m *remoteMachine) CopyFrom(ctx context.Context, path string) (io.ReadCloser, error) {
 	if err := m.allow(OpCopy); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", err, machine.ErrUnsupported)
 	}
 	return m.Client.CopyFrom(ctx, path)
 }

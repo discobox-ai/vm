@@ -44,9 +44,9 @@ share, their configuration, keys, and runs against the real provider, is in
   hypervisor, `pkg/machine/local` the store and shim that hcs, vz, libkrun,
   and fake share, `pkg/machine/linuximage` the Linux guest image vz and
   libkrun boot, `pkg/machine/agent` the published agent and the check every
-  hypervisor makes of one, `pkg/machine/copyin` the copy in that boxd and
-  archil, with no agent, run as a script, and `machinetest` the
-  conformance suite.
+  hypervisor makes of one, `pkg/machine/copyin` the fakes' play in Go of
+  the copy over exec that the core runs for a driver without
+  `Capabilities.Copy`, and `machinetest` the conformance suite.
 - `pkg/guest`: the guest agent.
 - `internal/cli`: the command line. `internal/e2e`: the CLI lifecycle test.
 - `internal/release`: what a release publishes beside its binaries (checksums,
