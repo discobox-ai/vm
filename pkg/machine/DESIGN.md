@@ -233,7 +233,8 @@ the form of (a guest image, boxd's image name, fake's name) has no format.
 - **`New` normalizes before it constructs** (`machine.Normalize`): a key the
   definition does not list, a missing required field, a retired key beside
   its replacement are refused. A removed storage key is refused with its
-  provider’s migration guidance (ADR 26-12-09-169). A retired key is decoded into its
+  provider’s migration guidance (ADR 26-12-09-169), but archil's `dataDisk`,
+  which is retired (ADR 26-12-09-454). A retired key is decoded into its
   replacement, or dropped, for good; then the driver's validator.
 - **A driver reads no environment for its configuration**; the command line
   does (`ConfigFromEnv`, `ConfigFromValues`), as for a key. What a boot

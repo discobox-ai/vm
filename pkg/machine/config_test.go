@@ -163,7 +163,6 @@ func TestValidateRefusesWhatTheDriverDoesNotTake(t *testing.T) {
 		{"fake", `{} {}`, "not one JSON object"},
 		{"docker", `{"host":"ssh://h"}`, "host: only unix:// and tcp://"},
 		{"docker", `{"root":"relative"}`, "root was removed"},
-		{"archil", `{"dataDisk":true}`, "dataDisk was removed"},
 		{"boxd", `{"region":"fra","addr":"no-port"}`, "addr: not HOST:PORT"},
 		{"boxd", `{"region":"fra","tokenUrl":"http://example.com/t"}`, "tokenUrl: a URL the key is sent to is https"},
 		{"boxd", `{}`, "region is required"},
@@ -184,6 +183,24 @@ func TestValidateRefusesWhatTheDriverDoesNotTake(t *testing.T) {
 	// A base URL stands in for a region's control plane.
 	if err := machine.Validate("archil", json.RawMessage(`{"region":"anywhere","baseUrl":"http://127.0.0.1:1"}`)); err != nil {
 		t.Error(err)
+	}
+}
+
+// An archil configuration made with the data disk setting opens without it,
+// whichever it said (vm#326).
+func TestArchilIgnoresDataDisk(t *testing.T) {
+	for _, value := range []string{"true", "false"} {
+		config := json.RawMessage(`{"region":"aws-us-east-1","dataDisk":` + value + `}`)
+		if err := machine.Validate("archil", config); err != nil {
+			t.Errorf("%s: %v", config, err)
+		}
+		got, err := machine.Normalize("archil", config)
+		if err != nil || string(got) != `{"region":"aws-us-east-1"}` {
+			t.Errorf("%s normalized: %s, %v", config, got, err)
+		}
+		if _, err := machine.New("archil", machine.Config{DriverConfig: config, Keys: machine.StaticKey(machine.Key{Driver: "archil", Secret: "key-fake"})}); err != nil {
+			t.Errorf("New %s: %v", config, err)
+		}
 	}
 }
 

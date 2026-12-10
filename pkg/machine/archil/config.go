@@ -47,8 +47,10 @@ func Definition() machine.Definition {
 		Base: &machine.ConfigField{Label: "Base", Type: machine.ConfigString, Env: machine.BaseEnv, Format: machine.OCIImage, Placeholder: "debian:sid",
 			Description: "The public OCI image a fresh VM runs; empty is Archil's default image."},
 		ConfigFields: []machine.ConfigField{
-			{Key: "dataDisk", Type: machine.ConfigBoolean, Env: "ARCHIL_DATA_DISK",
-				Removed: "remove this setting: a new VM is a root-backed VM, and one that has a data disk keeps it"},
+			// Accepted and ignored, so an embedder needs to know nothing
+			// of data disks: a configuration made with it still opens.
+			{Key: "dataDisk", Type: machine.ConfigBoolean, Env: "ARCHIL_DATA_DISK", Retired: true,
+				Label: "Data disk", Description: "Ignored: a new VM keeps its workspace on its root, and one that has a data disk keeps it."},
 			{Key: "region", Label: "Region", Type: machine.ConfigString, Env: RegionEnv, Required: true, Placeholder: legacyRegion,
 				Description: "The Archil region the driver calls, which keeps its sandboxes and disks: one of " + strings.Join(regions(), ", ") + ". " + legacyRegion + " is where a pool made before it was required keeps its VMs."},
 			{Key: "baseUrl", Label: "Base URL", Type: machine.ConfigString, Env: BaseURLEnv, Advanced: true, Privileged: true,
