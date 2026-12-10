@@ -288,12 +288,13 @@ func (d *Driver) create(ctx context.Context, spec machine.InstanceSpec, size str
 				return machine.Instance{}, fmt.Errorf("boat: the fence of %s: %w", spec.From.Name, err)
 			}
 			// Only a policy of the committed VM's own is kept by a fork and
-			// must be replaced; one it follows from its environment, the
-			// copy follows too.
-			if fenceOf(srcNet) != nil {
-				if !d.fences {
-					return machine.Instance{}, fmt.Errorf("boat: %s holds a fence (Boat's network policy), which a copy would keep, and networkControls is off to remove it: %w", spec.From.Name, machine.ErrUnsupported)
-				}
+			// must be replaced, a fence or an open one; one it follows from
+			// its environment, the copy follows too. With networkControls
+			// off, an open one is kept, since it fences nothing.
+			switch {
+			case fenceOf(srcNet) != nil && !d.fences:
+				return machine.Instance{}, fmt.Errorf("boat: %s holds a fence (Boat's network policy), which a copy would keep, and networkControls is off to remove it: %w", spec.From.Name, machine.ErrUnsupported)
+			case srcNet.own() && d.fences:
 				body.Network = unfenced
 			}
 		}
