@@ -151,7 +151,10 @@ What the policy does, as seen on Boat on Dec 9, 2026:
 - Only Boat's `enforced` counts for a policy that limits anything, and
   its `none` for an open one; any other status, or a mode the driver
   doesn't know, is refused. A VM with no fence follows its environment's
-  policy, if the account sets one, and reads unfenced. The policy Boat
+  policy, if the account sets one, and reads unfenced, as does a VM whose
+  own policy is open (set on Boat to lift the environment's). A source
+  other than Boat's `environment` or `default` counts as the VM's own.
+  The policy Boat
   reports is compared with the one asked (entries in canonical form), and
   a create or a `SetEgress` that gets another fails; the create removes
   its sandbox.
@@ -160,6 +163,15 @@ What the policy does, as seen on Boat on Dec 9, 2026:
 
 These facts are from Boat's documents and from Boat itself, read and seen on
 2026-12-08.
+
+**What ran against Boat** (Dec 9, 2026, on PR #304; a $500 plan, fences
+on by default): `TestFencesOnBoat` passed, and `TestConformance` passed
+every fence subtest, with two failures only from a key without the `host`
+action. That covers fenced creates, starts, commits and copies, and
+`SetEgress` in place, each read back from Boat as the VM's
+own policy. **Not run against Boat:** an account whose environment sets a
+policy, a VM whose own policy is open, and a fork that loses its fence;
+the account had none of these, and only the fake checks them.
 
 ## Not done
 

@@ -712,14 +712,25 @@ type sandboxNetwork struct {
 // it follows from its environment.
 const netSourceSandbox = "sandbox"
 
-// own is whether the policy is the sandbox's own: one Boat reports without
-// a source is taken for its own where it limits anything, so a fence is
-// never mistaken for an environment's.
+// netSourceEnvironment and netSourceDefault are the sources of a policy a
+// sandbox follows rather than holds.
+const (
+	netSourceEnvironment = "environment"
+	netSourceDefault     = "default"
+)
+
+// own is whether the policy is the sandbox's own. Only Boat's environment
+// and default sources are taken for another's: one with no source, or a
+// source the driver doesn't know, is the sandbox's own where it limits
+// anything, so a fence is never mistaken for an environment's.
 func (n sandboxNetwork) own() bool {
-	if n.Source == "" {
-		return n.Mode != netOpen
+	switch n.Source {
+	case netSourceEnvironment, netSourceDefault:
+		return false
+	case netSourceSandbox:
+		return true
 	}
-	return n.Source == netSourceSandbox
+	return n.Mode != netOpen
 }
 
 // network reads a sandbox's policy (GET /sandboxes/{id}/network).

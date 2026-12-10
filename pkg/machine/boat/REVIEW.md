@@ -69,6 +69,11 @@
   sandbox sent no policy, or `environment`, follows its environment's,
   which may limit it: the read-back for no fence accepts any policy that
   isn't the sandbox's own (Boat's `source`), and waits for it like a
-  fence. A VM reports only its own policy as its fence.
+  fence. A VM reports only its own policy as its fence. A VM's own open
+  policy is no fence either; a copy of it is sent `environment`. Only
+  Boat's `environment` and `default` sources are another's: an unknown
+  source is the VM's own, so a fence is never read as none.
   (PR #304's second review: an unfenced copy failed where the environment
   set a policy; `TestAnUnfencedVMFollowsItsEnvironmentsPolicy`.)
+  (Third review: a VM's own open policy stopped starts and commits;
+  `TestAVMsOwnOpenPolicyIsNoFence`.)
