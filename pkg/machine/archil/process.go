@@ -297,20 +297,26 @@ func (p *process) output(stream byte, b []byte) {
 		cut, cutEnd = 0, 0
 	}
 	p.entered = true
+	p.cutHeld(cut, cutEnd, p.pass)
+	p.held, p.heldOut = nil, nil
+}
+
+// cutHeld calls f with what is held, in the order it came, the bytes
+// [cut, cutEnd) of stdout cut out wherever its frames split them.
+func (p *process) cutHeld(cut, cutEnd int, f func(stream byte, b []byte)) {
 	pos := 0
 	for _, h := range p.held {
 		if h.stream != 1 {
-			p.pass(h.stream, h.b)
+			f(h.stream, h.b)
 			continue
 		}
 		start := pos
 		pos += len(h.b)
 		lo := min(max(cut-start, 0), len(h.b))
 		hi := min(max(cutEnd-start, 0), len(h.b))
-		p.pass(1, h.b[:lo])
-		p.pass(1, h.b[hi:])
+		f(1, h.b[:lo])
+		f(1, h.b[hi:])
 	}
-	p.held, p.heldOut = nil, nil
 }
 
 func (p *process) pass(stream byte, b []byte) {
@@ -324,13 +330,15 @@ func (p *process) pass(stream byte, b []byte) {
 }
 
 // notEntered is the error of a process that exited before it entered
-// systemd's namespaces, with what it said, its NULs (a part of the marker,
-// say) dropped.
+// systemd's namespaces, with what it said: the lease wrapper's marker cut
+// out, and NULs (a part of enteredMarker, say) dropped.
 func (p *process) notEntered() error {
-	var said []byte
-	for _, h := range p.held {
-		said = append(said, h.b...)
+	lease := 0
+	if p.leaseToken != "" {
+		lease = leaseMarkerEnd(p.heldOut)
 	}
+	var said []byte
+	p.cutHeld(0, lease, func(_ byte, b []byte) { said = append(said, b...) })
 	msg := string(bytes.TrimSpace(bytes.ReplaceAll(said, []byte{0}, nil)))
 	if msg == "" {
 		msg = "it did not enter systemd's namespaces"

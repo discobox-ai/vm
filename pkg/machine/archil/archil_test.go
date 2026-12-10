@@ -432,6 +432,20 @@ func TestEnteredOutput(t *testing.T) {
 	}
 }
 
+// TestNotEnteredCutsTheLeaseMarker: a leased process whose enterScript exits
+// without entering (systemd gone) reports only what the guest said, with
+// the lease wrapper's marker cut out, as it is from one that enters.
+func TestNotEnteredCutsTheLeaseMarker(t *testing.T) {
+	p := &process{id: "p", stdout: newPipeBuffer(), stderr: newPipeBuffer(), enters: true, leaseToken: "token"}
+	p.output(1, []byte(leaseMarker+"1650\x00"))
+	p.output(2, []byte("systemd is not running in the guest\n"))
+	err := p.notEntered()
+	want := "archil: process p: systemd is not running in the guest: " + machine.ErrGuestNotRunning.Error()
+	if !errors.Is(err, machine.ErrGuestNotRunning) || err.Error() != want {
+		t.Errorf("not entered: %q; want %q", err, want)
+	}
+}
+
 // TestDiskPages: a listing follows nextCursor to the last page, and a name is
 // passed on as Archil's filter.
 func TestDiskPages(t *testing.T) {
