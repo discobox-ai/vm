@@ -6,7 +6,7 @@
   configuration that has `dataDisk`)
 - **Date**: 2026-12-09
 
-Accepted with #306.
+Accepted with #331.
 
 ## Context
 
