@@ -76,6 +76,11 @@
   list again and check the replacement is the VM before mounting.
   Likewise a leftover listed earlier may be the VM by the time it is removed,
   so look again before removing one, and never count the deleted old root.
+- **An upgrade never removes the VM's last sandbox**: with none, nothing says
+  whose the data disk is. One that gives way to another leaves its new root,
+  which the other may yet need, and a failed one removes its new root only
+  while the VM has another (`abandonRoot`). Every way out of a failed upgrade
+  stops what it keeps, so none is left running and billed.
 - **The gated tests build the driver too.** A change to how the fake's
   driver is made (`fakeAPI.driver`), or to what `Create` accepts, is run
   through `go tool task test:archil:container` as well: CI skips
