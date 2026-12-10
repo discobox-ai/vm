@@ -25,9 +25,14 @@ func (d *Driver) whole(rec instanceRecord) error {
 }
 
 // Upgrade refuses to replace the root that holds the VM's workspace.
-func (d *Driver) Upgrade(ctx context.Context, inst machine.Instance, _ *machine.Instance) (machine.Instance, error) {
+func (d *Driver) Upgrade(ctx context.Context, inst machine.Instance, from *machine.Instance) (machine.Instance, error) {
 	if err := d.authorizeInstance(ctx, inst); err != nil {
 		return machine.Instance{}, err
+	}
+	// Without Commit, an upgrade from a committed VM is refused before
+	// the VM is looked up, as Commit and a copy are (Capabilities.Commit).
+	if from != nil && !d.hv.Capabilities().Commit {
+		return machine.Instance{}, fmt.Errorf("%s cannot upgrade a VM from a committed one: %w", d.Name(), machine.ErrUnsupported)
 	}
 	rec, err := d.readPool(inst.ID)
 	if err == nil {

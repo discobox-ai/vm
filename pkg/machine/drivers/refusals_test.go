@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
-	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -15,82 +15,145 @@ import (
 )
 
 // TestEveryDriverRefusesWhatItDoesNotDeclare builds each registered driver
-// offline, with a placeholder config and a dialer that refuses every
-// connection, and calls the methods of each capability it doesn't
-// declare. Each must answer ErrUnsupported, decided before any connection,
-// so a driver's Capabilities and its refusals can't drift apart without a
-// provider account. machinetest checks the same refusals live, per driver.
+// offline, with placeholder config and a dialer that refuses and counts
+// every connection, and asks it for what its Capabilities say it can't
+// do: a commit, an upgrade or a copy without Commit, an install without
+// Install, a window without View, each fence it doesn't hold (create and
+// SetEgress), a credential without one, Reach without Members, networks,
+// a display, a bare machine it can't strip, a forward without Ports,
+// another pool's VM or forward without AcrossPools, and a strict URL
+// request its reach can't meet. Each must answer ErrUnsupported without a
+// connection, so a driver's Capabilities and its refusals can't drift
+// apart unseen without a provider account. Pause and Machine.Dial need a
+// running machine, and are left to machinetest, which checks every
+// refusal here live too.
 func TestEveryDriverRefusesWhatItDoesNotDeclare(t *testing.T) {
 	for _, name := range machine.Names() {
-		t.Run(name, func(t *testing.T) {
-			d, dials := offline(t, name)
-			caps := d.Capabilities()
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			defer cancel()
-			inst := machine.Instance{ID: "id-x", Name: "vm", Pool: "p", GuestOS: machine.Linux}
-			refused := func(what string, err error) {
-				t.Helper()
-				if !errors.Is(err, machine.ErrUnsupported) {
-					t.Errorf("%s: %v, want ErrUnsupported", what, err)
-				}
-			}
-			if !caps.Commit {
-				_, err := d.Commit(ctx, inst)
-				refused("Commit without Commit", err)
-				_, err = d.Upgrade(ctx, inst, &inst)
-				refused("Upgrade from a VM without Commit", err)
-			}
-			if len(caps.Install) == 0 {
-				_, err := d.Install(ctx, machine.InstallSpec{GuestOS: machine.Linux}, "vm")
-				refused("Install without Install", err)
-			}
-			if !caps.View {
-				refused("View without View", d.View(ctx, inst, "t"))
-				refused("ViewInstall without View", d.ViewInstall(ctx, "vm", "t", nil))
-			}
-			if len(caps.Egress) == 0 {
-				_, err := d.SetEgress(ctx, inst, machine.Egress{})
-				refused("SetEgress without Egress", err)
-				_, err = d.Create(ctx, machine.InstanceSpec{Name: "vm", Egress: &machine.Egress{}})
-				refused("a fenced Create without Egress", err)
-			} else if !slices.Contains(caps.Egress, machine.EgressCloseDNS) {
-				_, err := d.Create(ctx, machine.InstanceSpec{Name: "vm", Egress: &machine.Egress{Allow: []string{"example.com"}, CloseDNS: true}})
-				refused("a Create closing DNS without close-dns", err)
-			}
-			if !caps.URLs.Credential {
-				refused("RevokeCredential without a credential", d.RevokeCredential(ctx, "cred-x"))
-			}
-			if len(caps.Members) == 0 {
-				_, err := d.Reach(ctx, inst)
-				refused("Reach without Members", err)
-			}
-			if !caps.Networks {
-				_, err := d.Create(ctx, machine.InstanceSpec{Name: "vm", Networks: []string{"n"}})
-				refused("a Create on a network without Networks", err)
-			}
-			if !caps.Display {
-				_, err := d.Create(ctx, machine.InstanceSpec{Name: "vm", Start: &machine.BootOptions{GUI: true}})
-				refused("a Create shown on a display without Display", err)
-			}
-			if n := dials.Load(); n > 0 {
-				t.Errorf("the refusals dialed %d times; a refusal is decided before any connection", n)
-			}
-		})
+		t.Run(name, func(t *testing.T) { refusals(t, name, nil) })
+	}
+	// Every driver declares Commit, so the fake without it covers the
+	// refusals of a commit, an upgrade and a copy.
+	t.Run("fake-without-commit", func(t *testing.T) {
+		refusals(t, "fake", map[string]string{"noCommit": "true"})
+	})
+}
+
+func refusals(t *testing.T, name string, values map[string]string) {
+	t.Helper()
+	d, dials := offline(t, name, values)
+	caps := d.Capabilities()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	inst := machine.Instance{ID: "id-x", Name: "vm", Pool: "p", GuestOS: machine.Linux}
+	committed := machine.Instance{ID: "id-c", Name: "committed", Pool: "p", GuestOS: machine.Linux}
+	refused := func(what string, err error) {
+		t.Helper()
+		if !errors.Is(err, machine.ErrUnsupported) {
+			t.Errorf("%s: %v, want ErrUnsupported", what, err)
+		}
+	}
+	create := func(what string, spec machine.InstanceSpec) {
+		t.Helper()
+		spec.Name = "vm"
+		_, err := d.Create(ctx, spec)
+		refused(what, err)
+	}
+	if !caps.Commit {
+		_, err := d.Commit(ctx, inst)
+		refused("Commit without Commit", err)
+		_, err = d.Upgrade(ctx, inst, &committed)
+		refused("Upgrade without Commit", err)
+		create("a copy without Commit", machine.InstanceSpec{From: &committed})
+	}
+	if len(caps.Install) == 0 {
+		_, err := d.Install(ctx, machine.InstallSpec{GuestOS: machine.Linux}, "vm")
+		refused("Install without Install", err)
+	}
+	if !caps.View {
+		refused("View without View", d.View(ctx, inst, "t"))
+		refused("ViewInstall without View", d.ViewInstall(ctx, "vm", "t", nil))
+	}
+	if len(caps.Egress) == 0 {
+		_, err := d.SetEgress(ctx, inst, machine.Egress{})
+		refused("SetEgress without Egress", err)
+	}
+	for _, fence := range []struct {
+		what string
+		e    machine.Egress
+	}{
+		{"an empty fence", machine.Egress{}},
+		{"an allow list", machine.Egress{Allow: []string{"example.com"}}},
+		{"an allow list closing DNS", machine.Egress{Allow: []string{"example.com"}, CloseDNS: true}},
+	} {
+		if !caps.Fences(&fence.e) {
+			create("a Create with "+fence.what+" the driver doesn't hold", machine.InstanceSpec{Egress: &fence.e})
+		}
+	}
+	if !caps.URLs.Credential {
+		refused("RevokeCredential without a credential", d.RevokeCredential(ctx, "cred-x"))
+	}
+	if len(caps.Members) == 0 {
+		_, err := d.Reach(ctx, inst)
+		refused("Reach without Members", err)
+	}
+	if !caps.Networks {
+		create("a Create on a network without Networks", machine.InstanceSpec{Networks: []string{"n"}})
+	}
+	if !caps.Display {
+		create("a Create shown on a display without Display", machine.InstanceSpec{Start: &machine.BootOptions{GUI: true}})
+	}
+	if !caps.Bare.Strips() {
+		create("a bare Create the driver can't strip", machine.InstanceSpec{Bare: true})
+	}
+	if !caps.Ports {
+		create("a forward without Ports", machine.InstanceSpec{Forwards: []machine.Forward{{Port: 7402, Instance: "peer", InstancePort: 1}}})
+	}
+	if !caps.AcrossPools {
+		if caps.Commit {
+			from := committed
+			from.Pool = "other"
+			create("a copy of another pool's VM without AcrossPools", machine.InstanceSpec{From: &from})
+		}
+		create("a forward to another pool without AcrossPools", machine.InstanceSpec{Forwards: []machine.Forward{{Port: 7402, Pool: "other", Instance: "peer", InstancePort: 1}}})
+	}
+	for _, scope := range machine.URLScopes {
+		var req machine.URLRequest
+		switch caps.URLs.Of(scope) {
+		case machine.URLNever:
+			req = machine.URLRequest{Mode: machine.URLOn, Strict: true}
+		case machine.URLAlways:
+			req = machine.URLRequest{Mode: machine.URLOff, Strict: true}
+		default:
+			continue
+		}
+		var urls machine.URLRequests
+		if scope == machine.URLPool {
+			urls.Pool = req
+		} else {
+			urls.Ingress = req
+		}
+		create(fmt.Sprintf("a strict %s URL %s the driver can't meet", scope, req.Mode), machine.InstanceSpec{URLs: urls})
+	}
+	if n := dials.Load(); n > 0 {
+		t.Errorf("the refusals dialed %d times; a refusal is decided before any connection", n)
 	}
 }
 
 // offline builds the driver name with each required config field's
-// placeholder (or default), a dialer that refuses and counts every
-// connection, and a key: a placeholder for a driver that calls a provider
-// with one, none (the owner) for one that issues its own keys and refuses
-// any other. A driver that can't be built that way is skipped.
-func offline(t *testing.T, name string) (machine.Driver, *atomic.Int32) {
+// placeholder (or default), values over them, a base where it takes one, a
+// placeholder key, and a dialer that refuses and counts every connection.
+// One listing is its control: a driver that calls out must dial, so the
+// refusals' count can't be blind, and one that checks keys itself, and
+// refuses the placeholder unseen by any provider, is built again as its
+// owner, with no key, whose listing must then work offline. The driver
+// returned is built after the control, with nothing of it remembered.
+func offline(t *testing.T, name string, values map[string]string) (machine.Driver, *atomic.Int32) {
 	t.Helper()
 	def, err := machine.DefinitionOf(name)
 	if err != nil {
 		t.Fatal(err)
 	}
-	values := map[string]string{}
+	all := map[string]string{}
 	for _, f := range def.ConfigFields {
 		if !f.Required || f.Retired {
 			continue
@@ -102,37 +165,56 @@ func offline(t *testing.T, name string) (machine.Driver, *atomic.Int32) {
 		if v == "" {
 			v = "x"
 		}
-		values[f.Key] = v
+		all[f.Key] = v
 	}
-	config, err := machine.ConfigFromValues(name, values)
+	maps.Copy(all, values)
+	config, err := machine.ConfigFromValues(name, all)
 	if err != nil {
-		t.Skipf("no offline config: %v", err)
+		t.Fatalf("no offline config: %v", err)
 	}
 	dials := new(atomic.Int32)
 	cfg := machine.Config{
-		Pool: "p", Base: "ubuntu:24.04", Dir: t.TempDir(), DriverConfig: config,
+		Pool: "p", Dir: t.TempDir(), DriverConfig: config,
 		Keys: machine.StaticKey(machine.Key{Secret: "offline-key"}),
 		Dial: func(_ context.Context, _, addr string) (net.Conn, error) {
 			dials.Add(1)
 			return nil, fmt.Errorf("offline: no connection to %s", addr)
 		},
 	}
-	build := func() (machine.Driver, error) {
-		d, err := machine.New(name, cfg)
-		if err != nil {
-			// A driver whose base is its provider's takes none.
-			cfg.Base = ""
-			d, err = machine.New(name, cfg)
+	if def.TakesBase() {
+		cfg.Base = def.Base.Default
+		if cfg.Base == "" {
+			cfg.Base = def.Base.Placeholder
 		}
-		return d, err
+		if cfg.Base == "" {
+			cfg.Base = "ubuntu:24.04"
+		}
 	}
-	d, err := build()
-	if err == nil && d.Capabilities().Keys.Mode == machine.KeysIssue {
-		cfg.Keys = nil
-		d, err = build()
-	}
+	d, err := machine.New(name, cfg)
 	if err != nil {
-		t.Skipf("not built offline: %v", err)
+		t.Fatalf("not built offline: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_, err = d.Instances(ctx)
+	switch {
+	case dials.Load() > 0:
+	case errors.Is(err, machine.ErrUnauthorized):
+		cfg.Keys = nil
+		if d, err = machine.New(name, cfg); err != nil {
+			t.Fatalf("not built offline as its owner: %v", err)
+		}
+		if _, err := d.Instances(ctx); err != nil || dials.Load() > 0 {
+			t.Fatalf("a listing as the owner, offline: %v, %d dials", err, dials.Load())
+		}
+	case len(def.Secrets) > 0:
+		t.Fatalf("a listing with a key dialed nothing (%v), so the refusals' dial count would be blind", err)
+	}
+	// A fresh driver for the refusals: a client that remembers the
+	// listing's failed connection (gRPC's backoff, boxd) would fail a
+	// later call from that memory without dialing, unseen by the count.
+	if d, err = machine.New(name, cfg); err != nil {
+		t.Fatalf("not built offline again: %v", err)
 	}
 	dials.Store(0)
 	return d, dials
