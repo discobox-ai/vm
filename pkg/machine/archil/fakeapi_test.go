@@ -97,9 +97,6 @@ type fakeAPI struct {
 	// lostDeletes is how many sandbox deletes to come take effect and then
 	// answer 500, as one whose answer a dropped connection lost.
 	lostDeletes int
-	// afterDelete, when set, is called once a sandbox delete has taken
-	// effect, before its answer, with mu held: a caller that gives up then.
-	afterDelete func()
 	// beforeCreate, when set, is called with each sandbox create's body
 	// before the fake makes it, without mu: a test's other create racing it.
 	beforeCreate func(createSandbox)
@@ -729,9 +726,6 @@ func (f *fakeAPI) deleteSandbox(w http.ResponseWriter, r *http.Request) {
 		f.containers.remove(s)
 	}
 	_ = os.RemoveAll(s.root)
-	if f.afterDelete != nil {
-		f.afterDelete()
-	}
 	if f.lostDeletes > 0 {
 		f.lostDeletes--
 		fail(w, http.StatusInternalServerError, "", "the answer was lost")

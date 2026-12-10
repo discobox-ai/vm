@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"runtime"
 	"slices"
@@ -370,18 +371,28 @@ func TestDestroyTakesTheDiskWithADeleteItLost(t *testing.T) {
 // Once the VM's sandbox is gone, its disk is deleted even if the caller has
 // given up: no retry would find it.
 func TestDestroyTakesTheDiskThoughItsCallerGaveUp(t *testing.T) {
-	f, d := fakeDriver(t, "p")
+	_, d := fakeDriver(t, "p")
 	inst, _ := dataDiskVM(t, d, "dev")
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	f.mu.Lock()
-	f.afterDelete = cancel
-	f.mu.Unlock()
+	// Once the delete has been answered, so it is not what fails.
+	next := d.api.http.Transport
+	d.api.http.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
+		resp, err := next.RoundTrip(r)
+		if err == nil && resp.StatusCode == http.StatusNoContent && r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/api/sandboxes/"+inst.ID) {
+			cancel()
+		}
+		return resp, err
+	})
 	if err := d.Destroy(ctx, inst); err != nil {
 		t.Fatal(err)
 	}
 	wantDisk(t, d, "dev", "")
 }
+
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 // A VM whose sandbox Archil will not delete keeps its disk.
 func TestARefusedDestroyKeepsTheDataDisk(t *testing.T) {
@@ -406,7 +417,7 @@ func TestARefusedDestroyKeepsTheDataDisk(t *testing.T) {
 }
 
 // Of two upgrades of a VM at once, the one whose new root is not the VM
-// removes it without mounting the disk.
+// leaves it without mounting the disk, and the next upgrade removes it.
 func TestAnUpgradeThatRacesGivesWay(t *testing.T) {
 	f, d := fakeDriver(t, "p")
 	ctx := t.Context()
@@ -427,10 +438,83 @@ func TestAnUpgradeThatRacesGivesWay(t *testing.T) {
 		t.Fatalf("the upgrade that lost: %v", err)
 	}
 	all, err := d.api.sandboxes(ctx, d.filter("dev"))
-	if err != nil || len(all) != 1 || all[0].ID != won.ID {
-		t.Fatalf("sandboxes after a race: %+v, %v; want %s alone", all, err, won.ID)
+	if err != nil || len(all) != 2 || d.vms(all)["dev"].ID != won.ID {
+		t.Fatalf("sandboxes after a race: %+v, %v; want %s the VM beside one left", all, err, won.ID)
+	}
+	for _, sb := range all {
+		if sb.ID != won.ID && (len(sb.Mounts) != 0 || !stopped(sb)) {
+			t.Fatalf("the root left: %+v, want it stopped, with no mount", sb)
+		}
+	}
+	next, err := d.Upgrade(ctx, won, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	all, err = d.api.sandboxes(ctx, d.filter("dev"))
+	if err != nil || len(all) != 1 || all[0].ID != next.ID {
+		t.Fatalf("sandboxes after the next upgrade: %+v, %v; want %s alone", all, err, next.ID)
 	}
 	wantDisk(t, d, "dev", disk)
+}
+
+// A failed upgrade whose new root is the VM's only sandbox, another upgrade
+// having removed the rest, keeps it, so the disk is still the VM's. One
+// whose disk is gone too, as a destroy leaves it, is removed.
+func TestAFailedUpgradeKeepsTheVMsLastSandbox(t *testing.T) {
+	for _, destroyed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("destroyed=%t", destroyed), func(t *testing.T) {
+			f, d := fakeDriver(t, "p")
+			inst, disk := dataDiskVM(t, d, "dev")
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			f.beforeCreate = func(createSandbox) {
+				f.beforeCreate = nil
+				if err := d.removeSandbox(t.Context(), sandbox{ID: inst.ID, Name: d.sandboxName("dev")}); err != nil {
+					t.Error(err)
+				}
+				if destroyed {
+					if err := d.api.deleteDisk(t.Context(), disk); err != nil {
+						t.Error(err)
+					}
+				}
+				// This upgrade fails once its new root is made.
+				f.afterNetwork = func() {
+					f.afterNetwork = nil
+					cancel()
+				}
+			}
+			_, err := d.Upgrade(ctx, inst, nil)
+			if err == nil {
+				t.Fatal("the upgrade succeeded")
+			}
+			all, listErr := d.api.sandboxes(t.Context(), d.filter("dev"))
+			if listErr != nil {
+				t.Fatal(listErr)
+			}
+			if strings.Contains(err.Error(), "left as it was") {
+				t.Fatalf("an upgrade of a VM whose old root is gone says it is as it was: %v", err)
+			}
+			if destroyed {
+				if len(all) != 0 {
+					t.Fatalf("sandboxes of a destroyed VM: %+v", all)
+				}
+				return
+			}
+			if len(all) != 1 || !stopped(all[0]) || !strings.Contains(err.Error(), "is kept as the VM") {
+				t.Fatalf("after %v: %+v, want the new root kept, stopped", err, all)
+			}
+			wantDisk(t, d, "dev", disk)
+			vm, err := d.Instance(t.Context(), "dev")
+			if err != nil {
+				t.Fatal(err)
+			}
+			next, err := d.Upgrade(t.Context(), vm, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			shutdown(t, startDataDiskVM(t, d, next, disk))
+		})
+	}
 }
 
 // An upgrade that listed another's new root as a leftover does not remove it
