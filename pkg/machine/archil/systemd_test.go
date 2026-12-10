@@ -251,13 +251,20 @@ func TestSystemdInAContainer(t *testing.T) {
 		t.Fatal(err)
 	}
 	pid1(t, cm)
-	// The supervisor answers for systemd's service while it runs, and once
-	// it is stopped, when no guest operation can enter systemd. Archil's
-	// stop disables the service, so this is the last VM, which no boot
-	// follows.
-	report, err := d.Supervisor(ctx, copied)
-	if err != nil || !strings.Contains(string(report.State.Output), `"status":"active"`) || !strings.Contains(string(report.Events.Output), `"event":"started"`) || report.Logs.Exit != 0 {
-		t.Errorf("Supervisor of a running VM: %+v, %v", report, err)
+	// The report's guest-init answers for systemd's service while it runs,
+	// and once it is stopped, when no guest operation can enter systemd.
+	// Archil's stop disables the service, so this is the last VM, which no
+	// boot follows.
+	guestInit := func(t *testing.T) machine.Component {
+		t.Helper()
+		report, err := d.Report(ctx, copied)
+		if err != nil || len(report.Components) != 1 || len(report.Components[0].Details) != 3 {
+			t.Fatalf("Report: %+v, %v; want one guest-init with state, events, and logs", report, err)
+		}
+		return report.Components[0]
+	}
+	if c := guestInit(t); c.Health != machine.HealthOK || !strings.Contains(c.Details[1].Text, `"event":"started"`) || c.Details[2].Error != "" {
+		t.Errorf("guest-init of a running VM: %+v", c)
 	}
 	f.mu.Lock()
 	copyCtr := containerOf(f.sandboxes[len(f.sandboxes)-1])
@@ -268,11 +275,11 @@ func TestSystemdInAContainer(t *testing.T) {
 	if code, err := machine.Run(ctx, cm, machine.ExecRequest{Argv: []string{"true"}}, nil, io.Discard, io.Discard); !errors.Is(err, machine.ErrGuestNotRunning) {
 		t.Errorf("exec once systemd's service is stopped: exit %d, %v; want machine.ErrGuestNotRunning", code, err)
 	}
-	report, err = d.Supervisor(ctx, copied)
-	if err != nil || !strings.Contains(string(report.State.Output), `"status":"inactive"`) || !strings.HasSuffix(string(report.Events.Output), `"event":"stopped","message":"stopped"}`+"\n") {
-		t.Errorf("Supervisor once systemd's service is stopped: %+v, %v", report, err)
+	c := guestInit(t)
+	if c.Health != machine.HealthDown || c.Summary != "systemd's service is inactive, disabled" || !strings.HasSuffix(c.Details[1].Text, `"event":"stopped","message":"stopped"}`+"\n") {
+		t.Errorf("guest-init once systemd's service is stopped: %+v", c)
 	}
-	t.Logf("the supervisor once systemd's service is stopped: %s; events %q", report.State.Output, report.Events.Output)
+	t.Logf("guest-init once systemd's service is stopped: %s, %s; state %s; events %q", c.Health, c.Summary, c.Details[0].Text, c.Details[1].Text)
 
 	if err := cm.Kill(ctx); err != nil {
 		t.Fatal(err)
@@ -596,38 +603,47 @@ func TestLegacyWorkspaceFlushUsesGuestMount(t *testing.T) {
 	}
 }
 
-// TestTheSupervisorAnswersWhenSystemdIsGone: Supervisor reports Archil's
-// supervisor's get, events, and logs for systemd's service, run outside
-// systemd's namespaces, so they answer once systemd has exited and every
-// guest operation is machine.ErrGuestNotRunning; each output is its last
-// machine.SupervisorOutputLimit bytes, and a service the supervisor does not
-// have is its answer, exit 1, not an error. A stopped VM is
-// machine.ErrNotRunning, and a gone one machine.ErrNotFound.
-func TestTheSupervisorAnswersWhenSystemdIsGone(t *testing.T) {
+// TestTheReportAnswersWhenSystemdIsGone: Report gives, while the sandbox
+// runs, a guest-init component of systemd's service, its details Archil's
+// supervisor's get, events, and logs, run outside systemd's namespaces, so
+// they answer once systemd has exited and every guest operation is
+// machine.ErrGuestNotRunning: its health then down. Each detail is its last
+// machine.ReportDetailLimit bytes from its first whole line; one that does
+// not answer is its Error,
+// and the rest still answer; a service the supervisor does not have is
+// down. A stopped VM's report is empty, and a gone one machine.ErrNotFound.
+func TestTheReportAnswersWhenSystemdIsGone(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("the fake Archil's guests run on the host, and Archil's guests are linux")
 	}
 	f := newFakeAPI(t, t.TempDir())
 	ctx := context.Background()
-	d := f.driver(t, "supervisor", "debian:sid")
+	d := f.driver(t, "report", "debian:sid")
 	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "dev"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = d.Destroy(context.Background(), inst) })
-	if _, err := d.Supervisor(ctx, inst); !errors.Is(err, machine.ErrNotRunning) {
-		t.Errorf("Supervisor of a stopped VM: %v, want machine.ErrNotRunning", err)
+	if report, err := d.Report(ctx, inst); err != nil || len(report.Components) != 0 {
+		t.Errorf("Report of a stopped VM: %+v, %v; want it empty", report, err)
 	}
 	m, err := d.Start(ctx, inst, machine.BootOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	report, err := d.Supervisor(ctx, inst)
-	if err != nil {
-		t.Fatal(err)
+	guestInit := func(t *testing.T) machine.Component {
+		t.Helper()
+		report, err := d.Report(ctx, inst)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(report.Components) != 1 || report.Components[0].Kind != machine.ComponentGuestInit || report.Components[0].Name != systemdService {
+			t.Fatalf("Report: %+v; want one %s component, %s", report, machine.ComponentGuestInit, systemdService)
+		}
+		return report.Components[0]
 	}
-	if report.Service != systemdService || report.State.Exit != 0 || !strings.Contains(string(report.State.Output), `"status":"active"`) {
-		t.Errorf("Supervisor of a running VM: %+v, want %s active", report, systemdService)
+	if c := guestInit(t); c.Health != machine.HealthOK || c.Summary != "systemd's service is active" {
+		t.Errorf("guest-init of a running VM: %+v; want ok, active", c)
 	}
 
 	// systemd exits: the supervisor keeps the service, inactive, with what
@@ -641,7 +657,15 @@ func TestTheSupervisorAnswersWhenSystemdIsGone(t *testing.T) {
 {"service":"disco-vm-systemd","event":"failed","message":"exit-code"}
 {"service":"disco-vm-systemd","event":"stopped","message":"stopped"}
 `
-	logs := strings.Repeat("x", machine.SupervisorOutputLimit) + "\nunshare: cannot mount /proc\n"
+	var b strings.Builder
+	for i := 0; b.Len() <= machine.ReportDetailLimit; i++ {
+		fmt.Fprintf(&b, "systemd[1]: line %d é\n", i)
+	}
+	logs := b.String()
+	// What the report keeps of it: its last ReportDetailLimit bytes, from
+	// the first whole line.
+	kept := logs[len(logs)-machine.ReportDetailLimit:]
+	kept = kept[strings.IndexByte(kept, '\n')+1:]
 	for name, content := range map[string]string{service + ".events": events, service + ".logs": logs, service + fakeExited: ""} {
 		if err := os.WriteFile(name, []byte(content), 0o600); err != nil {
 			t.Fatal(err)
@@ -650,82 +674,162 @@ func TestTheSupervisorAnswersWhenSystemdIsGone(t *testing.T) {
 	if code, err := machine.Run(ctx, m, machine.ExecRequest{Argv: []string{"true"}}, nil, io.Discard, io.Discard); !errors.Is(err, machine.ErrGuestNotRunning) {
 		t.Fatalf("exec once systemd is gone: exit %d, %v; want machine.ErrGuestNotRunning", code, err)
 	}
-	report, err = d.Supervisor(ctx, inst)
-	if err != nil {
-		t.Fatalf("Supervisor once systemd is gone: %v", err)
+	c := guestInit(t)
+	if c.Health != machine.HealthDown || c.Summary != "systemd's service is inactive" {
+		t.Errorf("guest-init once systemd is gone: %s, %q; want down, inactive", c.Health, c.Summary)
 	}
-	for _, c := range []struct {
-		name, sub string
-		out       machine.SupervisorOutput
-		want      string
-	}{
-		{"state", "get", report.State, `{"name":"disco-vm-systemd","state":{"status":"inactive"}}` + "\n"},
-		{"events", "events", report.Events, events},
-		{"logs", "logs", report.Logs, logs[len(logs)-machine.SupervisorOutputLimit:]},
+	if len(c.Details) != 3 {
+		t.Fatalf("guest-init's details: %+v; want state, events, logs", c.Details)
+	}
+	for i, w := range []struct{ name, sub, mediaType, text string }{
+		{"state", "get", "application/json", `{"enabled":true,"name":"disco-vm-systemd","state":{"restart_count":0,"status":"inactive"}}` + "\n"},
+		{"events", "events", "application/x-ndjson", events},
+		{"logs", "logs", "text/plain", kept},
 	} {
-		want := archilClient + " services " + c.sub + " " + systemdService
-		if c.sub != "get" {
-			want = archilClient + " services " + c.sub + " --lines 1000 " + systemdService
+		got := c.Details[i]
+		source := archilClient + " services " + w.sub + " " + systemdService
+		if w.sub != "get" {
+			source = archilClient + " services " + w.sub + " --lines 1000 " + systemdService
 		}
-		if c.out.Command != want {
-			t.Errorf("%s's command: %q, want %q", c.name, c.out.Command, want)
+		if got.Name != w.name || got.Source != source || got.MediaType != w.mediaType {
+			t.Errorf("detail %d: %q from %q as %q; want %q from %q as %q", i, got.Name, got.Source, got.MediaType, w.name, source, w.mediaType)
 		}
-		if c.out.Exit != 0 || string(c.out.Output) != c.want {
-			t.Errorf("%s once systemd is gone: exit %d, %d bytes ending %q; want exit 0, %d bytes ending %q", c.name, c.out.Exit, len(c.out.Output), tail(c.out.Output), len(c.want), tail([]byte(c.want)))
+		if got.Error != "" || got.Text != w.text {
+			t.Errorf("%s once systemd is gone: %q, %d bytes ending %q; want no error, %d bytes ending %q", w.name, got.Error, len(got.Text), tail(got.Text), len(w.text), tail(w.text))
 		}
 	}
 
-	// A command that does not answer (a log that follows, say) is its
-	// output's Error, within supervisorWait, and the others still answer.
+	// A detail that does not answer (a log that follows, say) is its Error,
+	// within supervisorWait, and the others still answer.
 	defer func(wait time.Duration) { supervisorWait = wait }(supervisorWait)
 	supervisorWait = 2 * time.Second
 	if err := os.WriteFile(service+".logs-hangs", nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	start := time.Now()
-	report, err = d.Supervisor(ctx, inst)
-	if err != nil {
-		t.Fatalf("Supervisor whose logs hang: %v", err)
-	}
+	c = guestInit(t)
 	if took := time.Since(start); took > 3*supervisorWait {
-		t.Errorf("Supervisor whose logs hang took %s, past its bound of %s", took, supervisorWait)
+		t.Errorf("Report whose logs hang took %s, past its bound of %s", took, supervisorWait)
 	}
-	if report.Logs.Error == "" || report.State.Error != "" || string(report.Events.Output) != events {
-		t.Errorf("Supervisor whose logs hang: %+v; want logs' Error, and state and events answered", report)
+	if c.Health != machine.HealthDown || c.Details[2].Error == "" || c.Details[0].Error != "" || c.Details[1].Text != events {
+		t.Errorf("Report whose logs hang: %+v; want logs' Error, and state and events answered", c)
 	}
-	// None answering is an error.
-	for _, sub := range []string{"get", "events"} {
-		if err := os.WriteFile(service+"."+sub+"-hangs", nil, 0o600); err != nil {
-			t.Fatal(err)
-		}
+	// A state that does not answer is unknown, and still no error.
+	if err := os.WriteFile(service+".get-hangs", nil, 0o600); err != nil {
+		t.Fatal(err)
 	}
-	if report, err := d.Supervisor(ctx, inst); err == nil {
-		t.Errorf("Supervisor none of whose commands answers: %+v and no error", report)
+	if c := guestInit(t); c.Health != machine.HealthUnknown || c.Details[0].Error == "" {
+		t.Errorf("Report whose state hangs: %+v; want unknown, state's Error", c)
 	}
-	for _, sub := range []string{"get", "events", "logs"} {
+	// A caller that gives up first has its own error, not a health.
+	short, cancel := context.WithTimeout(ctx, supervisorWait/2)
+	defer cancel()
+	if report, err := d.Report(short, inst); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("Report whose caller gave up: %+v, %v; want context.DeadlineExceeded", report, err)
+	}
+	for _, sub := range []string{"get", "logs"} {
 		if err := os.Remove(service + "." + sub + "-hangs"); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	// A service the supervisor does not have is its answer.
+	// A service the supervisor does not have is down, and the supervisor's
+	// words are its state's.
 	if err := os.Remove(service); err != nil {
 		t.Fatal(err)
 	}
-	report, err = d.Supervisor(ctx, inst)
-	if err != nil {
-		t.Fatalf("Supervisor with no service: %v", err)
-	}
-	if report.State.Exit != 1 || !strings.Contains(string(report.State.Output), "service not found") {
-		t.Errorf("get of no service: exit %d, %q; want exit 1 and the supervisor's words", report.State.Exit, report.State.Output)
+	c = guestInit(t)
+	if c.Health != machine.HealthDown || c.Details[0].Error != "exit 1" || c.Details[0].MediaType != "text/plain" || c.Details[1].MediaType != "text/plain" || !strings.Contains(c.Details[0].Text, "service not found") {
+		t.Errorf("guest-init with no service: %+v; want down, exit 1 and the supervisor's words", c)
 	}
 
 	if err := d.Destroy(ctx, inst); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.Supervisor(ctx, inst); !errors.Is(err, machine.ErrNotFound) {
-		t.Errorf("Supervisor of a destroyed VM: %v, want machine.ErrNotFound", err)
+	if _, err := d.Report(ctx, inst); !errors.Is(err, machine.ErrNotFound) {
+		t.Errorf("Report of a destroyed VM: %v, want machine.ErrNotFound", err)
 	}
 }
 
-func tail(b []byte) string { return string(b[max(0, len(b)-40):]) }
+// getActive and getInactive are Archil's whole answers to `services get
+// disco-vm-systemd`, verbatim, each the state detail's text of a `disco-vm
+// inspect` of one VM on Archil (2026-12-10, aws-us-east-1, debian:sid):
+// getActive just after `run`, getInactive once `services stop` had run.
+const (
+	getActive = `{
+  "after": [],
+  "command": [
+    "sh",
+    "-c",
+    "trap 'exit 143' TERM INT HUP\nmount --make-rshared / || exit\nunshare --pid --fork --mount-proc --propagation slave --kill-child /lib/systemd/systemd --system --unit=multi-user.target </dev/null &\nu=$!\ntrap 'kill -KILL \"$u\"; exit 143' TERM INT HUP\nwait \"$u\""
+  ],
+  "enabled": true,
+  "env": {},
+  "name": "disco-vm-systemd",
+  "state": {
+    "exit_status": null,
+    "pid": 860,
+    "restart_count": 0,
+    "result": null,
+    "status": "active"
+  },
+  "tcp_port": null,
+  "working_dir": null
+}
+
+`
+	getInactive = `{
+  "after": [],
+  "command": [
+    "sh",
+    "-c",
+    "trap 'exit 143' TERM INT HUP\nmount --make-rshared / || exit\nunshare --pid --fork --mount-proc --propagation slave --kill-child /lib/systemd/systemd --system --unit=multi-user.target </dev/null &\nu=$!\ntrap 'kill -KILL \"$u\"; exit 143' TERM INT HUP\nwait \"$u\""
+  ],
+  "enabled": false,
+  "env": {},
+  "name": "disco-vm-systemd",
+  "state": {
+    "exit_status": null,
+    "pid": null,
+    "restart_count": 0,
+    "result": null,
+    "status": "inactive"
+  },
+  "tcp_port": null,
+  "working_dir": null
+}
+
+`
+)
+
+// TestGuestInitHealth reads the supervisor's state as Archil answers it:
+// active ok and inactive down, Archil's answers verbatim; activating, which
+// Archil was seen to say just after a start, degraded, and a restart count,
+// each that answer with its status or count changed; a service it lacks
+// down; and a state that could not be read, or that is not Archil's JSON,
+// unknown.
+func TestGuestInitHealth(t *testing.T) {
+	activating := strings.Replace(getActive, `"status": "active"`, `"status": "activating"`, 1)
+	restarted := strings.Replace(getActive, `"restart_count": 0`, `"restart_count": 1`, 1)
+	for _, c := range []struct {
+		text, err string
+		code      int
+		health    machine.Health
+		summary   string
+	}{
+		{getActive, "", 0, machine.HealthOK, "systemd's service is active"},
+		{restarted, "", 0, machine.HealthOK, "systemd's service is active, restarted 1 time"},
+		{strings.Replace(activating, `"restart_count": 0`, `"restart_count": 3`, 1), "", 0, machine.HealthDegraded, "systemd's service is activating, restarted 3 times"},
+		{getInactive, "", 0, machine.HealthDown, "systemd's service is inactive, disabled"},
+		{"archil-sandbox: service not found\n", "exit 1", 1, machine.HealthDown, "Archil's supervisor has no service disco-vm-systemd, so nothing runs systemd"},
+		{"", "context deadline exceeded", -1, machine.HealthUnknown, "Archil's supervisor's state of disco-vm-systemd could not be read: context deadline exceeded"},
+		{"not json", "", 0, machine.HealthUnknown, "Archil's supervisor's state of disco-vm-systemd has no status"},
+	} {
+		health, summary := guestInitHealth(machine.Detail{Text: c.text, Error: c.err}, c.code)
+		if health != c.health || summary != c.summary {
+			t.Errorf("%q (%s, %d): %s, %q; want %s, %q", tail(c.text), c.err, c.code, health, summary, c.health, c.summary)
+		}
+	}
+}
+
+func tail(s string) string { return s[max(0, len(s)-40):] }

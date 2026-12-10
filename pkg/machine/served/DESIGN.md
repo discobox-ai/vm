@@ -98,10 +98,10 @@ embedder authenticates the channel; the handler authenticates no one.
   both, before the request is routed.
 
 Never served, whatever the list says: `Install`, `Boot` in the serving
-process, a window, host directories, keys, and a guest init's supervisor
-(`Supervisor`): the drivers served are held ones (vz, libkrun), whose init
-no supervisor runs, and archil, whose does, runs in the embedder's own
-process. A served driver with one gets an `Op` then. The client's `Boot`
+process, a window, host directories, and keys. The client's `Report` is
+empty: the drivers served are held ones (vz, libkrun), which report nothing,
+and archil, which does, runs in the embedder's own process. A served driver
+with a component gets an `Op` then. The client's `Boot`
 is its `Start`, as boxd's is: the machine is the server's, held as its
 driver holds it, and outlives the client.
 

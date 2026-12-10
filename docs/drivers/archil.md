@@ -68,7 +68,7 @@ nothing.
 | `State` | `running` is running; `paused` or `pausing` is paused, read without resuming it; anything else is stopped. |
 | `Pause` | Archil's caller pause (`POST .../pause`), waited out to `paused`; one paused is left so, one `pausing` waited out, one `pending` paused once it runs, and one stopped is `ErrNotRunning`. Archil keeps the sandbox's memory and processes, and `Start` resumes it (`Capabilities.Pause`). |
 | `Attach` | running is a machine; paused or pausing is `ErrPaused`, left paused; anything else is `ErrNotRunning`. |
-| `Supervisor` | `archil-client services get`, and `services events` and `services logs` with `--lines 1000`, of `disco-vm-systemd`, run at once, each a process in Archil's own namespaces (never systemd's, so they answer once systemd is gone), kept to its last 64 KiB in the guest with its exit status reported, and bounded to 30 s, one that cannot be run its output's `Error`; paused is `ErrPaused`, anything but running `ErrNotRunning`. |
+| `Report` | while the sandbox runs, a `guest-init` component, `disco-vm-systemd`: its health from `archil-client services get` (`active` ok, `activating` degraded, anything else or no service down, unreadable unknown), its details `get`, and `services events` and `services logs` with `--lines 1000`, run at once, each a process in Archil's own namespaces (never systemd's, so they answer once systemd is gone), kept to its last 64 KiB in the guest, and bounded to 30 s, one that exits nonzero or cannot be run its detail's `Error`; a stopped or paused VM's report is empty, a gone one `ErrNotFound`. |
 | `Machine.Done` | polled every 2s once asked: stopped or exited is a power-off, failed or deleted an error. |
 | `Machine.Kill`, `Shutdown` | no shutdown in the guest: `Shutdown` kills systemd and flushes (`sync`, and `archil sync` of the data volume where it is mounted), then asks Archil's stop; a flush that fails is an error and asks no stop. `Kill` kills systemd where the guest answers, flushing no data volume, and the driver's own stops kill it and flush the data volume where mounted; both then stop it either way. A reboot is refused. |
 | guest operations | a process each, entering systemd's namespaces (`nsenter --all` of the process whose PID in its namespace is 1, in the killed process's group, which Archil SIGKILLs whole, and under `setpriv --pdeathsig TERM`, again under `runuser -u` for another account), failing while systemd does not run: exec with the request's directory, variables, and terminal, `runuser -u` for another account; `cp` as tar, GNU's or BusyBox's, a copy out tarring to `/var/tmp` (so it needs that much free space in the guest, and streams nothing until tar is done) and writing `R` once that worked, then the tar in 512 KiB chunks the host asks for, read with `dd`, since Archil drops output that outruns its connection (an exec that loses output fails); `info` as `uname -m; hostname`. |
@@ -171,9 +171,12 @@ a 64 MiB file and a marker written just before `stop` read back after
 `restarting`, and Archil's stop came before the restart.
 
 Seen on Archil (2026-12-09, aws-us-east-1, `debian:sid`, vm#294): the
-supervisor's `services get` answers JSON whose `state` holds `status`
-(`active`; `activating` just after a start; `inactive` once stopped, with
-`enabled` false), `pid`, `restart_count`, `exit_status`, and `result`;
+supervisor's `services get` answers a JSON object of the service: `name`,
+`command`, `enabled` (false once `services stop` has run), `env`, `after`,
+`tcp_port`, `working_dir`, and `state`, which holds `status` (`active`;
+`activating` just after a start; `inactive` once stopped), `pid`,
+`restart_count`, `exit_status`, and `result` (Archil's whole answers, active
+and stopped, seen 2026-12-10, are in `TestGuestInitHealth` verbatim);
 `services events` and `services logs` print their last 20 lines unless
 given `--lines`, follow only with `-f`, and exit 1 with `archil-sandbox:
 service not found` for no such service. `events` is a JSON object a line

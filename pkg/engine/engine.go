@@ -610,6 +610,18 @@ func (e *Engine) Reach(ctx context.Context, inst Instance) (machine.Reach, error
 	return reach, nil
 }
 
+// Report is what the driver can find out about inst beyond its state
+// (machine.Driver.Report): typed components, each with its health and the
+// details a person reads to see why. A driver with nothing to say reports
+// none.
+func (e *Engine) Report(ctx context.Context, inst Instance) (machine.Report, error) {
+	report, err := e.Driver.Report(ctx, inst)
+	if err != nil {
+		return machine.Report{}, fmt.Errorf("instance %s's report: %w", inst.Name, err)
+	}
+	return report, nil
+}
+
 // RevokeCredential revokes the credential that URL or Reach returned with
 // this id (machine.Credential.ID), alone: the instance it was minted for
 // may be committed or gone, and its other credentials stay. One already

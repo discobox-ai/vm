@@ -491,7 +491,7 @@ func reachCommand(g *globals) *cobra.Command {
 func inspectCommand(g *globals) *cobra.Command {
 	return &cobra.Command{
 		Use:   "inspect INSTANCE",
-		Short: "Show an instance, and its guest when it is running",
+		Short: "Show an instance, its guest when it is running, and what its driver reports of it",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			e, err := g.engine()
@@ -504,8 +504,10 @@ func inspectCommand(g *globals) *cobra.Command {
 			}
 			out := struct {
 				engine.Instance
-				State engine.State       `json:"state"`
-				Guest *machine.GuestInfo `json:"guest,omitempty"`
+				State       engine.State       `json:"state"`
+				Guest       *machine.GuestInfo `json:"guest,omitempty"`
+				Report      *machine.Report    `json:"report,omitempty"`
+				ReportError string             `json:"reportError,omitempty"`
 			}{Instance: inst, State: e.State(cmd.Context(), inst)}
 			if out.State == engine.Running {
 				if g, err := e.Guest(cmd.Context(), inst); err == nil {
@@ -513,6 +515,16 @@ func inspectCommand(g *globals) *cobra.Command {
 						out.Guest = &info
 					}
 				}
+			}
+			// The report says why a guest does not answer, so it is read
+			// whatever the state, and shown when it has anything to say. One
+			// that could not be read is said, as a guest that does not
+			// answer is left out: inspect is run when something is wrong.
+			switch report, err := e.Report(cmd.Context(), inst); {
+			case err != nil:
+				out.ReportError = err.Error()
+			case len(report.Components) > 0:
+				out.Report = &report
 			}
 			enc := json.NewEncoder(os.Stdout)
 			enc.SetIndent("", "  ")
