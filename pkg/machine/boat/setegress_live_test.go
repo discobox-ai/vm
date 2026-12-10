@@ -23,7 +23,10 @@ import (
 // hold the fence their spec asks, or none; an unfenced VM's commit and
 // copy stay unfenced. It needs BOAT_API_KEY with network.write and Boat's
 // $500/month plan (BOAT_NETWORK_CONTROLS=false skips it), and removes what
-// it makes.
+// it makes. task test:boat doesn't run it: run it with go test -run
+// TestFencesOnBoat -timeout 40m, since go test's default 10 minutes is
+// shorter than its 30, and a test timed out skips its cleanup, leaving VMs
+// on a paid account.
 func TestFencesOnBoat(t *testing.T) {
 	if os.Getenv(APIKeyEnv) == "" || os.Getenv(NetworkControlsEnv) == "false" {
 		t.Skipf("set %s, and %s not false, to check fences against Boat", APIKeyEnv, NetworkControlsEnv)
@@ -248,12 +251,16 @@ func TestFencesOnBoat(t *testing.T) {
 	if err != nil {
 		t.Fatalf("commit an unfenced VM: %v", err)
 	}
-	if n := policy("an unfenced VM's commit", plainFrozen); fenceOf(n) != nil {
-		t.Errorf("an unfenced VM's commit reads fenced: %s %v (%s)", n.Mode, n.Allow, n.Source)
+	// Not the VM's own policy, open or not: one of its own would need
+	// network.write to replace in a copy.
+	if n := policy("an unfenced VM's commit", plainFrozen); fenceOf(n) != nil || n.own() {
+		t.Errorf("an unfenced VM's commit holds %s %v (%s), want no policy of its own", n.Mode, n.Allow, n.Source)
 	}
 	plainCopy := copyOf("plain-copy", plainFrozen, nil)
-	if n := policy("an unfenced VM's copy", plainCopy); fenceOf(n) != nil {
-		t.Errorf("an unfenced VM's copy reads fenced: %s %v (%s)", n.Mode, n.Allow, n.Source)
+	// Not the VM's own policy, open or not: one of its own would need
+	// network.write to replace in a copy.
+	if n := policy("an unfenced VM's copy", plainCopy); fenceOf(n) != nil || n.own() {
+		t.Errorf("an unfenced VM's copy holds %s %v (%s), want no policy of its own", n.Mode, n.Allow, n.Source)
 	}
 	want(plainCopy, "https://example.org/", true)
 }

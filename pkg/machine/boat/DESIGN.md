@@ -119,15 +119,16 @@ copy-of-a-copy ones included, and nothing left behind.
   provider's default: a sandbox with no policy of its own follows its
   environment's (Boat's `source`), which may limit it, and reads
   unfenced, since a VM's fence is its spec's.
-- **A copy's guest runs before its fence is enforced, for about a
-  second.** Boat starts a fork as it makes it and its host applies the
-  policy after (`pending`, then `enforced`); the driver waits for
+- **A copy's guest is expected to run before its fence is enforced, for
+  about a second.** Boat starts a fork as it makes it and its host applies
+  the policy after (`pending`, then `enforced`); the driver waits for
   `enforced` before a create returns, so no caller reaches the guest
-  first, but the guest's own boot runs in that window. A copy sent no
-  policy keeps its source's, and is expected to have it enforced from the
-  start, though nothing has measured that; a copy whose spec loosens or
-  changes the fence has the window. Neither is measured on Boat. A read of a VM's fence is one more call per VM (`GET
-  .../network`); a listing leaves out a VM deleted before that read.
+  first, but the guest's own boot would run in that window. A copy sent
+  no policy keeps its source's, which is expected to be enforced from the
+  start; a copy whose spec loosens or changes the fence would have the
+  window. Neither is measured on Boat. A read of a VM's fence is one more
+  call per VM (`GET .../network`); a listing leaves out a VM deleted
+  before that read.
 - **No pause or install yet.** Each is refused (`ErrUnsupported`) and the
   conformance suite skips it.
 
