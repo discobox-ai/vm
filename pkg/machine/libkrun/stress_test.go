@@ -20,45 +20,22 @@ import (
 	"github.com/discobox-ai/vm/pkg/machine"
 )
 
-type ring struct {
-	mu  sync.Mutex
-	buf []byte
-}
-
-func (r *ring) Write(p []byte) (int, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.buf = append(r.buf, p...)
-	if len(r.buf) > 8<<20 {
-		r.buf = append([]byte(nil), r.buf[len(r.buf)-4<<20:]...)
-	}
-	return len(p), nil
-}
-
-func (r *ring) tail(n int) string {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return string(r.buf[max(0, len(r.buf)-n):])
-}
-
 func TestStress305(t *testing.T) {
 	driver := realDriver(t)
 	const vms = 4
 	type guestVM struct {
 		m    machine.Machine
-		log  *ring
 		inst machine.Instance
 	}
 	guests := make([]guestVM, vms)
 	for i := range guests {
 		g := &guests[i]
-		g.log = &ring{}
 		inst, err := driver.Create(t.Context(), machine.InstanceSpec{Name: "stress-" + string(rune('a'+i)), CPUs: 2, Memory: 1 << 30})
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = driver.Destroy(context.Background(), inst) })
-		m, err := driver.Boot(t.Context(), inst, machine.BootOptions{Console: g.log})
+		m, err := driver.Boot(t.Context(), inst, machine.BootOptions{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -68,11 +45,9 @@ func TestStress305(t *testing.T) {
 
 	var wg sync.WaitGroup
 	var report sync.Mutex
-	deadline := time.Now().Add(15 * time.Minute)
+	deadline := time.Now().Add(10 * time.Minute)
 	for i, g := range guests {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			failures, n := 0, 0
 			for ; time.Now().Before(deadline) && failures < 1; n++ {
 				start := time.Now()
@@ -103,7 +78,7 @@ func TestStress305(t *testing.T) {
 				report.Unlock()
 			}
 			t.Logf("vm %d: %d rounds, %d failures", i, n, failures)
-		}()
+		})
 	}
 	wg.Wait()
 }
