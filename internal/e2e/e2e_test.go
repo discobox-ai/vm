@@ -1509,6 +1509,28 @@ func TestExecDoubleDash(t *testing.T) {
 	}
 }
 
+// The archil data disk setting is accepted and ignored, however it is given.
+func TestArchilDataDiskSettingIsIgnored(t *testing.T) {
+	// A control plane that refuses the connection: info reports it and
+	// still shows the configuration.
+	const base = "http://127.0.0.1:1"
+	for _, tc := range []struct {
+		name string
+		args []string
+		env  []string
+	}{
+		{name: "environment", env: []string{"ARCHIL_DATA_DISK=true", "ARCHIL_REGION=aws-us-east-1", "ARCHIL_BASE_URL=" + base}},
+		{name: "stored config", args: []string{"--driver-config", `{"region":"aws-us-east-1","baseUrl":"` + base + `","dataDisk":false}`}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := env{t: t, root: t.TempDir(), extra: append([]string{"ARCHIL_API_KEY=key-fake"}, tc.env...)}
+			out := e.ok(append(append([]string{"--driver=archil"}, tc.args...), "info")...)
+			mustContain(t, out, "a retired field")
+			mustContain(t, out, `config:   {"baseUrl":"`+base+`","region":"aws-us-east-1"}`)
+		})
+	}
+}
+
 func TestRemovedStorageSettingsHaveMigrationGuidance(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -1519,8 +1541,6 @@ func TestRemovedStorageSettingsHaveMigrationGuidance(t *testing.T) {
 		{name: "docker flag", args: []string{"--docker-root=/legacy", "info"}},
 		{name: "archil flag", args: []string{"--archil-data-disk=false", "info"}},
 		{name: "docker environment", args: []string{"--driver=docker", "info"}, env: []string{"DISCO_VM_DOCKER_ROOT=/legacy"}},
-		{name: "archil environment", args: []string{"--driver=archil", "info"}, env: []string{"ARCHIL_DATA_DISK=false"}},
-		{name: "stored archil config", args: []string{"--driver=archil", "--driver-config", `{"region":"aws-us-east-1","dataDisk":false}`, "info"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := env{t: t, root: t.TempDir(), extra: tc.env}

@@ -87,8 +87,8 @@ whose disk `dvm-<pool>--<vm>--data` exists. It starts, stops, and runs with
 the disk at `/.discobox/data`, `Upgrade` gives it a new root and keeps the
 disk, and `Destroy` deletes both. A VM that records a mount and has lost its
 disk is not started. It can't be committed, copied, or made a
-pool's member. Nothing has to be migrated; remove the `dataDisk` setting,
-which is refused.
+pool's member. Nothing has to be migrated or reconfigured: a `dataDisk`
+setting from before is accepted and ignored, with a warning.
 
 A disk whose sandbox is gone is left alone, as is one a destroy failed to
 delete (the error names it): find it in the pool's resources and delete it,
