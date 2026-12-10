@@ -58,11 +58,18 @@ func TestFencesOnBoat(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var out bytes.Buffer
-		code, err := machine.Run(ctx, m, machine.ExecRequest{Argv: []string{"sh", "-c", cmd}}, nil, &out, &out)
+		var out, errs bytes.Buffer
+		start := time.Now()
+		code, err := machine.Run(ctx, m, machine.ExecRequest{Argv: []string{"sh", "-c", cmd}}, nil, &out, &errs)
 		if err != nil {
 			t.Fatalf("%s: %v", cmd, err)
 		}
+		if out.Len() == 0 {
+			// Seen now and then on Dec 9, 2026, never outside this test:
+			// say what came with it, so the next one tells us more.
+			t.Logf("%s: no output (exit %d after %v, stderr %q)", cmd, code, time.Since(start).Round(time.Millisecond), errs.String())
+		}
+		out.Write(errs.Bytes())
 		// Every command here ends in a fallback that exits 0, so another
 		// code is the shell's own failure, not the network's answer.
 		if code != 0 {
