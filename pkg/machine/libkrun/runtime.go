@@ -32,9 +32,9 @@ import (
 // 26-11-03-530 §3): disco-vm's own (pkg/machine/libkrun/runtime), from its
 // krun/v* release line.
 //
-// It is a tag until the first release is published and its digest pinned
-// here; the ADR pins it by digest, and the pin moves by hand.
-const DefaultRuntime = "ghcr.io/discobox-ai/disco-vm-krun:v1"
+// It is pinned by digest, the one the krun/v* release printed, and the pin
+// moves by hand.
+const DefaultRuntime = "ghcr.io/discobox-ai/disco-vm-krun:v1@sha256:f92bd8ee667894b26b09dac72ac021ef998a60efd9fb73147e4b892580035211"
 
 // launchVersion is the version of the launcher's configuration (launch.conf)
 // this driver writes, which a runtime's runtime.json and its launcher's
@@ -186,8 +186,8 @@ func (h *Hypervisor) cachedRuntime() (string, bool, error) {
 
 // runtime is the runtime a VM runs with: the configured one, checked
 // complete, or DefaultRuntime in cacheDir. Prepare passes pull, which asks
-// the registry for DefaultRuntime (a tag, until it is pinned by digest);
-// Boot does not, and uses the cached one, pulling only if it was removed
+// the registry for DefaultRuntime only when its digest is not cached; Boot
+// does not, and uses the cached one, pulling only if it was removed
 // behind the driver's back, so a start needs no network. That pull is in
 // the shim, which is never given machine.Config.Dial, so it alone dials
 // the process's own way.
@@ -266,8 +266,8 @@ func cachedRuntimeOf(cacheDir, ref string) (string, bool) {
 
 // pullRuntime pulls a runtime image into cacheDir/runtime/<digest> unless it
 // is there already, and returns that directory. A digest reference the cache
-// has is used with no network; a tag is asked of the registry, and its newest
-// pull is used when the registry cannot be reached. An image for another
+// has is used with no network; anything else is asked of the registry, and
+// fails when it cannot be reached. An image for another
 // platform, one lacking a runtime file, or one whose launcher does not run
 // is refused, naming it, and never renamed into place. The registry is
 // called through transport.
@@ -284,9 +284,6 @@ func pullRuntime(ctx context.Context, transport http.RoundTripper, cacheDir, ref
 	platform := v1.Platform{OS: "linux", Architecture: runtime.GOARCH}
 	desc, err := remote.Get(r, remote.WithContext(ctx), remote.WithTransport(transport), remote.WithPlatform(platform), remote.WithAuthFromKeychain(authn.DefaultKeychain))
 	if err != nil {
-		if dir, ok := cachedRuntimeOf(cacheDir, ref); ok {
-			return dir, nil
-		}
 		return "", fmt.Errorf("libkrun: runtime %s: %w", ref, err)
 	}
 	img, err := desc.Image()
