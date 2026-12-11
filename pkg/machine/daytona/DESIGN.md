@@ -343,6 +343,34 @@ would end its processes: it fails, a running one left running and a resumed
 one paused again (`TestARunningOrResumedVMIsNotRestarted`). Not reported to
 Daytona yet.
 
+Measured on Dec 11, 2026, in us, on the same base, with a probe that made
+sandboxes and cycled them through start, pause, resume, and stop (three runs
+of 3 to 6 sandboxes at once): 12 of 84 starts and resumes went deaf, about
+one in seven, as above. 10 were boots (the first start of a sandbox or a
+start after a stop) and 2 were resumes.
+
+- A deaf toolbox answers nothing: `POST .../processes`, `GET .../processes`
+  and `GET .../files` all hung until their own timeout, none was refused,
+  from the driver's connection and from a fresh client, for 9 minutes in
+  the longest watch (one sandbox). Daytona read the sandbox `running`, with
+  no error, and its `started_at` was the resume's.
+  So waiting longer is no cure, and the status says nothing.
+- A pause and a resume of a deaf sandbox did not bring it back (5 of 5, in
+  the run that held them, boots among them).
+- A restart brought 4 of 6 back within 15 s; the other 2 stayed deaf past
+  3 min, which the stop and start after it is for.
+- A healthy toolbox answered within 2 s of the sandbox reading running.
+- Several sandboxes went deaf at the same second, so it may be one runner
+  or proxy and not each sandbox.
+
+So a resume that goes deaf fails `Start` (the sandbox paused again), as it
+did, since the one thing known to cure it, a restart, ends the processes a
+resume keeps. The error now says what Daytona reports of the sandbox, its
+status and when it started, so a reader sees whether Daytona flags anything
+(in these runs it read `running`, with no error). Whether a resume may be
+restarted when it can't be reached is a decision for an ADR, and the flake
+stays until that, or Daytona, fixes it.
+
 On Dec 9, 2026, in us, on the same base:
 
 - `go tool task test:daytona`, conformance and `internal/e2e`, passed with

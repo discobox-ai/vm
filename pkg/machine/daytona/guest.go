@@ -215,7 +215,8 @@ func (m *guestMachine) waitReady(ctx context.Context) error {
 
 // waitReadyFor is waitReady, waiting up to limit.
 func (m *guestMachine) waitReadyFor(ctx context.Context, limit time.Duration) error {
-	ctx, cancel := context.WithTimeout(ctx, limit)
+	parent := ctx
+	ctx, cancel := context.WithTimeout(parent, limit)
 	defer cancel()
 	var last error
 	for {
@@ -233,13 +234,43 @@ func (m *guestMachine) waitReadyFor(ctx context.Context, limit time.Duration) er
 		last = err
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("daytona: %s: %w within %s: %w (last: %w)", m.name, errDeaf, limit, ctx.Err(), last)
+			// Daytona is asked only where this wait's limit ran out: a
+			// caller that canceled, or whose own deadline passed, should
+			// not wait on one more call.
+			report := ""
+			if parent.Err() == nil {
+				report = m.reported()
+			}
+			return fmt.Errorf("daytona: %s: %w within %s: %w (last: %w)%s", m.name, errDeaf, limit, ctx.Err(), last, report)
 		case <-time.After(m.poll):
 		}
 		if sb, err := m.api.sandbox(ctx, m.id); err == nil && sb.Status != statusRunning && !starting[sb.Status] {
 			return fmt.Errorf("daytona: %s is %s before it answered", m.name, sb.Status)
 		}
 	}
+}
+
+// reported is what Daytona says of the sandbox once its toolbox stayed
+// silent, as a suffix for the error: its status and how long ago it last
+// started (a resume moves it, Dec 11, 2026). A deaf toolbox is seen under a
+// sandbox Daytona reads as running, so the status in the error tells a
+// reader whether Daytona flags anything. Empty where the read fails.
+func (m *guestMachine) reported() string {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	sb, err := m.api.sandbox(ctx, m.id)
+	if err != nil {
+		return ""
+	}
+	since := ""
+	if age := time.Since(sb.Started); !sb.Started.IsZero() && age >= 0 {
+		since = ", started " + age.Round(time.Second).String() + " ago"
+	}
+	msg := ""
+	if sb.Error != "" {
+		msg = ": " + sb.Error
+	}
+	return fmt.Sprintf(" [Daytona reports the sandbox %s%s%s]", sb.Status, since, msg)
 }
 
 // ready waits until the sandbox's toolbox answers. With cold, for a
