@@ -19,8 +19,8 @@ Work in this order. Each step ends with something you can check.
   or put it in a file in the repo.
 - Read `pkg/machine/machine.go` (`Driver`, `Capabilities`, the sentinel
   errors), `docs/drivers/remote.md`, and one reference driver end to end:
-  `pkg/machine/daytona` for a REST provider whose guest is reached through
-  the provider's API, `pkg/machine/boat` (in vm#303 until it merges) for one reached over SSH.
+  `pkg/machine/daytona`, a REST provider whose guest is reached through the
+  provider's process API (`pkg/machine/archil` is another).
 - Read [pitfalls.md](pitfalls.md) before writing any code.
 
 ## 1. Map the API
@@ -88,10 +88,20 @@ Check: `go build ./...`, `go vet`, and `go tool task check`.
 go tool task test:driver DRIVER=<name>
 ```
 
-With no key in the environment this runs the offline parts:
-`TestConformanceFakeAPI`, the refusals test (`pkg/machine/drivers`), and
-the registration check (`TestEveryRemoteDriverIsRegisteredEverywhere`). Fix the driver until they pass. Don't weaken a
-test to pass it.
+With no key in the environment this runs the offline stages, each counting
+only this driver's own tests:
+
+- registration: `TestEveryRemoteDriverIsRegisteredEverywhere/<name>`. Fails
+  if the driver isn't registered (no blank import), or isn't remote (its
+  secret declares no `Sends`), or misses a place it checks
+  ([registration.md](registration.md) lists them).
+- refusals: `TestEveryDriverRefusesWhatItDoesNotDeclare/<name>`.
+- definition: the driver's subtests of `TestSecrets`, `TestSizes`,
+  `TestPrivileged`, `TestBaseFormat` and
+  `TestEveryDriverDecodesItsDefinition`.
+- fake-api: `TestConformanceFakeAPI`.
+
+Fix the driver until they pass. Don't weaken a test to pass it.
 
 ## 6. Run the harness live
 
@@ -102,14 +112,26 @@ LIVE=1 go tool task test:driver DRIVER=<name>
 
 With `LIVE=1` it also runs `TestConformance` and `internal/e2e` against the
 provider, in pools `conformance` and `e2e`. A driver with no case of its
-own in `internal/e2e` gets the generic one: a fresh VM of
+own in `internal/e2e` gets the generic one, which needs
+`DISCO_VM_E2E_REMOTE=1` (the harness sets it; set it in the driver's own
+`test:<name>` task too): a fresh VM of
 `DISCO_VM_E2E_IMAGE` (or its default base), written in `DISCO_VM_E2E_DIR`
 (`/srv`), with `DISCO_VM_E2E_LASTING_URL=1` if its URL answers while the VM
 is stopped and `DISCO_VM_E2E_NO_FROM=1` if a copy doesn't say what it was
-made from. Give it a case of its own only when it needs more.
+made from. It is held to the remote drivers' checks (the service file's
+`tcp:0.0.0.0:7302`, an https ingress URL, and with a lasting URL the same
+URLs running and stopped), but not to a driver's own: give it a case of its
+own when it needs one.
 
-Both remove what they made and fail if anything is left. If a run is interrupted, list and remove leftovers
-with `disco-vm --driver <name> --pool conformance ls -a` and `rm -f`.
+Both remove what they made and fail if anything is left. If a run is
+interrupted, list and remove what it left in both pools (or
+`DISCO_VM_E2E_POOL`'s, if set):
+
+```bash
+disco-vm --driver <name> --pool conformance ls -a
+disco-vm --driver <name> --pool e2e ls -a
+disco-vm --driver <name> --pool <pool> rm -f <vm>
+```
 
 A failure is one of three things:
 

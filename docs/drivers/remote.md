@@ -81,15 +81,16 @@ with `disco-vm --driver <driver> --pool conformance ls -a`, and the same for
 A new remote driver needs a brief in `docs/drivers`, a definition whose
 secret says where its key is sent, a fake of its provider's API for
 `TestConformanceFakeAPI` in CI, a `TestConformance` that skips without a key,
-a target in `internal/e2e`, a `test:<driver>` task, and a row here and in
-the root `DESIGN.md`'s proof table. The skill in
-`.agents/skills/new-driver` walks through writing one, and
-`go tool task test:driver DRIVER=<driver>` runs the harness it is held to:
-offline, its registration (`TestEveryRemoteDriverIsRegisteredEverywhere`
-fails on any of the above that's missing), its refusals, its definition
-and its fake API; with `LIVE=1` and its key, the conformance suite and
-`internal/e2e` against the provider too, `internal/e2e` with a generic
-guest layout where the driver has no case of its own.
+a `test:<driver>` task, and a row here and in the root `DESIGN.md`'s proof
+table. The skill in `.agents/skills/new-driver` walks through writing one,
+and `go tool task test:driver DRIVER=<driver>` runs the harness it is held
+to, each stage counting only the driver's own tests: offline, its
+registration (what `TestEveryRemoteDriverIsRegisteredEverywhere` checks is
+marked in the skill's `registration.md`), its refusals, its entries in
+`pkg/machine`'s definition tables, and its fake API; with `LIVE=1` and its
+key, the conformance suite and `internal/e2e` against the provider too.
+`internal/e2e` takes a driver with no case of its own only with
+`DISCO_VM_E2E_REMOTE=1`, and holds it to the remote drivers' checks.
 
 A remote provider hands back a machine running, so its driver's `Create`
 is asked to start it (`spec.Start`). Once `Create` or `Start` returns, the
