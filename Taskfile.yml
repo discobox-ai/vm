@@ -472,6 +472,18 @@ tasks:
       - go test -count=1 -timeout 60m -v -run '^TestConformance$' ./pkg/machine/daytona
       - DISCO_VM_DRIVER=daytona go test -count=1 -timeout 90m -v ./internal/e2e
 
+  # The shared harness for one driver, the bar a new one is held to
+  # (.agents/skills/new-driver): its registration, its refusals, its
+  # definition and machinetest against its fake API, offline; with LIVE=1
+  # and its key, machinetest and internal/e2e against the provider too.
+  # Prints each stage's pass, skip and fail counts.
+  test:driver:
+    desc: Run the shared harness for one driver (DRIVER=name; LIVE=1 with its key to run it against the provider too)
+    requires:
+      vars: [DRIVER]
+    cmds:
+      - scripts/test-driver.sh {{.DRIVER}}
+
   # The archil driver against its fake, each sandbox a Docker container of
   # UBUNTU_IMAGE (no systemd, its apt reading the mirror list) whose PID 1 is sh,
   # as an Archil guest's is Archil's own init: systemd installed at Create,
