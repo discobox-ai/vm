@@ -51,8 +51,9 @@ missed it, add the shared test too, and name it on the line.
 - A listing can miss a sandbox it listed a moment before (seen on E2B,
   Dec 11, 2026), and a destroy that reads it then deletes nothing. Merge
   two listings in a row for a lookup or delete by name, read an instance by
-  its ID first, and have the fake miss a sandbox once. Enforced by
-  `machinetest`'s leftover check ("the suite left ... behind").
+  its ID first, and have the fake miss a sandbox once. No shared test
+  catches this: `machinetest`'s leftover check reads the same listing, so
+  only the fake's miss tests it.
 - A short page looks like the whole list. Page to the end, treat a repeated
   cursor as an error, and have the fake page two at a time.
   (`archil/REVIEW.md`, `daytona/REVIEW.md`)
