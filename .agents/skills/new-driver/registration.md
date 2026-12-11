@@ -41,5 +41,5 @@ the `pkg/machine` tables. The rest are on you and the reviewer.
   doc list (**checked**), and where its state is kept.
 - `pkg/machine/DESIGN.md`: the capability table's column (**checked**) and
   the design notes link.
-- `README.md` (**checked**: lists `` `<name>` ``) and `AGENTS.md`
+- `README.md` (**checked**: links `docs/drivers/<name>.md`) and `AGENTS.md`
   (**checked**: its commands list `test:<name>`).

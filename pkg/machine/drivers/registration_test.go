@@ -79,8 +79,8 @@ func TestEveryRemoteDriverIsRegisteredEverywhere(t *testing.T) {
 			if !regexp.MustCompile(`(?m)^\| capability \|.*\| ` + regexp.QuoteMeta(name) + ` \|`).MatchString(machineDesign) {
 				t.Errorf("pkg/machine/DESIGN.md's capability table has no %s column", name)
 			}
-			if !strings.Contains(readme, "`"+name+"`") {
-				t.Errorf("README.md doesn't list `%s`", name)
+			if !strings.Contains(readme, "](docs/drivers/"+name+".md)") {
+				t.Errorf("README.md doesn't link docs/drivers/%s.md", name)
 			}
 			if !strings.Contains(agents, "test:"+name+" ") {
 				t.Errorf("AGENTS.md's commands don't list test:%s", name)

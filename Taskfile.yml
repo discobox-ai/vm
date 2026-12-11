@@ -478,7 +478,7 @@ tasks:
   # and its key, machinetest and internal/e2e against the provider too.
   # Prints each stage's pass, skip and fail counts.
   test:driver:
-    desc: Run the shared harness for one driver (DRIVER=name; LIVE=1 with its key to run it against the provider too)
+    desc: Run the shared harness for one remote driver, failing any other (DRIVER=name; LIVE=1 with its key to run it against the provider too)
     requires:
       vars: [DRIVER]
     cmds:
