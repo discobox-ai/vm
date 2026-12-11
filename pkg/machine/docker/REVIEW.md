@@ -25,3 +25,19 @@
   alone leaks a relay per canceled request (a review found it; ADR
   26-11-04-412 §3). Every daemon connection must also half-close: an exec's
   stdin ends that way.
+- **Every VM on one daemon shares one network and one gateway address.**
+  `Create` refuses a configuration that names its own (`spec.Bare` or
+  `spec.Networks`, `ErrUnsupported`); a listener this driver binds to a
+  network's gateway address, not a container's own, must pick its own
+  port fresh (`:0`), never `guest.ServicePort` itself, or a second VM's
+  listener collides with a first's (ADR 26-12-10-512 §2, a review found
+  it before any code existed).
+- **A per-instance behavior gated on "made before or after a change" must
+  be checked everywhere that behavior is produced, not only where
+  `Service` happens to look.** `Listen` runs at every `Start` and `Boot`,
+  not only `Create` (`Engine.announceService`); a staleness check only on
+  `Service` leaves `Listen` free to tell an old container's guest to bind
+  somewhere its already-fixed Docker configuration no longer reaches,
+  breaking it at its very next start instead of at the call the ADR meant
+  to catch it at (ADR 26-12-10-512 §2, a review found it before any code
+  existed).
