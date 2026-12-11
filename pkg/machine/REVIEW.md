@@ -184,11 +184,15 @@
   to say so, and a second Close returns the first's answer (ADR
   26-12-09-731). A kill that cannot reach the guest is tested in the
   driver's own fake, since `machinetest` cannot make one.
-- **A staged copy in's tries never share a file or a buffer.** A call a
-  provider answered 502 may still run later (`ErrUnavailable` says only
-  that it may not have been done). So each try of a part writes a new file
-  under `set -C`, each part is read into a buffer of its own, only the tries
-  whose SHA-256 was read back are unpacked, and the unpack and the clean
-  each claim the stage by `mv` before acting. Reusing a try's name, a part's
-  buffer, or retrying the unpack lets a late call empty or change a part
-  that was already checked.
+- **Every call of a staged copy in can run late.** A call a provider
+  answered 502 may still run later (`ErrUnavailable` says only that it may
+  not have been done). So each try of a part writes a new file under
+  `set -C` and each part is read into a buffer of its own: a try that reused
+  a name or a buffer could empty or change, late, a part already read back
+  right. The unpack and the clean claim the stage by `mv` before acting, so
+  of two that run, late or not, one acts, and both are safe to try again.
+  A claim is not a removal: a stage an unpack claimed and its process
+  never finished (the driver killed it, and `Close` confirmed it) is the
+  copy's to remove, which the clean does when told so (ADR 26-12-11-517
+  §5). An unpack whose start failed keeps its claim, since it may yet
+  run.

@@ -203,10 +203,12 @@ guest got it, and one 502 from Daytona's gateway failed a 170 MB copy whole
 (Dec 10, 2026). So each 8 MiB part is written by a process of its own to a
 new file in a stage in `/var/tmp`, its SHA-256 read back, and a part whose
 process fails with `ErrUnavailable` is written again by a new process to
-another file, up to four tries with a growing wait. Only the tries read
-back right are unpacked, through `CopyInScript`, and the unpack and the
-clean of a failed copy each claim the stage by renaming it, since a call
-answered 502 may still run later. A copy out runs `CopyOutScript`, which tars the path into an
+another file, up to four tries with a growing wait, as are the stage, the
+unpack of the tries read back right, and a failed copy's clean. The unpack
+and the clean claim the stage by `mv`, since a call answered 502 may still
+run; a killed unpack's claimed stage is the clean's to remove. It needs
+`find`, `sha256sum`, `mv`, and room for the copy in `/var/tmp` (ADR
+26-12-11-517). A copy out runs `CopyOutScript`, which tars the path into an
 unlinked file in `/var/tmp` and answers each count the host asks for with
 a chunk of at most that much, the host stopping at a short one, so no
 provider is sent output nobody asked for. Both ask for `ExactOutput`, so a
@@ -216,8 +218,8 @@ waiting. Both scripts first check for their tools and exit
 copy out is bound to its context until its tar is read, and a reader that
 closes it early kills the process, unless the guest has sent its last
 chunk. An exec that fails with `ErrUnreachable` fails the copy with it, so
-the engine's start retries the service file. `pkg/machine/copyin` plays
-both scripts in Go for the fakes of the drivers without `Copy`.
+the engine's start retries the service file. `copyin.Play` plays every
+fallback script under a fake guest's root, for the fakes without `Copy`.
 
 ## A driver's configuration is its own
 

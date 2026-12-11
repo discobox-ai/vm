@@ -54,7 +54,7 @@ func TestStagedCopyScriptsInSh(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stage := must(nil, copyStageScript)
+	stage := must(nil, CopyStageScript)
 	t.Cleanup(func() { _ = os.RemoveAll(stage) })
 	if !strings.HasPrefix(stage, "/var/tmp/disco-vm-copy.") {
 		t.Fatalf("stage %q", stage)
@@ -67,14 +67,14 @@ func TestStagedCopyScriptsInSh(t *testing.T) {
 		if i == 1 {
 			// A try cut short is left in the stage; the next try writes a
 			// file of its own. A try can't open one that is there.
-			must(bytes.NewReader(b[:len(b)/2]), copyPartScript, stage, name)
-			if _, err := run(bytes.NewReader(b), copyPartScript, stage, name); err == nil {
+			must(bytes.NewReader(b[:len(b)/2]), CopyPartScript, stage, name)
+			if _, err := run(bytes.NewReader(b), CopyPartScript, stage, name); err == nil {
 				t.Fatal("a try opened a file that was there")
 			}
 			name = fmt.Sprintf("part.%06d.1", i)
 		}
 		sum := sha256.Sum256(b)
-		if got, _, _ := strings.Cut(must(bytes.NewReader(b), copyPartScript, stage, name), " "); got != hex.EncodeToString(sum[:]) {
+		if got, _, _ := strings.Cut(must(bytes.NewReader(b), CopyPartScript, stage, name), " "); got != hex.EncodeToString(sum[:]) {
 			t.Fatalf("part %d: SHA-256 %s, want %x", i, got, sum)
 		}
 		args = append(args, name)
@@ -82,7 +82,7 @@ func TestStagedCopyScriptsInSh(t *testing.T) {
 	// Each case below claims the stage, so each gets a copy of it.
 	again := func() []string {
 		t.Helper()
-		dup := must(nil, copyStageScript)
+		dup := must(nil, CopyStageScript)
 		t.Cleanup(func() { _ = os.RemoveAll(dup) })
 		if err := os.CopyFS(dup, os.DirFS(stage)); err != nil {
 			t.Fatal(err)
@@ -91,7 +91,7 @@ func TestStagedCopyScriptsInSh(t *testing.T) {
 	}
 	// A part not in the stage fails the unpack, and the claimed stage goes.
 	a := again()
-	if _, err := run(nil, copyUnpackScript, append(a, "part.999999.0")...); err == nil || !strings.Contains(err.Error(), "not in the stage") {
+	if _, err := run(nil, CopyUnpackScript, append(a, "part.999999.0")...); err == nil || !strings.Contains(err.Error(), "not in the stage") {
 		t.Fatalf("an unpack of a part not in the stage: %v", err)
 	}
 	if left, _ := filepath.Glob(a[0] + "*"); len(left) > 0 {
@@ -110,7 +110,7 @@ func TestStagedCopyScriptsInSh(t *testing.T) {
 		t.Logf("sh does not run a cat from PATH (%q): the failed cat is not checked", strings.TrimSpace(string(out)))
 	} else {
 		a = again()
-		cmd := exec.CommandContext(t.Context(), "sh", append([]string{"-c", copyUnpackScript, "sh"}, a...)...) //nolint:gosec // G204: the fallback's own script
+		cmd := exec.CommandContext(t.Context(), "sh", append([]string{"-c", CopyUnpackScript, "sh"}, a...)...) //nolint:gosec // G204: the fallback's own script
 		cmd.Env = env
 		if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), "could not be read") {
 			t.Fatalf("an unpack whose cat failed: %v: %s", err, out)
@@ -118,16 +118,16 @@ func TestStagedCopyScriptsInSh(t *testing.T) {
 	}
 	// A clean claims the stage first: an unpack after it extracts nothing.
 	a = again()
-	must(nil, copyCleanScript, a[0])
-	if _, err := run(nil, copyUnpackScript, a...); err == nil {
+	must(nil, CopyCleanScript, a[0])
+	if _, err := run(nil, CopyUnpackScript, a...); err == nil {
 		t.Fatal("an unpack after the clean succeeded")
 	}
 	if _, err := os.Stat(a[1]); !os.IsNotExist(err) {
 		t.Fatalf("an unpack after the clean made the destination: %v", err)
 	}
 	// The unpack claims it first: a clean after it is done.
-	must(nil, copyUnpackScript, args...)
-	must(nil, copyCleanScript, stage)
+	must(nil, CopyUnpackScript, args...)
+	must(nil, CopyCleanScript, stage)
 	got, err := os.ReadFile(filepath.Join(args[1], "big"))
 	if err != nil {
 		t.Fatal(err)
@@ -138,20 +138,20 @@ func TestStagedCopyScriptsInSh(t *testing.T) {
 	if left, _ := filepath.Glob(stage + "*"); len(left) > 0 {
 		t.Fatalf("left after the unpack: %v", left)
 	}
-	// A failed copy's stage is removed by copyCleanScript, and one a day
-	// old by the next copy's copyStageScript.
-	stage = must(nil, copyStageScript)
-	must(nil, copyCleanScript, stage)
+	// A failed copy's stage is removed by CopyCleanScript, and one a day
+	// old by the next copy's CopyStageScript.
+	stage = must(nil, CopyStageScript)
+	must(nil, CopyCleanScript, stage)
 	if left, _ := filepath.Glob(stage + "*"); len(left) > 0 {
 		t.Fatalf("left after the clean: %v", left)
 	}
-	old := must(nil, copyStageScript)
+	old := must(nil, CopyStageScript)
 	t.Cleanup(func() { _ = os.RemoveAll(old) })
 	day := time.Now().Add(-25 * time.Hour)
 	if err := os.Chtimes(old, day, day); err != nil {
 		t.Fatal(err)
 	}
-	stage = must(nil, copyStageScript)
+	stage = must(nil, CopyStageScript)
 	t.Cleanup(func() { _ = os.RemoveAll(stage) })
 	if _, err := os.Stat(old); !os.IsNotExist(err) {
 		t.Fatalf("a day-old stage is still there: %v", err)

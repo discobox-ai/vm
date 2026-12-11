@@ -187,29 +187,30 @@ const (
 	copyCleanLimit = 30 * time.Second
 )
 
-// The staged copy's scripts. Any of their calls may run late, after the
-// driver was answered 502, so the unpack and the clean each claim the stage
-// by renaming it before they act, and only the one whose rename wins acts
-// on it.
+// The staged copy's scripts, exported so a fake guest can play them
+// (pkg/machine/copyin). Any of their calls may run late, after the driver
+// was answered 502, so the unpack and the clean each claim the stage by
+// renaming it before they act, and only the one whose rename wins acts on
+// it.
 const (
-	// copyStageScript removes stages a day old that a killed copy left, makes
+	// CopyStageScript removes stages a day old that a killed copy left, makes
 	// a stage directory in /var/tmp, and prints it.
-	copyStageScript = `T='mktemp find rm' P= W=/var/tmp
+	CopyStageScript = `T='mktemp find rm' P= W=/var/tmp
 ` + copyCheck + `find /var/tmp -maxdepth 1 -type d -name 'disco-vm-copy.*' -mmin +1440 -exec rm -rf -- {} + 2>/dev/null
 mktemp -d -p /var/tmp disco-vm-copy.XXXXXX`
-	// copyPartScript writes its stdin to the new file $2 in the stage $1
+	// CopyPartScript writes its stdin to the new file $2 in the stage $1
 	// (set -C: another try's file is never opened), and prints the SHA-256
 	// of what the file holds.
-	copyPartScript = `T='cat sha256sum' P= W=
+	CopyPartScript = `T='cat sha256sum' P= W=
 ` + copyCheck + `set -C
 cat > "$1/$2" || exit
 sha256sum < "$1/$2"`
-	// copyUnpackScript claims the stage $1, checks that every file it is
+	// CopyUnpackScript claims the stage $1, checks that every file it is
 	// given ($3 on, the tries read back right) is in it, feeds them in that
 	// order to CopyInScript for the directory $2, and fails unless cat read
 	// them all (a marker cat's side writes once it has); it removes the
 	// claimed stage whatever the outcome.
-	copyUnpackScript = `T='mv cat rm' P= W=
+	CopyUnpackScript = `T='mv cat rm' P= W=
 ` + copyCheck + `s=$1 d=$2
 shift 2
 mv -- "$s" "$s.unpack" || exit
@@ -228,21 +229,27 @@ unpack "$@"
 r=$?
 rm -rf -- "$s"
 exit $r`
-	// copyCleanScript, run when a staged copy fails, claims and removes the
-	// stage $1, and is done if the unpack has it.
-	copyCleanScript = `mv -- "$1" "$1.clean" 2>/dev/null || exit 0
-rm -rf -- "$1.clean"`
+	// CopyCleanScript, run when a staged copy fails, claims and removes the
+	// stage $1, unless the unpack has it. With $2 "unpack" it also removes
+	// the stage an unpack claimed ($1.unpack): one whose process the driver
+	// killed, and confirmed gone, which never reached its own rm.
+	CopyCleanScript = `if mv -- "$1" "$1.clean" 2>/dev/null; then rm -rf -- "$1.clean"; fi
+if [ "${2-}" = unpack ]; then rm -rf -- "$1.unpack"; fi
+exit 0`
 )
 
 // copyStaged copies in what CopyInStream made, read from r, a part at a
 // time (CopyPart).
 func copyStaged(ctx context.Context, g Guest, dir string, r io.Reader) (err error) {
+	// killed says an unpack's process was started and killed, its kill
+	// confirmed: the stage it claimed is the clean's to remove.
+	killed := false
 	// A stage made by a late try is an empty directory, which a later copy's
 	// sweep removes a day on, so making it again is safe.
 	var out bytes.Buffer
 	err = copyRetry(ctx, func() error {
 		out.Reset()
-		return runScript(ctx, g, CopyScript(copyStageScript), nil, &out)
+		return runScript(ctx, g, CopyScript(CopyStageScript), nil, &out)
 	})
 	if err != nil {
 		return fmt.Errorf("staging: %w", err)
@@ -255,7 +262,15 @@ func copyStaged(ctx context.Context, g Guest, dir string, r io.Reader) (err erro
 		if err != nil {
 			cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), copyCleanLimit)
 			defer cancel()
-			_, _ = Run(cctx, g, CopyScript(copyCleanScript, stage), nil, io.Discard, io.Discard)
+			clean := []string{stage}
+			if killed {
+				clean = append(clean, "unpack")
+			}
+			// The clean is safe to repeat, and runs just after a call
+			// failed, when its own is likely to as well.
+			_ = copyRetry(cctx, func() error {
+				return runScript(cctx, g, CopyScript(CopyCleanScript, clean...), nil, io.Discard)
+			})
 		}
 	}()
 	args := []string{stage, dir}
@@ -276,9 +291,55 @@ func copyStaged(ctx context.Context, g Guest, dir string, r io.Reader) (err erro
 		}
 		args = append(args, name)
 	}
-	// The unpack is not tried again: one answered 502 may be running, and
-	// whether it or the clean claims the stage, only one acts on it.
-	return runScript(ctx, g, CopyScript(copyUnpackScript, args...), nil, io.Discard)
+	// The unpack is tried again on ErrUnavailable, as the parts are: a try
+	// that never ran leaves the stage to the next, and of a late try and
+	// the next only the one whose mv claims the stage acts; the other's mv
+	// fails, which ends the tries. A try whose process was killed has
+	// claimed the stage or never will, so it ends them too.
+	err = copyRetry(ctx, func() error {
+		k, err := copyUnpack(ctx, g, args)
+		if k {
+			killed = true
+			return final{err}
+		}
+		return err
+	})
+	if f, ok := errors.AsType[final](err); ok {
+		err = f.err
+	}
+	return err
+}
+
+// final is an error copyRetry does not try again after.
+type final struct{ err error }
+
+func (f final) Error() string { return f.err.Error() }
+
+// copyUnpack runs the unpack. It reports killed when the unpack's process
+// started and did not end on its own (ctx ended, or its stream failed), and
+// the driver then confirmed its kill (Process.Close returned nil): the stage
+// it may have claimed is then the copy's to remove. An unpack whose start
+// failed may still run late, and keeps its claim.
+func copyUnpack(ctx context.Context, g Guest, args []string) (killed bool, err error) {
+	p, err := g.Exec(ctx, CopyScript(CopyUnpackScript, args...))
+	if err != nil {
+		return false, err
+	}
+	stop := context.AfterFunc(ctx, func() { _ = p.Close() })
+	_ = p.CloseStdin()
+	var stderr bytes.Buffer
+	code, err := p.Wait(io.Discard, &stderr)
+	if stop() && err == nil {
+		_ = p.Close()
+		return false, scriptExit(code, &stderr)
+	}
+	if ctx.Err() != nil {
+		err = context.Cause(ctx)
+	}
+	if cerr := p.Close(); cerr != nil {
+		return false, fmt.Errorf("%w: %w", err, cerr)
+	}
+	return true, err
 }
 
 // copyPartTo writes b as part i of the copy in stage, a new file every try,
@@ -292,7 +353,7 @@ func copyPartTo(ctx context.Context, g Guest, stage string, i int, b []byte) (st
 		name = fmt.Sprintf("part.%06d.%d", i, try)
 		try++
 		var out bytes.Buffer
-		if err := runScript(ctx, g, CopyScript(copyPartScript, stage, name), bytes.NewReader(b), &out); err != nil {
+		if err := runScript(ctx, g, CopyScript(CopyPartScript, stage, name), bytes.NewReader(b), &out); err != nil {
 			return err
 		}
 		if got, _, _ := strings.Cut(strings.TrimSpace(out.String()), " "); got != want {

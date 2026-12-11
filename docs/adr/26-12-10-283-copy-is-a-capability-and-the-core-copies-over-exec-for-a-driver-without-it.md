@@ -8,7 +8,8 @@
   [26-11-03-676](26-11-03-676-an-archil-driver-puts-nothing-in-its-guests-and-makes-a-vm-a-sandbox-named-for-it.md),
   archil's copies; and
   [26-12-03-271](26-12-03-271-a-daytona-vm-is-a-v2-linux-sandbox-running-systemd-as-archil-does.md)
-  §5, daytona's copies)
+  §5, daytona's copies; §3's copy in as one process, and §7's guest
+  requirements, superseded by [26-12-11-517](26-12-11-517-a-large-copy-in-is-staged-in-parts-each-tried-again-on-errunavailable.md))
 - **Date**: 2026-12-10
 
 Accepted by the owner by merging #317, 2026-12-10.

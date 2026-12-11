@@ -104,6 +104,9 @@ type fakeAPI struct {
 	// dropCreate makes the next create's sandbox and answers it 503, and
 	// failStdin refuses every write of stdin data after the first.
 	dropCreate, failStdin atomic.Bool
+	// failStdinAt answers the n'th write of stdin data (counting from 1,
+	// as stdinCalls does) 502, as Daytona's gateway once did, and no other.
+	failStdinAt atomic.Int64
 	// dropFork makes the next fork and answers it 503.
 	dropFork atomic.Bool
 	// emptyFirstPage answers a search's first page empty, with a cursor.
@@ -1505,9 +1508,14 @@ func (f *fakeAPI) processStdin(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		f.stdinCalls++
 		first := f.stdinCalls == 1
+		call := int64(f.stdinCalls)
 		f.mu.Unlock()
 		if f.failStdin.Load() && !first {
 			fail(w, http.StatusServiceUnavailable, "UNAVAILABLE", "try again later")
+			return
+		}
+		if call == f.failStdinAt.Load() {
+			fail(w, http.StatusBadGateway, "BAD_GATEWAY", "502 Bad Gateway")
 			return
 		}
 		b, err := base64.StdEncoding.DecodeString(req.Data)
@@ -1637,7 +1645,6 @@ func (f *fakeAPI) run(ctx context.Context, s *fakeSandbox, req startRequest, std
 		return 125, nil
 	}
 	_, _ = io.WriteString(stdout, enteredMarker)
-	arg := func() string { return guest.Resolve(root, argv[len(argv)-1]) }
 	switch {
 	case isScript(argv, infoScript):
 		arch := map[string]string{"amd64": "x86_64", "arm64": "aarch64"}[runtime.GOARCH]
@@ -1646,14 +1653,10 @@ func (f *fakeAPI) run(ctx context.Context, s *fakeSandbox, req startRequest, std
 	case len(argv) == 2 && argv[0] == "systemctl" && argv[1] == "is-system-running":
 		_, _ = io.WriteString(stdout, "starting\n")
 		return 1, nil
-	case isScript(argv, machine.CopyInScript):
-		if err := copyin.Unpack(stdin, arg()); err != nil {
-			_, _ = io.WriteString(stderr, err.Error())
-			return 2, nil
-		}
-		return 0, nil
-	case isScript(argv, machine.CopyOutScript):
-		return copyin.Out(arg(), stdin, stdout, stderr), nil
+	}
+	// The core's copy scripts, staged copies' included, under the root.
+	if code, ok := copyin.Play(root, argv, stdin, stdout, stderr); ok {
+		return code, nil
 	}
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...) //nolint:gosec // G204: the test's own commands
 	cmd.Dir = guest.Resolve(root, dir)

@@ -1443,7 +1443,6 @@ func runCommand(ctx context.Context, req startRequest, root, hostname string, la
 		return 125, nil
 	}
 	_, _ = io.WriteString(stdout, enteredMarker)
-	arg := func() string { return guest.Resolve(root, argv[len(argv)-1]) }
 	switch {
 	case isScript(argv, infoScript):
 		arch := map[string]string{"amd64": "x86_64", "arm64": "aarch64"}[runtime.GOARCH]
@@ -1452,14 +1451,10 @@ func runCommand(ctx context.Context, req startRequest, root, hostname string, la
 	case len(argv) == 2 && argv[0] == "systemctl" && argv[1] == "is-system-running":
 		_, _ = io.WriteString(stdout, "starting\n")
 		return 1, nil
-	case isScript(argv, machine.CopyInScript):
-		if err := copyin.Unpack(stdin, arg()); err != nil {
-			_, _ = io.WriteString(stderr, err.Error())
-			return 2, nil
-		}
-		return 0, nil
-	case isScript(argv, machine.CopyOutScript):
-		return copyin.Out(arg(), stdin, stdout, stderr), nil
+	}
+	// The core's copy scripts, staged copies' included, under the root.
+	if code, ok := copyin.Play(root, argv, stdin, stdout, stderr); ok {
+		return code, nil
 	}
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...) //nolint:gosec // G204: the test's own commands
 	cmd.Dir = guest.Resolve(root, dir)
