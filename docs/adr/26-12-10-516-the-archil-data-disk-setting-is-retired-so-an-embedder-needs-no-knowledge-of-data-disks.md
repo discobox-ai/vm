@@ -1,8 +1,11 @@
 # 26-12-10-516 — The archil data disk setting is retired, so an embedder needs no knowledge of data disks
 
-- **Status**: Proposed (supersedes in part ADR 26-12-09-454 and ADR
+- **Status**: Accepted (supersedes in part ADR 26-12-09-454 and ADR
   26-12-09-169: their refusal of an Archil configuration that has `dataDisk`)
 - **Date**: 2026-12-10
+
+Accepted with #331, which carries its implementation (the owner chose the fast
+track for #326, 2026-12-11).
 
 ## Context
 
