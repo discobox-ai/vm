@@ -85,6 +85,9 @@ type target struct {
 	// does not say which snapshot a machine was restored from), so ls and
 	// inspect show no FROM.
 	noFrom bool
+	// remote says the driver has no case of its own (genericTarget): its
+	// URLs are a provider's, https.
+	remote bool
 }
 
 // file is a guest path for the file API.
@@ -201,7 +204,31 @@ func targetFromEnv() target {
 			slow:    true,
 		}
 	default:
-		panic("e2e: no guest layout for driver " + driver)
+		return genericTarget(driver)
+	}
+}
+
+// genericTarget is the guest layout of a remote driver with no case of its
+// own above, such as one .agents/skills/new-driver just wrote: a fresh VM
+// of $DISCO_VM_E2E_IMAGE (or the driver's default base), written in
+// $DISCO_VM_E2E_DIR (/srv by default), and what its URLs do said by
+// $DISCO_VM_E2E_LASTING_URL and $DISCO_VM_E2E_NO_FROM ("1" for true). The
+// driver's key is the command line's to find, as for any run, and a name
+// no driver has fails at the first command. Give the
+// driver a case of its own once it needs more than this.
+func genericTarget(driver string) target {
+	dir := os.Getenv("DISCO_VM_E2E_DIR")
+	if dir == "" {
+		dir = "/srv"
+	}
+	return target{
+		driver:     driver,
+		base:       os.Getenv("DISCO_VM_E2E_IMAGE"),
+		dir:        dir,
+		root:       os.Getenv("DISCO_VM_E2E_ROOT"),
+		lastingURL: os.Getenv("DISCO_VM_E2E_LASTING_URL") == "1",
+		noFrom:     os.Getenv("DISCO_VM_E2E_NO_FROM") == "1",
+		remote:     true,
 	}
 }
 
@@ -995,6 +1022,12 @@ func TestURL(t *testing.T) {
 			t.Fatalf("url svc = %q, want a named pipe", url)
 		}
 	default:
+		if tg.remote {
+			if !strings.HasPrefix(url, "https://") {
+				t.Fatalf("url svc = %q, want a provider's https URL", url)
+			}
+			break
+		}
 		if !strings.HasPrefix(url, "unix:///") {
 			t.Fatalf("url svc = %q, want a Unix socket", url)
 		}
