@@ -197,7 +197,16 @@ capabilities: `disco-vm cp`, the engine's service file at every start
 as root, in a Linux guest: a copy in spools the caller's tar on the host,
 sends its directories as a list that `CopyInScript` makes before `tar -x`
 sees the rest (ADR 26-12-03-849), and writes it 512 KiB at a time
-(`CopyChunk`); a copy out runs `CopyOutScript`, which tars the path into an
+(`CopyChunk`). A copy in of more than 8 MiB (`CopyPart`) is staged: a
+stdin write that fails can't be sent again, since nothing says whether the
+guest got it, and one 502 from Daytona's gateway failed a 170 MB copy whole
+(Dec 10, 2026). So each 8 MiB part is written by a process of its own to a
+new file in a stage in `/var/tmp`, its SHA-256 read back, and a part whose
+process fails with `ErrUnavailable` is written again by a new process to
+another file, up to four tries with a growing wait. Only the tries read
+back right are unpacked, through `CopyInScript`, and the unpack and the
+clean of a failed copy each claim the stage by renaming it, since a call
+answered 502 may still run later. A copy out runs `CopyOutScript`, which tars the path into an
 unlinked file in `/var/tmp` and answers each count the host asks for with
 a chunk of at most that much, the host stopping at a short one, so no
 provider is sent output nobody asked for. Both ask for `ExactOutput`, so a

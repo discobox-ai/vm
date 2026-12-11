@@ -520,3 +520,205 @@ func TestCopyOutScriptFailsOnARead(t *testing.T) {
 		t.Fatalf("stderr %q, want the read's failure", errOut)
 	}
 }
+
+// flakyGuest is a shGuest that records the processes the fallback starts
+// and can fail a staged copy's part writes as Daytona's toolbox does on a
+// 502: the write takes some of the part, then fails with ErrUnavailable and
+// the process fails with it.
+type flakyGuest struct {
+	shGuest
+	mu sync.Mutex
+	// fail says whether the try'th write (from 0) of part i fails, and
+	// with what error.
+	fail func(i, try int) error
+	// tries counts each part's writes; stages is every stage a script was
+	// given; execs counts every process.
+	tries  map[int]int
+	stages map[string]bool
+	execs  int
+}
+
+func (g *flakyGuest) Exec(ctx context.Context, req machine.ExecRequest) (machine.Process, error) {
+	g.mu.Lock()
+	g.execs++
+	var failWith error
+	if len(req.Argv) >= 6 && strings.HasPrefix(req.Argv[5], "part.") {
+		var i, try int
+		if _, err := fmt.Sscanf(req.Argv[5], "part.%06d.%d", &i, &try); err != nil {
+			g.mu.Unlock()
+			return nil, err
+		}
+		if g.tries == nil {
+			g.tries = map[int]int{}
+		}
+		if g.tries[i] != try {
+			g.mu.Unlock()
+			return nil, fmt.Errorf("part %d's try %d came after %d tries", i, try, g.tries[i])
+		}
+		g.tries[i]++
+		if g.fail != nil {
+			failWith = g.fail(i, try)
+		}
+	}
+	if len(req.Argv) >= 5 && strings.HasPrefix(req.Argv[4], "/var/tmp/disco-vm-copy.") {
+		if g.stages == nil {
+			g.stages = map[string]bool{}
+		}
+		g.stages[strings.TrimSuffix(req.Argv[4], ".unpack")] = true
+	}
+	g.mu.Unlock()
+	p, err := g.shGuest.Exec(ctx, req)
+	if err != nil || failWith == nil {
+		return p, err
+	}
+	return &failingWrite{Process: p, err: failWith}, nil
+}
+
+// failingWrite passes on half of its first write, then fails every write
+// with err, and its Wait kills the process and fails with err.
+type failingWrite struct {
+	machine.Process
+	err    error
+	failed bool
+}
+
+func (f *failingWrite) Write(b []byte) (int, error) {
+	if !f.failed {
+		f.failed = true
+		_, _ = f.Process.Write(b[:len(b)/2])
+	}
+	return 0, f.err
+}
+
+func (f *failingWrite) Wait(stdout, stderr io.Writer) (int, error) {
+	_ = f.Close()
+	_, _ = f.Process.Wait(stdout, stderr)
+	return -1, f.err
+}
+
+// errUnavailable is a write Daytona's gateway answered 502.
+var errUnavailable = fmt.Errorf("toolbox: 502 Bad Gateway: %w", machine.ErrUnavailable)
+
+// leftStages fails t for any stage g saw that is still in /var/tmp.
+func leftStages(t *testing.T, g *flakyGuest) {
+	t.Helper()
+	if len(g.stages) == 0 {
+		t.Error("the copy used no stage")
+	}
+	for s := range g.stages {
+		for _, p := range []string{s, s + ".unpack", s + ".clean"} {
+			if _, err := os.Stat(p); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("the copy left %s (%v)", p, err)
+			}
+		}
+	}
+}
+
+// copiedBig fails t unless dir holds the tree's big file as big.
+func copiedBig(t *testing.T, dir string, big []byte) {
+	t.Helper()
+	got, err := os.ReadFile(filepath.Join(dir, "tree", "big"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, big) {
+		t.Errorf("tree/big came in as %d bytes, want the %d sent", len(got), len(big))
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "tree", "secret")); err != nil || string(b) != "secret" {
+		t.Errorf("tree/secret came in as %q (%v)", b, err)
+	}
+}
+
+// TestTheFallbackStagesALargeCopy copies in a tree larger than two parts:
+// it is staged in three parts, each written by a process of its own, comes
+// in whole, and leaves no stage. A copy of at most a part is one process.
+func TestTheFallbackStagesALargeCopy(t *testing.T) {
+	for name, sg := range guests(t) {
+		t.Run(name, func(t *testing.T) {
+			g := &flakyGuest{shGuest: sg}
+			in, big := tree(t, 2*machine.CopyPart+100)
+			dir := filepath.Join(t.TempDir(), "made")
+			if err := machine.CopyTo(t.Context(), machine.Capabilities{}, g, dir, bytes.NewReader(in)); err != nil {
+				t.Fatal(err)
+			}
+			copiedBig(t, dir, big)
+			if want := map[int]int{0: 1, 1: 1, 2: 1}; !maps.Equal(g.tries, want) {
+				t.Errorf("parts written %v, want %v", g.tries, want)
+			}
+			leftStages(t, g)
+
+			small := &flakyGuest{shGuest: sg}
+			in, big = tree(t, machine.CopyPart/2)
+			dir = filepath.Join(t.TempDir(), "small")
+			if err := machine.CopyTo(t.Context(), machine.Capabilities{}, small, dir, bytes.NewReader(in)); err != nil {
+				t.Fatal(err)
+			}
+			copiedBig(t, dir, big)
+			if small.execs != 1 || len(small.tries) != 0 {
+				t.Errorf("a copy within a part ran %d processes and %d parts, want one process", small.execs, len(small.tries))
+			}
+		})
+	}
+}
+
+// TestTheFallbackWritesAPartAgainAfterAnUnavailableWrite fails part 1's
+// first write with ErrUnavailable, as one 502 in a Daytona copy once failed
+// it whole: the part is written again to a new file, the half the failed try
+// left in the stage is never unpacked, and the copy comes in whole.
+func TestTheFallbackWritesAPartAgainAfterAnUnavailableWrite(t *testing.T) {
+	for name, sg := range guests(t) {
+		t.Run(name, func(t *testing.T) {
+			g := &flakyGuest{shGuest: sg, fail: func(i, try int) error {
+				if i == 1 && try == 0 {
+					return errUnavailable
+				}
+				return nil
+			}}
+			in, big := tree(t, 2*machine.CopyPart+100)
+			dir := filepath.Join(t.TempDir(), "made")
+			if err := machine.CopyTo(t.Context(), machine.Capabilities{}, g, dir, bytes.NewReader(in)); err != nil {
+				t.Fatal(err)
+			}
+			copiedBig(t, dir, big)
+			if want := map[int]int{0: 1, 1: 2, 2: 1}; !maps.Equal(g.tries, want) {
+				t.Errorf("parts written %v, want %v", g.tries, want)
+			}
+			leftStages(t, g)
+		})
+	}
+}
+
+// TestTheFallbackStopsTryingAPart fails a part's every write: with
+// ErrUnavailable it is tried four times, with any other error once. Either
+// way the copy fails with that error, makes no directory, and removes its
+// stage.
+func TestTheFallbackStopsTryingAPart(t *testing.T) {
+	other := errors.New("toolbox: 400 Bad Request")
+	for name, failWith := range map[string]error{"unavailable": errUnavailable, "other": other} {
+		t.Run(name, func(t *testing.T) {
+			g := &flakyGuest{fail: func(i, _ int) error {
+				if i == 1 {
+					return failWith
+				}
+				return nil
+			}}
+			in, _ := tree(t, 2*machine.CopyPart+100)
+			dir := filepath.Join(t.TempDir(), "never")
+			err := machine.CopyTo(t.Context(), machine.Capabilities{}, g, dir, bytes.NewReader(in))
+			if !errors.Is(err, failWith) {
+				t.Fatalf("the copy failed with %v, want %v", err, failWith)
+			}
+			want := 1
+			if errors.Is(failWith, machine.ErrUnavailable) {
+				want = 4
+			}
+			if g.tries[1] != want || g.tries[2] != 0 {
+				t.Errorf("parts written %v, want part 1 %d times and no part 2", g.tries, want)
+			}
+			if _, err := os.Stat(dir); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("a failed copy made %s: %v", dir, err)
+			}
+			leftStages(t, g)
+		})
+	}
+}

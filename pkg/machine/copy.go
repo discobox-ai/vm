@@ -5,6 +5,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -13,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 // A copy reaches a guest through CopyTo and CopyFrom (ADR 26-12-10-283): a
@@ -123,18 +126,20 @@ done`
 const copyOutReady = 'R'
 
 // CopyScript is the request that runs a fallback script with sh, as the
-// guest's administrator, its path as $1, failing at the first output the
-// provider loses (ExecRequest.ExactOutput).
-func CopyScript(script, path string) ExecRequest {
-	return ExecRequest{Argv: []string{"sh", "-c", script, "sh", path}, ExactOutput: true}
+// guest's administrator, its args as $1 on (a copy's path first), failing at
+// the first output the provider loses (ExecRequest.ExactOutput).
+func CopyScript(script string, args ...string) ExecRequest {
+	return ExecRequest{Argv: append([]string{"sh", "-c", script, "sh"}, args...), ExactOutput: true}
 }
 
 // CopyTo extracts tarStream into the guest directory dir, creating it, as
 // Guest.CopyTo does: with g's own CopyTo where caps reports Copy, and
 // otherwise over g's Exec, with CopyInScript. The fallback reads tarStream
-// to its end on the host before the guest sees any of it. An Exec that
-// fails with ErrUnreachable fails the copy with it, and a copy written again
-// writes the same files, so a caller may repeat it (UntilReachable).
+// to its end on the host before the guest sees any of it. A copy in of up to
+// CopyPart is one process; a larger one is staged a part at a time
+// (copyStaged). An Exec that fails with ErrUnreachable fails the copy with
+// it, and a copy written again writes the same files, so a caller may repeat
+// it (UntilReachable).
 func CopyTo(ctx context.Context, caps Capabilities, g Guest, dir string, tarStream io.Reader) error {
 	if caps.Copy {
 		return g.CopyTo(ctx, dir, tarStream)
@@ -144,15 +149,195 @@ func CopyTo(ctx context.Context, caps Capabilities, g Guest, dir string, tarStre
 		return fmt.Errorf("copy into %s: %w", dir, err)
 	}
 	defer in.Close()
-	var stderr bytes.Buffer
-	code, err := Run(ctx, g, CopyScript(CopyInScript, dir), chunked{in}, io.Discard, &stderr)
-	if err == nil {
-		err = scriptExit(code, &stderr)
+	// One byte past CopyPart tells a copy that fits from one that does not.
+	head, err := io.ReadAll(io.LimitReader(in, CopyPart+1))
+	switch {
+	case err != nil:
+		err = fmt.Errorf("reading the copy: %w", err)
+	case len(head) <= CopyPart:
+		err = runScript(ctx, g, CopyScript(CopyInScript, dir), bytes.NewReader(head), io.Discard)
+	default:
+		err = copyStaged(ctx, g, dir, io.MultiReader(bytes.NewReader(head), in))
 	}
 	if err != nil {
 		return fmt.Errorf("copy into %s: %w", dir, err)
 	}
 	return nil
+}
+
+// CopyPart is the most of a copy in that one process of the fallback takes.
+// A stdin write that fails can't be sent again, since nothing says whether
+// the guest got it, and it fails the process: a discobox pool bundle's copy
+// into Daytona, 170 MB in about 450 calls, failed whole on one 502 from
+// Daytona's gateway (Dec 10, 2026). So a larger copy is staged in /var/tmp a
+// part at a time, each part written by a process of its own, and a part
+// whose process fails with ErrUnavailable is written again by a new process
+// to a new file, up to copyTries tries in all, waiting copyBackoff longer
+// after each failure. A call answered 502 may still run later, so no try
+// ever opens another's file, and no part's bytes are reused while an earlier
+// try may still be sending them. A try is kept only once its SHA-256 is
+// read back right, and only kept tries are unpacked.
+const CopyPart = 8 << 20
+
+const (
+	copyTries   = 4
+	copyBackoff = 500 * time.Millisecond
+	// copyCleanLimit bounds the removal of a failed copy's stage, which runs
+	// even when the copy's own context has ended.
+	copyCleanLimit = 30 * time.Second
+)
+
+// The staged copy's scripts. Any of their calls may run late, after the
+// driver was answered 502, so the unpack and the clean each claim the stage
+// by renaming it before they act, and only the one whose rename wins acts
+// on it.
+const (
+	// copyStageScript removes stages a day old that a killed copy left, makes
+	// a stage directory in /var/tmp, and prints it.
+	copyStageScript = `T='mktemp find rm' P= W=/var/tmp
+` + copyCheck + `find /var/tmp -maxdepth 1 -type d -name 'disco-vm-copy.*' -mmin +1440 -exec rm -rf -- {} + 2>/dev/null
+mktemp -d -p /var/tmp disco-vm-copy.XXXXXX`
+	// copyPartScript writes its stdin to the new file $2 in the stage $1
+	// (set -C: another try's file is never opened), and prints the SHA-256
+	// of what the file holds.
+	copyPartScript = `T='cat sha256sum' P= W=
+` + copyCheck + `set -C
+cat > "$1/$2" || exit
+sha256sum < "$1/$2"`
+	// copyUnpackScript claims the stage $1, checks that every file it is
+	// given ($3 on, the tries read back right) is in it, feeds them in that
+	// order to CopyInScript for the directory $2, and fails unless cat read
+	// them all (a marker cat's side writes once it has); it removes the
+	// claimed stage whatever the outcome.
+	copyUnpackScript = `T='mv cat rm' P= W=
+` + copyCheck + `s=$1 d=$2
+shift 2
+mv -- "$s" "$s.unpack" || exit
+s=$s.unpack
+unpack() {
+	for f; do
+		[ -f "$s/$f" ] && [ -r "$s/$f" ] || { echo "$f: not in the stage" >&2; return 1; }
+	done
+	(cd -- "$s" && cat -- "$@" && : > "$s/.read") | (
+set -- "$d"
+` + CopyInScript + `
+) || return
+	[ -e "$s/.read" ] || { echo "a part of the stage could not be read" >&2; return 1; }
+}
+unpack "$@"
+r=$?
+rm -rf -- "$s"
+exit $r`
+	// copyCleanScript, run when a staged copy fails, claims and removes the
+	// stage $1, and is done if the unpack has it.
+	copyCleanScript = `mv -- "$1" "$1.clean" 2>/dev/null || exit 0
+rm -rf -- "$1.clean"`
+)
+
+// copyStaged copies in what CopyInStream made, read from r, a part at a
+// time (CopyPart).
+func copyStaged(ctx context.Context, g Guest, dir string, r io.Reader) (err error) {
+	// A stage made by a late try is an empty directory, which a later copy's
+	// sweep removes a day on, so making it again is safe.
+	var out bytes.Buffer
+	err = copyRetry(ctx, func() error {
+		out.Reset()
+		return runScript(ctx, g, CopyScript(copyStageScript), nil, &out)
+	})
+	if err != nil {
+		return fmt.Errorf("staging: %w", err)
+	}
+	stage := strings.TrimSpace(out.String())
+	if !strings.HasPrefix(stage, "/var/tmp/disco-vm-copy.") || strings.ContainsAny(stage, "\n") {
+		return fmt.Errorf("staging: mktemp printed %q", stage)
+	}
+	defer func() {
+		if err != nil {
+			cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), copyCleanLimit)
+			defer cancel()
+			_, _ = Run(cctx, g, CopyScript(copyCleanScript, stage), nil, io.Discard, io.Discard)
+		}
+	}()
+	args := []string{stage, dir}
+	for i := 0; ; i++ {
+		// A buffer of its own for every part: a failed try's writer may
+		// still be sending from the last one.
+		part := make([]byte, CopyPart)
+		n, err := io.ReadFull(r, part)
+		if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+			return fmt.Errorf("reading the copy: %w", err)
+		}
+		if n == 0 {
+			break
+		}
+		name, err := copyPartTo(ctx, g, stage, i, part[:n])
+		if err != nil {
+			return err
+		}
+		args = append(args, name)
+	}
+	// The unpack is not tried again: one answered 502 may be running, and
+	// whether it or the clean claims the stage, only one acts on it.
+	return runScript(ctx, g, CopyScript(copyUnpackScript, args...), nil, io.Discard)
+}
+
+// copyPartTo writes b as part i of the copy in stage, a new file every try,
+// and returns the name of the try whose SHA-256 was read back right.
+func copyPartTo(ctx context.Context, g Guest, stage string, i int, b []byte) (string, error) {
+	sum := sha256.Sum256(b)
+	want := hex.EncodeToString(sum[:])
+	try := 0
+	var name string
+	err := copyRetry(ctx, func() error {
+		name = fmt.Sprintf("part.%06d.%d", i, try)
+		try++
+		var out bytes.Buffer
+		if err := runScript(ctx, g, CopyScript(copyPartScript, stage, name), bytes.NewReader(b), &out); err != nil {
+			return err
+		}
+		if got, _, _ := strings.Cut(strings.TrimSpace(out.String()), " "); got != want {
+			return fmt.Errorf("%s: the guest read back SHA-256 %s, want %s", name, got, want)
+		}
+		return nil
+	})
+	if err != nil {
+		return "", fmt.Errorf("part %d: %w", i, err)
+	}
+	return name, nil
+}
+
+// copyRetry runs op up to copyTries times while it fails with
+// ErrUnavailable, waiting copyBackoff longer after each failure, until ctx
+// ends.
+func copyRetry(ctx context.Context, op func() error) error {
+	var err error
+	for try := range copyTries {
+		if try > 0 {
+			select {
+			case <-ctx.Done():
+				return fmt.Errorf("%w, after %w", context.Cause(ctx), err)
+			case <-time.After(time.Duration(try) * copyBackoff):
+			}
+		}
+		if err = op(); err == nil || !errors.Is(err, ErrUnavailable) || ctx.Err() != nil {
+			return err
+		}
+	}
+	return err
+}
+
+// runScript runs a fallback script with stdin (nil for none), its stdout to
+// stdout, as the error of its run or its exit code.
+func runScript(ctx context.Context, g Guest, req ExecRequest, stdin io.Reader, stdout io.Writer) error {
+	var stderr bytes.Buffer
+	if stdin != nil {
+		stdin = chunked{stdin}
+	}
+	code, err := Run(ctx, g, req, stdin, stdout, &stderr)
+	if err != nil {
+		return err
+	}
+	return scriptExit(code, &stderr)
 }
 
 // scriptExit is the error of a fallback script's exit code, nil for 0.
