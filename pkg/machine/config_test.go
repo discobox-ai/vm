@@ -25,61 +25,63 @@ func TestEveryDriverDecodesItsDefinition(t *testing.T) {
 		if name == testDriver {
 			continue
 		}
-		def, err := machine.DefinitionOf(name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if def.Description == "" || def.TakesBase() && (def.Base.Description == "" || def.Base.Env != machine.BaseEnv) {
-			t.Errorf("%s has no description, or its base none", name)
-		}
-		zero, defaults := map[string]any{}, map[string]any{}
-		required := false
-		for _, f := range def.ConfigFields {
-			if f.Removed != "" {
-				raw, err := json.Marshal(map[string]any{f.Key: false})
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := machine.Validate(name, raw); err == nil || !strings.Contains(err.Error(), f.Removed) {
-					t.Errorf("%s: removed %s: %v", name, f.Key, err)
-				}
-				continue
-			}
-			if f.Label == "" || f.Description == "" {
-				t.Errorf("%s: %s has no label or description", name, f.Key)
-			}
-			if f.Required {
-				// A required field has no default, and its placeholder is a
-				// value it takes.
-				required = true
-				if f.Default != "" || f.Placeholder == "" {
-					t.Errorf("%s: %s is required, so it has a placeholder and no default", name, f.Key)
-				}
-				if zero[f.Key], err = f.Parse(f.Placeholder); err != nil {
-					t.Errorf("%s: %s's placeholder is not a %s", name, f.Key, f.Type)
-				}
-				defaults[f.Key] = zero[f.Key]
-				continue
-			}
-			zero[f.Key] = map[string]any{machine.ConfigString: "", machine.ConfigBoolean: false, machine.ConfigNumber: 0}[f.Type]
-			if f.Default != "" {
-				if defaults[f.Key], err = f.Parse(f.Default); err != nil {
-					t.Errorf("%s: %s's default is not a %s", name, f.Key, f.Type)
-				}
-			}
-		}
-		for what, config := range map[string]map[string]any{"its zero value": zero, "its default": defaults} {
-			raw, err := json.Marshal(config)
+		t.Run(name, func(t *testing.T) {
+			def, err := machine.DefinitionOf(name)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := machine.Validate(name, raw); err != nil {
-				t.Errorf("%s: every field at %s: %v", name, what, err)
+			if def.Description == "" || def.TakesBase() && (def.Base.Description == "" || def.Base.Env != machine.BaseEnv) {
+				t.Errorf("%s has no description, or its base none", name)
 			}
-		}
-		if err := machine.Validate(name, nil); required != (err != nil) {
-			t.Errorf("%s: no configuration: %v; a required field is %v", name, err, required)
-		}
+			zero, defaults := map[string]any{}, map[string]any{}
+			required := false
+			for _, f := range def.ConfigFields {
+				if f.Removed != "" {
+					raw, err := json.Marshal(map[string]any{f.Key: false})
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := machine.Validate(name, raw); err == nil || !strings.Contains(err.Error(), f.Removed) {
+						t.Errorf("%s: removed %s: %v", name, f.Key, err)
+					}
+					continue
+				}
+				if f.Label == "" || f.Description == "" {
+					t.Errorf("%s: %s has no label or description", name, f.Key)
+				}
+				if f.Required {
+					// A required field has no default, and its placeholder is a
+					// value it takes.
+					required = true
+					if f.Default != "" || f.Placeholder == "" {
+						t.Errorf("%s: %s is required, so it has a placeholder and no default", name, f.Key)
+					}
+					if zero[f.Key], err = f.Parse(f.Placeholder); err != nil {
+						t.Errorf("%s: %s's placeholder is not a %s", name, f.Key, f.Type)
+					}
+					defaults[f.Key] = zero[f.Key]
+					continue
+				}
+				zero[f.Key] = map[string]any{machine.ConfigString: "", machine.ConfigBoolean: false, machine.ConfigNumber: 0}[f.Type]
+				if f.Default != "" {
+					if defaults[f.Key], err = f.Parse(f.Default); err != nil {
+						t.Errorf("%s: %s's default is not a %s", name, f.Key, f.Type)
+					}
+				}
+			}
+			for what, config := range map[string]map[string]any{"its zero value": zero, "its default": defaults} {
+				raw, err := json.Marshal(config)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := machine.Validate(name, raw); err != nil {
+					t.Errorf("%s: every field at %s: %v", name, what, err)
+				}
+			}
+			if err := machine.Validate(name, nil); required != (err != nil) {
+				t.Errorf("%s: no configuration: %v; a required field is %v", name, err, required)
+			}
+		})
 	}
 }
 
@@ -101,23 +103,25 @@ func TestPrivileged(t *testing.T) {
 		if name == testDriver {
 			continue
 		}
-		def, err := machine.DefinitionOf(name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var got []string
-		if def.TakesBase() && def.Base.Privileged {
-			got = append(got, "base")
-		}
-		for _, f := range def.ConfigFields {
-			if f.Privileged {
-				got = append(got, f.Key)
+		t.Run(name, func(t *testing.T) {
+			def, err := machine.DefinitionOf(name)
+			if err != nil {
+				t.Fatal(err)
 			}
-		}
-		slices.Sort(got)
-		if w, ok := want[name]; !ok || !slices.Equal(got, w) {
-			t.Errorf("%s's privileged fields are %v, want %v", name, got, w)
-		}
+			var got []string
+			if def.TakesBase() && def.Base.Privileged {
+				got = append(got, "base")
+			}
+			for _, f := range def.ConfigFields {
+				if f.Privileged {
+					got = append(got, f.Key)
+				}
+			}
+			slices.Sort(got)
+			if w, ok := want[name]; !ok || !slices.Equal(got, w) {
+				t.Errorf("%s's privileged fields are %v, want %v", name, got, w)
+			}
+		})
 	}
 }
 
@@ -137,17 +141,19 @@ func TestBaseFormat(t *testing.T) {
 		if name == testDriver {
 			continue
 		}
-		def, err := machine.DefinitionOf(name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var got machine.ImageFormat
-		if def.TakesBase() {
-			got = def.Base.Format
-		}
-		if got != want[name] {
-			t.Errorf("%s's base has format %q, want %q", name, got, want[name])
-		}
+		t.Run(name, func(t *testing.T) {
+			def, err := machine.DefinitionOf(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got machine.ImageFormat
+			if def.TakesBase() {
+				got = def.Base.Format
+			}
+			if got != want[name] {
+				t.Errorf("%s's base has format %q, want %q", name, got, want[name])
+			}
+		})
 	}
 }
 

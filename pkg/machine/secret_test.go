@@ -41,31 +41,33 @@ func TestSecrets(t *testing.T) {
 		if name == testDriver {
 			continue
 		}
-		def, err := machine.DefinitionOf(name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		w, ok := want[name]
-		if !ok {
-			t.Errorf("%s is not in the list", name)
-			continue
-		}
-		if def.TakesBase() != w.base {
-			t.Errorf("%s takes a base: %v, want %v", name, def.TakesBase(), w.base)
-		}
-		if w.secret == "" {
-			if len(def.Secrets) != 0 {
-				t.Errorf("%s takes secrets %v, want none", name, def.Secrets)
+		t.Run(name, func(t *testing.T) {
+			def, err := machine.DefinitionOf(name)
+			if err != nil {
+				t.Fatal(err)
 			}
-			continue
-		}
-		s, ok := def.Secret(w.secret)
-		if !ok || len(def.Secrets) != 1 || !slices.Equal(s.Env, w.env) || (len(s.Sends) > 0) != w.sent {
-			t.Errorf("%s's secrets are %+v, want %s from %v, sent: %v", name, def.Secrets, w.secret, w.env, w.sent)
-		}
-		if s.Label == "" || s.Description == "" {
-			t.Errorf("%s: secret %s has no label or description", name, s.Key)
-		}
+			w, ok := want[name]
+			if !ok {
+				t.Errorf("%s is not in the list", name)
+				return
+			}
+			if def.TakesBase() != w.base {
+				t.Errorf("%s takes a base: %v, want %v", name, def.TakesBase(), w.base)
+			}
+			if w.secret == "" {
+				if len(def.Secrets) != 0 {
+					t.Errorf("%s takes secrets %v, want none", name, def.Secrets)
+				}
+				return
+			}
+			s, ok := def.Secret(w.secret)
+			if !ok || len(def.Secrets) != 1 || !slices.Equal(s.Env, w.env) || (len(s.Sends) > 0) != w.sent {
+				t.Errorf("%s's secrets are %+v, want %s from %v, sent: %v", name, def.Secrets, w.secret, w.env, w.sent)
+			}
+			if s.Label == "" || s.Description == "" {
+				t.Errorf("%s: secret %s has no label or description", name, s.Key)
+			}
+		})
 	}
 }
 
