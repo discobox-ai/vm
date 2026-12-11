@@ -441,7 +441,11 @@ func (d *Driver) makeSandbox(ctx context.Context, spec machine.InstanceSpec, nam
 // and ingress; then the old sandbox's port tokens are revoked and it is
 // deleted. Until then the old sandbox is the VM, so a failure removes the new
 // one and leaves the VM as it was, and an upgrade stopped in between leaves a
-// new sandbox nothing lists, which the next Upgrade or Destroy removes. Last,
+// new sandbox nothing lists, which the next Upgrade or Destroy removes. Once
+// another upgrade or a destroy has deleted the old root, the new one is the
+// VM's last sandbox and a failure keeps it (abandonRoot), and one that gave
+// way to another upgrade's root is left for the next upgrade or destroy,
+// unless the VM's disk is gone too, when it is removed. Last,
 // the new sandbox is started once with the disk mounted, which records the
 // mount; a failure there is returned with the new root kept. A VM with no
 // data disk keeps its workspace on the root and is refused.
@@ -552,7 +556,11 @@ func (d *Driver) Upgrade(ctx context.Context, inst machine.Instance, from *machi
 	// A listing may still show the old root, which is deleted.
 	all = slices.DeleteFunc(all, func(o sandbox) bool { return o.ID == old.ID })
 	if vm, ok := d.vms(all)[inst.Name]; !ok || vm.ID != sb.ID {
-		return machine.Instance{}, fmt.Errorf("archil: upgrade %s: another upgrade or destroy of it ran at the same time, and this one's new root is not the VM; any of it left is removed by the next upgrade or destroy", inst.Name)
+		lost := fmt.Errorf("archil: upgrade %s: another upgrade or destroy of it ran at the same time, and this one's new root is not the VM; any of it left is removed by the next upgrade or destroy", inst.Name)
+		if gone, err := d.dropIfDiskGone(ctx, inst.Name, root); gone || err != nil {
+			return machine.Instance{}, errors.Join(lost, err)
+		}
+		return machine.Instance{}, lost
 	}
 	if err := d.mountOnce(ctx, sb.ID, inst.Name, disk); err != nil {
 		// A stop already asked twice is not asked again. Any other is
@@ -578,41 +586,68 @@ func (d *Driver) Upgrade(ctx context.Context, inst machine.Instance, from *machi
 // abandonRoot removes the new root a failed Upgrade made, cause being why,
 // unless it is the only sandbox the VM has left: another upgrade of the VM
 // may have deleted the old root meanwhile, and with no sandbox nothing says
-// whose the data disk is. A root so kept is fenced and stopped as far as it
-// can be. When the VM can't be read it is stopped and kept: while another
-// lives it is no VM, and the next upgrade or destroy removes it.
+// whose the data disk is. A root so kept is the VM, so it is fenced as the
+// upgrade meant, its tokens are revoked, and it is stopped. When the VM can't
+// be read it is kept the same way: while another sandbox lives it is no VM,
+// and the next upgrade or destroy removes it. One kept whose disk is found
+// gone by a destroy is removed.
 func (d *Driver) abandonRoot(ctx context.Context, spec machine.InstanceSpec, old string, root *made, cause error) error {
 	if root.sandbox == "" {
 		return root.abandon(spec.Name, cause)
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
 	defer cancel()
-	stop := func() error {
-		if errors.Is(cause, errNotStopped) {
-			return nil
-		}
-		return d.stopAndWait(ctx, root.sandbox)
-	}
-	replaced, disk, err := d.lastRootOf(ctx, spec.Name, old, root.sandbox)
+	replaced, disk, readErr := d.lastRootOf(ctx, spec.Name, old, root.sandbox)
 	switch {
-	case err != nil:
-		return fmt.Errorf("archil: upgrade %s: the sandbox made for its new root is kept, as whether the VM has another could not be read; upgrade it again: %w", spec.Name, errors.Join(cause, err, stop()))
-	case !replaced:
+	case readErr == nil && !replaced:
 		return root.abandon(spec.Name, cause)
-	case disk == "":
+	case readErr == nil && disk == "":
 		gone := fmt.Errorf("archil: upgrade %s: its old root was deleted meanwhile, by another upgrade or a destroy of it: %w", spec.Name, cause)
 		if left := root.undo(cause); left != nil {
 			return fmt.Errorf("%w; and the sandbox made for its new root is left: %w", gone, left)
 		}
 		return gone
 	}
-	// It may have failed before it was fenced.
-	_, fenceErr := d.setNetwork(ctx, root.sandbox, spec.Egress, spec.URLs.Ingress.Mode == machine.URLOff)
-	if fenceErr != nil {
-		fenceErr = fmt.Errorf("its network policy may not be set, so set it before upgrading it again: %w", fenceErr)
+	// Kept, so it is the VM, and it may have failed before it was fenced.
+	var fenceErr error
+	if _, err := d.setNetwork(ctx, root.sandbox, spec.Egress, spec.URLs.Ingress.Mode == machine.URLOff); err != nil {
+		fenceErr = fmt.Errorf("its network policy may not be set, so set it before using it: %w", err)
 	}
 	tokenErr := d.revokeTokens(ctx, root.sandbox)
-	return fmt.Errorf("archil: upgrade %s: its old root was deleted meanwhile, so the new one, which may be incomplete, is kept as the VM, with its data disk %s kept and not mounted; upgrade it again: %w", spec.Name, disk, errors.Join(cause, fenceErr, tokenErr, stop()))
+	var stopErr error
+	if !errors.Is(cause, errNotStopped) {
+		stopErr = d.stopAndWait(ctx, root.sandbox)
+	}
+	still := ""
+	if errors.Is(cause, errNotStopped) || stopErr != nil {
+		still = ", and it may still be running: stop it"
+	}
+	// A destroy may have taken the disk meanwhile, which leaves this root
+	// no VM's.
+	if gone, err := d.dropIfDiskGone(ctx, spec.Name, root); gone {
+		return fmt.Errorf("archil: upgrade %s: its old root and its data disk were deleted meanwhile, by a destroy of it: %w", spec.Name, cause)
+	} else if err != nil {
+		readErr = errors.Join(readErr, err)
+	}
+	what := "its old root was deleted meanwhile, so the new one, which may be incomplete, is kept as the VM, with its data disk " + disk + " kept and not mounted; upgrade it again"
+	if readErr != nil {
+		what = "the sandbox made for its new root is kept, as whether the VM has another, or its disk, could not be read; upgrade it again"
+	}
+	return fmt.Errorf("archil: upgrade %s: %s%s: %w", spec.Name, what, still, errors.Join(cause, readErr, fenceErr, tokenErr, stopErr))
+}
+
+// dropIfDiskGone removes root, a sandbox labeled for the VM, if the VM's data
+// disk no longer exists, as a destroy leaves it: with no disk it would be a
+// VM with an empty workspace. A disk that can't be read leaves it.
+func (d *Driver) dropIfDiskGone(ctx context.Context, name string, root *made) (bool, error) {
+	disk, err := d.dataDisk(ctx, name)
+	if err != nil || disk != "" {
+		return false, err
+	}
+	if err := root.undo(nil); err != nil {
+		return true, fmt.Errorf("the sandbox made for its new root is left: %w", err)
+	}
+	return true, nil
 }
 
 // lastRootOf reports whether the old root is deleted, and, where it is and

@@ -604,3 +604,117 @@ func TestADataDiskVMAsHostAndMember(t *testing.T) {
 		t.Fatalf("reach of a member with a data disk: %v", err)
 	}
 }
+
+// A failed upgrade whose old root another process deleted removes its new root
+// when the VM has another sandbox, keeps it, fenced and stopped, when the VM
+// can't be read, and removes it when a destroy takes the disk meanwhile.
+func TestAFailedUpgradeKeepsOrDropsItsRootByWhatTheVMHasLeft(t *testing.T) {
+	for _, tc := range []string{"another sandbox", "unreadable", "disk taken"} {
+		t.Run(tc, func(t *testing.T) {
+			f, d := fakeDriver(t, "p")
+			inst, disk := dataDiskVM(t, d, "dev")
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var other sandbox
+			failList := false
+			next := d.api.http.Transport
+			d.api.http.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
+				if failList && r.Method == http.MethodGet && r.URL.Path == "/api/sandboxes" {
+					return nil, errors.New("listing refused")
+				}
+				return next.RoundTrip(r)
+			})
+			f.beforeCreate = func(createSandbox) {
+				f.beforeCreate = nil
+				if err := d.removeSandbox(t.Context(), sandbox{ID: inst.ID, Name: d.sandboxName("dev")}); err != nil {
+					t.Error(err)
+				}
+				switch tc {
+				case "another sandbox":
+					labels := d.labels(machine.InstanceSpec{Name: "dev"})
+					delete(labels, labelRootOnly)
+					labels[labelReplaces] = inst.ID
+					var err error
+					if other, _, err = d.makeSandbox(t.Context(), machine.InstanceSpec{Name: "dev"}, d.upgradeName("dev"), labels, nil, false, &made{d: d}); err != nil {
+						t.Error(err)
+					}
+				case "unreadable":
+					failList = true
+				}
+				// This upgrade fails once its new root is made.
+				f.afterNetwork = func() {
+					f.afterNetwork = nil
+					cancel()
+					if tc == "disk taken" {
+						// The next policy read is the kept root's fence.
+						f.afterNetwork = func() {
+							f.afterNetwork = nil
+							if err := d.api.deleteDisk(t.Context(), disk); err != nil {
+								t.Error(err)
+							}
+						}
+					}
+				}
+			}
+			_, err := d.Upgrade(ctx, inst, nil)
+			if err == nil {
+				t.Fatal("the upgrade succeeded")
+			}
+			failList = false
+			all, listErr := d.api.sandboxes(t.Context(), d.filter("dev"))
+			if listErr != nil {
+				t.Fatal(listErr)
+			}
+			switch tc {
+			case "another sandbox":
+				if len(all) != 1 || all[0].ID != other.ID {
+					t.Fatalf("after %v: %+v, want %s alone", err, all, other.ID)
+				}
+				wantDisk(t, d, "dev", disk)
+			case "unreadable":
+				if len(all) != 1 || !stopped(all[0]) || !strings.Contains(err.Error(), "could not be read") {
+					t.Fatalf("after %v: %+v, want the new root kept, stopped", err, all)
+				}
+				wantDisk(t, d, "dev", disk)
+			case "disk taken":
+				if len(all) != 0 {
+					t.Fatalf("after %v: %+v, want no sandbox of a VM with no disk", err, all)
+				}
+			}
+		})
+	}
+}
+
+// A kept root whose stop was taken and not carried out says it may still be
+// running.
+func TestAKeptRootThatWillNotStopSaysSo(t *testing.T) {
+	f, d := fakeDriver(t, "p")
+	d.stopLimit = time.Second
+	inst, _ := dataDiskVM(t, d, "dev")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	f.beforeCreate = func(createSandbox) {
+		f.beforeCreate = nil
+		if err := d.removeSandbox(t.Context(), sandbox{ID: inst.ID, Name: d.sandboxName("dev")}); err != nil {
+			t.Error(err)
+		}
+		f.afterNetwork = func() {
+			f.afterNetwork = nil
+			f.mu.Lock()
+			f.hangStops = 3
+			f.mu.Unlock()
+			cancel()
+		}
+	}
+	t.Cleanup(func() {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		for _, s := range f.sandboxes {
+			s.status = "stopped"
+		}
+	})
+	_, err := d.Upgrade(ctx, inst, nil)
+	if err == nil || !strings.Contains(err.Error(), "may still be running: stop it") {
+		t.Fatalf("upgrade: %v", err)
+	}
+}

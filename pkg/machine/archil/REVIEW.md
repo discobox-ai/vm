@@ -80,7 +80,12 @@
   whose the data disk is. One that gives way to another leaves its new root,
   which the other may yet need, and a failed one removes its new root only
   while the VM has another (`abandonRoot`). Every way out of a failed upgrade
-  stops what it keeps, so none is left running and billed.
+  stops what it keeps, so none is left running and billed, and says so when
+  the stop did not finish. A kept root is the VM, so every path that keeps
+  one fences it and revokes its tokens, whether the read of what the VM has
+  left worked or not. A root kept or left is removed when the VM's disk is
+  found gone (`dropIfDiskGone`): a destroy can take the disk between an
+  upgrade's decisions.
 - **The gated tests build the driver too.** A change to how the fake's
   driver is made (`fakeAPI.driver`), or to what `Create` accepts, is run
   through `go tool task test:archil:container` as well: CI skips
