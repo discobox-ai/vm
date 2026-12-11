@@ -358,8 +358,14 @@ func TestARunningOrResumedVMIsNotRestarted(t *testing.T) {
 			f.mu.Lock()
 			sb.deaf = true
 			f.mu.Unlock()
-			if _, err := d.Start(ctx, inst, machine.BootOptions{}); !errors.Is(err, errDeaf) {
+			_, err = d.Start(ctx, inst, machine.BootOptions{})
+			if !errors.Is(err, errDeaf) {
 				t.Fatalf("start with a deaf toolbox: %v, want errDeaf", err)
+			}
+			// The error says what Daytona reports of the sandbox, which
+			// reads running while its toolbox is silent.
+			if want := "[Daytona reports the sandbox running"; !strings.Contains(err.Error(), want) {
+				t.Fatalf("start with a deaf toolbox: %v, want it to contain %q", err, want)
 			}
 			f.mu.Lock()
 			restarts, status := f.restarts, sb.status
