@@ -44,6 +44,13 @@ version's.
 - **Anything that lists a VM's sandboxes to remove or inventory them looks
   for unlabeled forks too** (`ofVM`, `leftovers`): a label listing alone
   leaves them billed forever.
+- **The report's guest-init `down` restarts the VM**: an embedder acts on
+  it (ADR 26-12-10-732). Never report `down` where systemd may run: a VM
+  started by an earlier driver runs it untagged, and a start that finds it
+  running leaves it, so a report that looks by tag alone found nothing and
+  called every running VM down (`TestTheReportFindsAnUntaggedSystemd`). A
+  change to how systemd is launched keeps the report finding what every
+  earlier launch left running.
 - **One read of a status just after a start may say starting** (`sb.runs`,
   `settled`). A check for `running` alone skipped a shutdown's flush.
 - **A commit forks, and deletes the original.** A signed URL names its

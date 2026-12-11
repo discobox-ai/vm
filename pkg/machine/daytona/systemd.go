@@ -134,10 +134,16 @@ func (m *guestMachine) ensureSystemd(ctx context.Context, fenced bool) error {
 	return nil
 }
 
-// launchSystemd starts systemdScript as systemdProcess, unless it runs
-// already, and waits until systemd's process runs (waitLaunched).
+// launchSystemd starts systemdScript as systemdProcess, tagged systemdTag,
+// unless it runs already, and waits until systemd's process runs
+// (waitLaunched). The records of systemd's processes that have exited go
+// first, but the newest (forget): each keeps its output until deleted, and
+// the newest says why the last systemd ended, which the report shows
+// beside the one that runs. One that can't be deleted costs only the space
+// its output takes, and is deleted at a later start.
 func (m *guestMachine) launchSystemd(ctx context.Context) error {
-	if _, err := m.api.launch(ctx, m.id, m.base, systemdProcess, []string{"sh", "-c", systemdScript}); err != nil {
+	_ = m.api.forget(ctx, m.id, m.base, systemdTag)
+	if _, err := m.api.launch(ctx, m.id, m.base, systemdProcess, systemdTag, []string{"sh", "-c", systemdScript}); err != nil {
 		return fmt.Errorf("daytona: start systemd in %s: %w", m.name, err)
 	}
 	return m.waitLaunched(ctx)

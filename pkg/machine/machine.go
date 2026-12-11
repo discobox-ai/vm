@@ -1274,8 +1274,9 @@ type Component struct {
 }
 
 // ComponentGuestInit is the service that runs the guest's init (archil's
-// disco-vm-systemd, which Archil's supervisor runs): down when every
-// guest operation is ErrGuestNotRunning.
+// disco-vm-systemd, which Archil's supervisor runs; daytona's, which its
+// toolbox runs as a process): down when every guest operation is
+// ErrGuestNotRunning.
 const ComponentGuestInit = "guest-init"
 
 // Health is a component's health.
