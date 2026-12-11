@@ -140,12 +140,35 @@ driver was rewritten on it, along archil's lines.
   the image's, so the driver runs systemd as PID 1 of a PID and mount
   namespace of its own: archil's `systemdScript`, `enterScript`, and
   `haltScript`, unchanged, started as the toolbox process named
-  `disco-vm-systemd`. Daytona has no supervisor to start it at boot, so
-  Create and every Start launch it; Daytona refuses a second live process of
-  the name (409 `NAME_CONFLICT`), so a start never runs two, and a resume
-  finds it still running. Create installs systemd with apt where the base
-  has none (`ensureScript`), under the VM's fence. Every guest operation
+  `disco-vm-systemd`, tagged `disco-vm-systemd` and with its record and
+  output kept until deleted (`keepLogs: until_cleanup`). Daytona has no
+  supervisor to start it at boot, so Create and every Start launch it,
+  deleting first the records of the tag that have exited but the newest;
+  Daytona refuses a second live process of the name (409 `NAME_CONFLICT`),
+  so a start never runs two, and a resume finds it still running. Create
+  installs systemd with apt where the base has none (`ensureScript`), under the VM's fence. Every guest operation
   enters systemd's namespaces.
+- **Report** (`report.go`, ADR 26-12-10-732) is, while the sandbox runs,
+  a `guest-init` component of that process, read by the toolbox's API,
+  outside systemd's namespaces, so it answers once systemd has exited. A
+  name is held by one live process at a time, so the process is found by
+  its tag (`GET /processes?tag=`, creation order, exited ones too), the
+  newest reported. Its details are the record (`process`, JSON) and the last
+  64 KiB of its output (`logs`, paged forward as text, since the toolbox
+  pages a log forward alone; a log whose head was evicted, before or during
+  the read, from after the first frame kept, which a fresh record names,
+  as Daytona refuses a read from an evicted cursor; that frame, 8 MiB from
+  the tail, is skipped). A running one is
+  followed by the newest that exited, and its output (`previous-process`,
+  `previous-logs`), so why the last systemd ended outlives a restart; a
+  stop's halt ends one too, so it is not in the health. Its health is the
+  record's state: `running` ok, `starting` or `provisioning` degraded,
+  `terminal` down with its exit, and a toolbox that does not answer within
+  30 s unknown. With no record of the tag, a running process of the name
+  (an untagged systemd an earlier driver launched, on a VM running since)
+  is reported; only with neither is it down. The name filter lists exited
+  records too, so it asks for running ones. A stopped or paused VM's
+  report is empty, and so is that of a VM whose commit was interrupted.
 - **Exec** is the toolbox's process API (`toolbox.go`): `POST .../processes`
   with argv, environment, directory, and stdin open; stdin written in
   base64 pieces and closed with `eof`; output followed as server-sent
@@ -329,6 +352,21 @@ project, by hand:
   with its `error` naming what it waits for, while the sandbox already
   reads running. The fence is now waited for unless its status is `error`.
 
+On Dec 11, 2026 (us-east, `debian:sid`, the report through `disco-vm
+inspect`):
+
+- **systemd's toolbox process**, tagged and `until_cleanup`, its record
+  answered `GET /processes?tag=` running, and, after `systemctl poweroff
+  -ff` in the guest made exec `ErrGuestNotRunning`, terminal, `exitCode`
+  130, `reason` `exited`, still named; a later stop's halt ended its
+  successor with 137, its output `Killed`. systemd itself wrote nothing to
+  the process's output. Records and their output outlived a sandbox's stop
+  and start, and a start's delete left the newest exited and the running
+  one. `?name=` listed exited records of the name as well as the running
+  one. `limit=5000` was taken. A VM an older binary started (untagged,
+  `keepLogs: none`) read `ok` by its running name. A paused VM's report was
+  empty, and the VM read `ok` once started again.
+
 ## Started forks with a toolbox that never answers
 
 About one started fork in eight ran with a toolbox that never answered,
@@ -356,6 +394,11 @@ On Dec 9, 2026, in us, on the same base:
   written 1 MB a second, and a 40 MB copy out, arrived whole.
 
 ## Not checked against Daytona
+
+- A log whose head Daytona evicted: the report's read from
+  `firstAvailableCursor`, before and under the read, is the fake's alone,
+  built from Daytona's documents. systemd writes nothing to its process's
+  output, so none came near 8 MiB.
 
 - A commit after another's process died (the commit window), and two
   commits of one VM at once: the fake API alone has run them.

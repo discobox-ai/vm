@@ -2,6 +2,7 @@ package daytona
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -172,8 +173,8 @@ type fakeSandbox struct {
 	// staleNext is stale once a read answers the sandbox running
 	// (staleStarts).
 	staleNext int
-	// systemd is set while the sandbox's systemdProcess runs.
-	systemd bool
+	// systemd is the sandbox's systemdProcess while it runs.
+	systemd *fakeProc
 	// deaf is set while the sandbox's toolbox hangs every call.
 	deaf      bool
 	lifecycle lifecycle
@@ -194,16 +195,51 @@ type fakeToken struct {
 // its end.
 type fakeProc struct {
 	id, sandbox string
-	mu          sync.Mutex
-	cond        *sync.Cond
-	frames      []fakeFrame
-	done        bool
-	code        int
-	reason      string
-	stdin       *io.PipeWriter
-	cancel      context.CancelFunc
+	// seq orders the records as made; name, tag and keep are as started
+	// (startRequest).
+	seq             int
+	name, tag, keep string
+	mu              sync.Mutex
+	// evicted is how many of its first frames retention evicted, and
+	// evictNext how many more a read of a page evicts once it is served,
+	// as a process writing fast while its output is read.
+	evicted, evictNext int
+	// refused counts the reads of its output refused as evicted.
+	refused int
+	cond    *sync.Cond
+	frames  []fakeFrame
+	done    bool
+	code    int
+	reason  string
+	stdin   *io.PipeWriter
+	cancel  context.CancelFunc
 	// broken is set once breakStreams has cut a stream of it.
 	broken bool
+}
+
+// end ends a process the fake plays rather than runs (systemd's), with
+// said as its last output.
+func (p *fakeProc) end(reason string, code int, said string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.done {
+		return
+	}
+	// Frames of at most 64 KiB, as Daytona's, cut after a line, so a
+	// page of text keeps every character whole, as Daytona's does.
+	for b := []byte(said); len(b) > 0; {
+		n := len(b)
+		if n > 64<<10 {
+			n = bytes.LastIndexByte(b[:64<<10], '\n') + 1
+		}
+		if n == 0 {
+			n = 64 << 10
+		}
+		p.frames = append(p.frames, fakeFrame{"stderr", b[:n]})
+		b = b[n:]
+	}
+	p.reason, p.code, p.done = reason, code, true
+	p.cond.Broadcast()
 }
 
 // kill ends the process: its command's context, and its stdin pipe, which
@@ -256,6 +292,9 @@ func newFakeAPI(t *testing.T, dir string) *fakeAPI {
 	mux.HandleFunc("POST /images", f.createImage)
 	mux.HandleFunc("GET /images/{id}", f.getImage)
 	mux.HandleFunc("POST /toolbox/{id}/processes", f.startProcess)
+	mux.HandleFunc("GET /toolbox/{id}/processes", f.listProcesses)
+	mux.HandleFunc("GET /toolbox/{id}/processes/{pid}", f.getProcess)
+	mux.HandleFunc("DELETE /toolbox/{id}/processes/{pid}", f.deleteProcess)
 	mux.HandleFunc("GET /toolbox/{id}/processes/{pid}/logs", f.processLogs)
 	mux.HandleFunc("POST /toolbox/{id}/processes/{pid}/stdin", f.processStdin)
 	mux.HandleFunc("POST /toolbox/{id}/processes/{pid}/signals", f.processSignal)
@@ -586,7 +625,7 @@ func (f *fakeAPI) halt(s *fakeSandbox) {
 			p.kill()
 		}
 	}
-	s.systemd = false
+	s.systemd = nil
 }
 
 func (f *fakeAPI) deleteSandbox(w http.ResponseWriter, r *http.Request) {
@@ -1092,7 +1131,7 @@ func (f *fakeAPI) getImage(w http.ResponseWriter, r *http.Request) {
 
 // startProcess runs a process in a running sandbox. A named one is the
 // sandbox's one live process of the name: the fake knows systemdProcess
-// alone, which it plays.
+// alone, which it plays (startSystemd).
 func (f *fakeAPI) startProcess(w http.ResponseWriter, r *http.Request) {
 	var req startRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -1117,18 +1156,24 @@ func (f *fakeAPI) startProcess(w http.ResponseWriter, r *http.Request) {
 			fail(w, http.StatusBadRequest, "BAD_REQUEST", "the fake runs no named process but systemd")
 			return
 		}
-		if s.systemd {
+		// The report finds systemd by its tag, and reads its output, once
+		// it has exited.
+		if req.Tag != systemdTag || req.KeepLogs != "until_cleanup" {
+			fail(w, http.StatusBadRequest, "BAD_REQUEST", "the fake's systemd is tagged and keeps its logs")
+			return
+		}
+		if s.systemd != nil {
 			fail(w, http.StatusConflict, "NAME_CONFLICT", `a live process named "`+req.Name+`" already exists`)
 			return
 		}
-		s.systemd = true
-		reply(w, http.StatusCreated, map[string]any{"id": "p_systemd", "state": "running"})
+		p := f.startSystemd(s, req)
+		reply(w, http.StatusCreated, map[string]any{"id": p.id, "state": "running"})
 		return
 	}
 	f.seq++
 	ctx, cancel := context.WithCancel(context.Background())
 	stdinR, stdinW := io.Pipe()
-	p := &fakeProc{id: fmt.Sprintf("p_%d", f.seq), sandbox: s.id, stdin: stdinW, cancel: cancel}
+	p := &fakeProc{id: fmt.Sprintf("p_%d", f.seq), seq: f.seq, sandbox: s.id, stdin: stdinW, cancel: cancel, tag: req.Tag, keep: req.KeepLogs}
 	p.cond = sync.NewCond(&p.mu)
 	if req.Stdin != "open" {
 		_ = stdinW.Close()
@@ -1154,6 +1199,181 @@ func (f *fakeAPI) startProcess(w http.ResponseWriter, r *http.Request) {
 		p.mu.Unlock()
 	}()
 	reply(w, http.StatusCreated, map[string]any{"id": p.id, "state": "running", "stdin": req.Stdin})
+}
+
+// fakeSystemdSays is what the fake's systemd writes once it starts.
+const fakeSystemdSays = "fake systemd: running in system mode\n"
+
+// startSystemd plays systemdScript's process in s: a record named and
+// tagged as asked, which writes fakeSystemdSays and runs until a halt, a
+// haltScript, or exitSystemd ends it. The caller holds mu.
+func (f *fakeAPI) startSystemd(s *fakeSandbox, req startRequest) *fakeProc {
+	f.seq++
+	_, stdin := io.Pipe()
+	p := &fakeProc{id: fmt.Sprintf("p_%d", f.seq), seq: f.seq, sandbox: s.id, stdin: stdin, name: req.Name, tag: req.Tag, keep: req.KeepLogs}
+	p.cond = sync.NewCond(&p.mu)
+	p.frames = []fakeFrame{{"stdout", []byte(fakeSystemdSays)}}
+	p.cancel = func() { p.end("signaled", -1, "") }
+	f.procs[p.id] = p
+	s.systemd = p
+	return p
+}
+
+// exitSystemd ends the systemd of the sandbox of id as one that exited
+// with code, having said said, as systemd that dies does.
+func (f *fakeAPI) exitSystemd(id string, code int, said string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, s := range f.sandboxes {
+		if s.id == id && s.systemd != nil {
+			s.systemd.end("exited", code, said)
+			s.systemd = nil
+		}
+	}
+}
+
+// untagSystemd makes the sandbox of id's systemd a process as an earlier
+// driver launched it, named and untagged, keeping no output.
+func (f *fakeAPI) untagSystemd(id string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, s := range f.sandboxes {
+		if s.id == id && s.systemd != nil {
+			s.systemd.mu.Lock()
+			s.systemd.tag, s.systemd.keep = "", "none"
+			s.systemd.mu.Unlock()
+		}
+	}
+}
+
+// fakeLogPage is how many frames a JSON page of a process's output holds,
+// whatever the limit asked: few, so a read pages.
+const fakeLogPage = 3
+
+// record is p as the toolbox reports it (ProcessDto), its name kept once
+// it exits, as Daytona's is (seen 2026-12-11). The caller holds p.mu.
+func (p *fakeProc) record() map[string]any {
+	rec := map[string]any{"id": p.id, "state": "running", "keepLogs": cmp.Or(p.keep, "on_exit_ttl"), "truncatedHead": p.evicted > 0}
+	if p.evicted > 0 {
+		rec["firstAvailableCursor"] = strconv.Itoa(p.evicted)
+	}
+	if p.done {
+		rec["state"], rec["reason"] = "terminal", p.reason
+		if p.reason == "exited" {
+			rec["exitCode"] = p.code
+		} else {
+			rec["signal"] = "SIGKILL"
+		}
+	}
+	if p.name != "" {
+		rec["name"] = p.name
+	}
+	if p.tag != "" {
+		rec["tag"] = p.tag
+	}
+	return rec
+}
+
+// listProcesses lists a sandbox's process records, of a tag, of a name,
+// in a state, in the order made (ProcessListResponse). A name lists every
+// record that had it, exited ones too, as Daytona's did (2026-12-11).
+func (f *fakeAPI) listProcesses(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	want := q.Get("state")
+	if want != "" && want != "all" && want != "running" && want != "terminal" {
+		fail(w, http.StatusBadRequest, "BAD_REQUEST", "invalid state "+want)
+		return
+	}
+	f.mu.Lock()
+	var ps []*fakeProc
+	for _, p := range f.procs {
+		if p.sandbox == r.PathValue("id") && (q.Get("tag") == "" || p.tag == q.Get("tag")) {
+			ps = append(ps, p)
+		}
+	}
+	f.mu.Unlock()
+	slices.SortFunc(ps, func(a, b *fakeProc) int { return a.seq - b.seq })
+	items := []map[string]any{}
+	for _, p := range ps {
+		p.mu.Lock()
+		rec := p.record()
+		p.mu.Unlock()
+		if (want == "" || want == "all" || want == rec["state"]) && (q.Get("name") == "" || rec["name"] == q.Get("name")) {
+			items = append(items, rec)
+		}
+	}
+	reply(w, http.StatusOK, map[string]any{"items": items})
+}
+
+// getProcess answers a process's record.
+func (f *fakeAPI) getProcess(w http.ResponseWriter, r *http.Request) {
+	p := f.proc(w, r)
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	rec := p.record()
+	p.mu.Unlock()
+	reply(w, http.StatusOK, rec)
+}
+
+// deleteProcess deletes an exited process's record and its output.
+func (f *fakeAPI) deleteProcess(w http.ResponseWriter, r *http.Request) {
+	p := f.proc(w, r)
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	done := p.done
+	p.mu.Unlock()
+	if !done {
+		fail(w, http.StatusBadRequest, "UNSUPPORTED_OPERATION", "the process is running")
+		return
+	}
+	f.mu.Lock()
+	delete(f.procs, p.id)
+	f.mu.Unlock()
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// processLogPage answers a JSON page of a process's output, as text, from
+// after cursor, each frame's cursor its index. The output of a process
+// that kept none (keepLogs none) is gone once it exits, and a read from
+// before what retention kept is refused, as Daytona's is.
+func (f *fakeAPI) processLogPage(w http.ResponseWriter, r *http.Request, p *fakeProc) {
+	q := r.URL.Query()
+	if q.Get("encoding") != "text" {
+		fail(w, http.StatusBadRequest, "BAD_REQUEST", "the fake pages text alone")
+		return
+	}
+	if n, err := strconv.Atoi(q.Get("limit")); q.Has("limit") && (err != nil || n < 1 || n > 5000) {
+		fail(w, http.StatusBadRequest, "BAD_REQUEST", "limit is 1 to 5000")
+		return
+	}
+	next := 0
+	if c := q.Get("cursor"); c != "" {
+		n, err := strconv.Atoi(c)
+		if err != nil {
+			fail(w, http.StatusBadRequest, "INVALID_CURSOR", "bad cursor")
+			return
+		}
+		next = n + 1
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.done && p.keep == "none" && len(p.frames) > 0 || next < p.evicted {
+		p.refused++
+		fail(w, http.StatusConflict, "CURSOR_EXPIRED", "the requested position was evicted by log retention")
+		return
+	}
+	frames := []map[string]any{}
+	cursor := q.Get("cursor")
+	for ; next < len(p.frames) && len(frames) < fakeLogPage; next++ {
+		cursor = strconv.Itoa(next)
+		frames = append(frames, map[string]any{"channel": p.frames[next].channel, "cursor": cursor, "data": string(p.frames[next].data), "timestamp": 0})
+	}
+	reply(w, http.StatusOK, map[string]any{"eof": p.done && next >= len(p.frames), "frames": frames, "nextCursor": cursor, "truncatedHead": p.evicted > 0})
+	p.evicted, p.evictNext = max(p.evicted, p.evictNext), 0
 }
 
 type procWriter struct {
@@ -1190,7 +1410,11 @@ func (f *fakeAPI) processLogs(w http.ResponseWriter, r *http.Request) {
 	if p == nil {
 		return
 	}
-	if r.URL.Query().Get("follow") != "true" || r.URL.Query().Get("encoding") != "base64" {
+	if r.URL.Query().Get("follow") != "true" {
+		f.processLogPage(w, r, p)
+		return
+	}
+	if r.URL.Query().Get("encoding") != "base64" {
 		fail(w, http.StatusBadRequest, "BAD_REQUEST", "the fake follows base64 alone")
 		return
 	}
@@ -1379,9 +1603,12 @@ func (f *fakeAPI) run(ctx context.Context, s *fakeSandbox, req startRequest, std
 		return 0, os.WriteFile(filepath.Join(root, "lib/systemd/systemd"), nil, 0o755) //nolint:gosec // G306: the fake's systemd, an executable
 	case isScript(argv, haltScript):
 		f.mu.Lock()
+		// systemd is killed, and systemdScript's wait answers its
+		// SIGKILL: 128+9.
 		for _, o := range f.sandboxes {
-			if o.id == s.id {
-				o.systemd = false
+			if o.id == s.id && o.systemd != nil {
+				o.systemd.end("exited", 137, "")
+				o.systemd = nil
 			}
 		}
 		f.mu.Unlock()
@@ -1401,7 +1628,7 @@ func (f *fakeAPI) run(ctx context.Context, s *fakeSandbox, req startRequest, std
 	running := false
 	for _, o := range f.sandboxes {
 		if o.id == s.id {
-			running = o.systemd
+			running = o.systemd != nil
 		}
 	}
 	f.mu.Unlock()

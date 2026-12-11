@@ -545,8 +545,9 @@ so a caller acts on it without knowing the driver; a driver's own is
 `<driver>.<kind>`. A driver with nothing to say reports nothing, never
 `ErrUnsupported`; a component it could not read is `unknown`, never the
 call's error; a component that needs a running machine is left out of a
-stopped one's report. Only archil reports one, its systemd's service as a
-`guest-init`; served carries none.
+stopped one's report. archil reports its systemd's service as a
+`guest-init`, and daytona the toolbox process that runs its systemd;
+served carries none.
 
 ## Every copy is cold, and a VM is made fast by what is in it
 

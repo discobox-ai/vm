@@ -77,17 +77,30 @@ type startRequest struct {
 	Stdin string            `json:"stdin"`
 	// Name makes the process the one live process of the name: a second
 	// start of it is refused (409 NAME_CONFLICT) while it runs.
-	Name     string `json:"name,omitempty"`
+	Name string `json:"name,omitempty"`
+	// Tag is the process's for good: GET /processes?tag= lists it, exited
+	// too, once Name is free for another live process (its record keeps
+	// the name, and ?name= lists it too, seen 2026-12-11).
+	Tag string `json:"tag,omitempty"`
+	// KeepLogs is how long its record and output are kept: until_cleanup
+	// until the record is deleted, on_exit_ttl 10 minutes after it exits,
+	// none its record alone (Daytona's documents, read 2026-12-11).
 	KeepLogs string `json:"keepLogs,omitempty"`
 }
 
-// processInfo is a process as the toolbox reports it (ProcessDto).
+// processInfo is a process as the toolbox reports it (ProcessDto), and
+// its end (ExitResult, a state event).
 type processInfo struct {
 	ID       string `json:"id"`
 	State    string `json:"state"`
 	ExitCode *int   `json:"exitCode"`
 	Reason   string `json:"reason"`
 	Signal   string `json:"signal"`
+	// FirstAvailableCursor is the cursor of its first output frame not
+	// evicted, where TruncatedHead says some was; a warning event's is
+	// where a read that asked for evicted output goes on from.
+	FirstAvailableCursor string `json:"firstAvailableCursor"`
+	TruncatedHead        bool   `json:"truncatedHead"`
 }
 
 // process is a running toolbox process: its stdin, its stdout and stderr,
@@ -156,16 +169,39 @@ func (a *api) startProcess(ctx context.Context, sb, base string, argv []string, 
 	return p, nil
 }
 
-// launch starts argv as the sandbox's one live process named name, stdin
-// closed and no output kept, and leaves it running: started false, with no
-// error, where one of the name runs already.
-func (a *api) launch(ctx context.Context, sb, base, name string, argv []string) (started bool, err error) {
-	req := startRequest{Kind: "exec", Argv: argv, Cwd: "/", Stdin: "closed", Name: name, KeepLogs: "none"}
+// launch starts argv as the sandbox's one live process named name, tagged
+// tag, stdin closed, and leaves it running: started false, with no error,
+// where one of the name runs already. Its record and output are kept until
+// the record is deleted (forget), so a report reads them once it has
+// exited.
+func (a *api) launch(ctx context.Context, sb, base, name, tag string, argv []string) (started bool, err error) {
+	req := startRequest{Kind: "exec", Argv: argv, Cwd: "/", Stdin: "closed", Name: name, Tag: tag, KeepLogs: "until_cleanup"}
 	err = a.toolboxJSON(ctx, sb, base, http.MethodPost, "/processes", nil, req, nil)
 	if _, code := statusOf(err); code == "NAME_CONFLICT" {
 		return false, nil
 	}
 	return err == nil, err
+}
+
+// forget deletes the records, and the output, of the sandbox's processes
+// of tag that have exited, which launch's keep until deleted, but the
+// newest: what ended the last one is still there to read once another
+// runs.
+func (a *api) forget(ctx context.Context, sb, base, tag string) error {
+	var list struct {
+		Items []processInfo `json:"items"`
+	}
+	if err := a.toolboxJSON(ctx, sb, base, http.MethodGet, "/processes", url.Values{"tag": {tag}, "state": {"terminal"}}, nil, &list); err != nil {
+		return err
+	}
+	var errs []error
+	for _, p := range list.Items[:max(len(list.Items)-1, 0)] {
+		err := a.toolboxJSON(ctx, sb, base, http.MethodDelete, "/processes/"+url.PathEscape(p.ID), nil, nil, nil)
+		if err != nil && !isNotFound(err) {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // streamRetries is how many times in a row a broken output stream is
@@ -225,9 +261,6 @@ type event struct {
 	processInfo
 	Message string `json:"message"`
 	Code    string `json:"code"`
-	// FirstAvailableCursor is a warning's: where a read that asked for
-	// evicted output goes on from.
-	FirstAvailableCursor string `json:"firstAvailableCursor"`
 }
 
 // follow reads the output stream once, from after cursor, which it moves
