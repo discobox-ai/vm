@@ -193,7 +193,11 @@ driver was rewritten on it, along archil's lines.
   `Capabilities.Copy`, and its `CopyTo` and `CopyFrom` are `ErrUnsupported`
   (ADR 26-12-10-283). The core writes a copy in's stdin in 512 KiB pieces
   (`machine.CopyChunk`), each one toolbox call: io.Copy's 32 KiB writes took
-  a discobox pool bundle in at about 60 KB/s (Dec 7, 2026). A copy out is a
+  a discobox pool bundle in at about 60 KB/s (Dec 7, 2026). A copy in over
+  8 MiB is staged in parts, each its own process, and a part whose write
+  Daytona answers 502, 503 or 504 (`machine.ErrUnavailable`) is written
+  again (`machine.CopyPart`): one such answer in a pool bundle's 450 calls
+  failed the whole copy before (Dec 10, 2026). A copy out is a
   chunk at a time as the core asks, so nothing is sent that Daytona might
   evict. An exec fails and is killed at the first eviction whether or not it
   asks for `ExactOutput`.

@@ -184,3 +184,11 @@
   to say so, and a second Close returns the first's answer (ADR
   26-12-09-731). A kill that cannot reach the guest is tested in the
   driver's own fake, since `machinetest` cannot make one.
+- **A staged copy in's tries never share a file or a buffer.** A call a
+  provider answered 502 may still run later (`ErrUnavailable` says only
+  that it may not have been done). So each try of a part writes a new file
+  under `set -C`, each part is read into a buffer of its own, only the tries
+  whose SHA-256 was read back are unpacked, and the unpack and the clean
+  each claim the stage by `mv` before acting. Reusing a try's name, a part's
+  buffer, or retrying the unpack lets a late call empty or change a part
+  that was already checked.
