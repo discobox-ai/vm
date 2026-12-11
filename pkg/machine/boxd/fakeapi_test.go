@@ -963,7 +963,11 @@ func (f *fakeAPI) Exec(stream grpc.BidiStreamingServer[boxdapi.ExecChunk, boxdap
 	}()
 
 	root := f.root(v)
-	arg := func() string { return guest.Resolve(root, req.Argv[len(req.Argv)-1]) }
+	// The core's copy scripts, staged copies' included, under the root.
+	var copyErr strings.Builder
+	if code, ok := copyin.Play(root, req.Argv, stdin, stdout, &copyErr); ok {
+		return exit(int32(code), copyErr.String()) //nolint:gosec // G115: a script's exit code
+	}
 	switch {
 	case slices.Equal(req.Argv, readyCommand.Argv):
 		if f.readyHangs.Add(-1) >= 0 {
@@ -993,11 +997,6 @@ func (f *fakeAPI) Exec(stream grpc.BidiStreamingServer[boxdapi.ExecChunk, boxdap
 		arch := map[string]string{"amd64": "x86_64", "arm64": "aarch64"}[runtime.GOARCH]
 		_, _ = stdout.Write([]byte(arch + "\n" + v.name + "\n"))
 		return exit(0, "")
-	case isScript(req, machine.CopyInScript):
-		if err := copyin.Unpack(stdin, arg()); err != nil {
-			return exit(2, err.Error())
-		}
-		return exit(0, "")
 	case isScript(req, killScript):
 		// The command's own stream ended it (exec.CommandContext); killScript
 		// sees it gone once it has.
@@ -1016,10 +1015,6 @@ func (f *fakeAPI) Exec(stream grpc.BidiStreamingServer[boxdapi.ExecChunk, boxdap
 			}
 		}
 		return exit(0, "")
-	case isScript(req, machine.CopyOutScript):
-		var errOut strings.Builder
-		code := copyin.Out(arg(), stdin, stdout, &errOut)
-		return exit(int32(code), errOut.String())
 	}
 	for _, kv := range req.Env {
 		if token, ok := strings.CutPrefix(kv, execVar+"="); ok {

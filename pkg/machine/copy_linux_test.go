@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -536,6 +537,14 @@ type flakyGuest struct {
 	tries  map[int]int
 	stages map[string]bool
 	execs  int
+	// failStart says whether the try'th start (from 0) of the unpack, or of
+	// the clean, fails before it runs, as a start Daytona's gateway
+	// answered 502 does; unpacks and cleans count them.
+	failStart       func(script string, try int) error
+	unpacks, cleans int
+	// hold makes the unpack mark the stage it claimed (held) and wait
+	// there until its process is killed.
+	hold bool
 }
 
 func (g *flakyGuest) Exec(ctx context.Context, req machine.ExecRequest) (machine.Process, error) {
@@ -565,6 +574,29 @@ func (g *flakyGuest) Exec(ctx context.Context, req machine.ExecRequest) (machine
 			g.stages = map[string]bool{}
 		}
 		g.stages[strings.TrimSuffix(req.Argv[4], ".unpack")] = true
+	}
+	if len(req.Argv) >= 3 {
+		var try int
+		script := req.Argv[2]
+		switch script {
+		case machine.CopyUnpackScript:
+			try = g.unpacks
+			g.unpacks++
+			if g.hold {
+				// It marks the claimed stage, then waits to be killed.
+				req.Argv = slices.Clone(req.Argv)
+				req.Argv[2] = strings.Replace(req.Argv[2], "s=$s.unpack\n", "s=$s.unpack\n: > \"$s/held\"\nsleep 60\n", 1)
+			}
+		case machine.CopyCleanScript:
+			try = g.cleans
+			g.cleans++
+		}
+		if g.failStart != nil && (script == machine.CopyUnpackScript || script == machine.CopyCleanScript) {
+			if err := g.failStart(script, try); err != nil {
+				g.mu.Unlock()
+				return nil, err
+			}
+		}
 	}
 	g.mu.Unlock()
 	p, err := g.shGuest.Exec(ctx, req)
@@ -721,4 +753,97 @@ func TestTheFallbackStopsTryingAPart(t *testing.T) {
 			leftStages(t, g)
 		})
 	}
+}
+
+// TestTheFallbackTriesTheUnpackAgain fails the unpack's first start with
+// ErrUnavailable, as a 502 from Daytona's gateway on the last call of a
+// copy: the unpack is started again and the copy comes in whole, where
+// one 502 there used to throw away a copy already uploaded.
+func TestTheFallbackTriesTheUnpackAgain(t *testing.T) {
+	for name, sg := range guests(t) {
+		t.Run(name, func(t *testing.T) {
+			g := &flakyGuest{shGuest: sg, failStart: func(script string, try int) error {
+				if script == machine.CopyUnpackScript && try == 0 {
+					return errUnavailable
+				}
+				return nil
+			}}
+			in, big := tree(t, 2*machine.CopyPart+100)
+			dir := filepath.Join(t.TempDir(), "made")
+			if err := machine.CopyTo(t.Context(), machine.Capabilities{}, g, dir, bytes.NewReader(in)); err != nil {
+				t.Fatal(err)
+			}
+			copiedBig(t, dir, big)
+			if g.unpacks != 2 || g.cleans != 0 {
+				t.Errorf("%d unpacks and %d cleans, want 2 and none", g.unpacks, g.cleans)
+			}
+			leftStages(t, g)
+		})
+	}
+}
+
+// TestTheFallbackRemovesAKilledUnpacksStage cancels a copy while its unpack
+// runs, once the unpack has claimed the stage: the driver kills it before
+// its own rm, and the clean removes the stage it claimed, where it used to
+// stay a day, until a later copy's sweep. The unpack is not tried again.
+func TestTheFallbackRemovesAKilledUnpacksStage(t *testing.T) {
+	for name, sg := range guests(t) {
+		t.Run(name, func(t *testing.T) {
+			g := &flakyGuest{shGuest: sg, hold: true}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			go func() {
+				for ctx.Err() == nil {
+					g.mu.Lock()
+					stages := slices.Collect(maps.Keys(g.stages))
+					g.mu.Unlock()
+					for _, s := range stages {
+						if _, err := os.Stat(s + ".unpack/held"); err == nil {
+							cancel()
+							return
+						}
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+			}()
+			in, _ := tree(t, 2*machine.CopyPart+100)
+			err := machine.CopyTo(ctx, machine.Capabilities{}, g, filepath.Join(t.TempDir(), "made"), bytes.NewReader(in))
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("the copy failed with %v, want it canceled", err)
+			}
+			if g.unpacks != 1 || g.cleans != 1 {
+				t.Errorf("%d unpacks and %d cleans, want one each", g.unpacks, g.cleans)
+			}
+			leftStages(t, g)
+		})
+	}
+}
+
+// TestTheFallbackTriesTheCleanAgain fails a part for good, and the clean's
+// first start with ErrUnavailable: the clean, safe to repeat, is started
+// again and removes the stage.
+func TestTheFallbackTriesTheCleanAgain(t *testing.T) {
+	other := errors.New("toolbox: 400 Bad Request")
+	g := &flakyGuest{
+		fail: func(i, _ int) error {
+			if i == 1 {
+				return other
+			}
+			return nil
+		},
+		failStart: func(script string, try int) error {
+			if script == machine.CopyCleanScript && try == 0 {
+				return errUnavailable
+			}
+			return nil
+		},
+	}
+	in, _ := tree(t, 2*machine.CopyPart+100)
+	if err := machine.CopyTo(t.Context(), machine.Capabilities{}, g, filepath.Join(t.TempDir(), "never"), bytes.NewReader(in)); !errors.Is(err, other) {
+		t.Fatalf("the copy failed with %v, want %v", err, other)
+	}
+	if g.cleans != 2 {
+		t.Errorf("%d cleans, want 2", g.cleans)
+	}
+	leftStages(t, g)
 }

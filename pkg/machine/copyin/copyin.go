@@ -1,8 +1,10 @@
 // Package copyin plays the core's copy fallback in Go, for a fake guest
 // whose root is a host directory (ADR 26-12-10-283): Unpack does what
-// machine.CopyInScript does with what machine.CopyInStream made, and Out
-// what machine.CopyOutScript does. The fakes of the drivers with no agent
-// (archil, boxd, daytona) answer the scripts with them.
+// machine.CopyInScript does with what machine.CopyInStream made, Out what
+// machine.CopyOutScript does, and Play answers any of the fallback's
+// scripts, a staged copy's included, under the guest's root. The fakes of
+// the drivers with no agent (archil, boxd, daytona) answer the scripts with
+// Play.
 package copyin
 
 import (
