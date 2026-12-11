@@ -1036,8 +1036,8 @@ func (f *fakeAPI) Exec(stream grpc.BidiStreamingServer[boxdapi.ExecChunk, boxdap
 	cmd := exec.CommandContext(stream.Context(), req.Argv[0], req.Argv[1:]...) //nolint:gosec // G204: the test's own commands
 	cmd.Dir = guest.Resolve(root, req.Dir)
 	cmd.Env = append(append(os.Environ(), guest.RootEnv+"="+root), req.Env...)
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, stderr
-	err = cmd.Run()
+	cmd.Stdout, cmd.Stderr = stdout, stderr
+	err = runWithStdin(cmd, stdin)
 	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
 		return exit(int32(exitErr.ExitCode()), "")
 	}
@@ -1125,4 +1125,29 @@ func (w execWriter) Write(p []byte) (int, error) {
 		return 0, err
 	}
 	return len(p), nil
+}
+
+// runWithStdin runs cmd with stdin as its input. Run would wait for exec's own
+// copy of stdin, which ends only when stdin does, so a command that exits with
+// its stdin open would never be reported. Here the copy is the fake's goroutine,
+// which Wait does not wait for (os/exec asks that Wait not be called before
+// writes to a StdinPipe finish; it is safe here because Wait closes the pipe
+// after the process exits and the copy ignores that error). The goroutine keeps
+// draining stdin once the command has stopped reading, so a writer never
+// blocks, and it ends when stdin is closed: the caller closes stdin when it
+// returns.
+func runWithStdin(cmd *exec.Cmd, stdin io.Reader) error {
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go func() {
+		_, _ = io.Copy(in, stdin)
+		_ = in.Close()
+		_, _ = io.Copy(io.Discard, stdin)
+	}()
+	return cmd.Wait()
 }

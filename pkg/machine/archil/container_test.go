@@ -229,9 +229,9 @@ func (c *fakeContainers) run(ctx context.Context, s *fakeSandbox, req startReque
 		args = append(args, "--env", k+"="+v)
 	}
 	cmd := exec.CommandContext(ctx, "docker", append(args, containerOf(s), "sh", "-c", req.Command)...) //nolint:gosec // G204: the driver's line, run as Archil runs it
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, stderr
+	cmd.Stdout, cmd.Stderr = stdout, stderr
 	cmd.WaitDelay = 5 * time.Second
-	err := cmd.Run()
+	err := runWithStdin(cmd, stdin)
 	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
 		return exitErr.ExitCode(), nil
 	}

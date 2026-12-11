@@ -187,8 +187,11 @@
   guest's units still run leaves their next writes unflushed. Don't stop the
   service with `services stop` to keep the supervisor from running it again:
   that disables it, and the next boot would start no systemd.
-- **The fake ends a process with `fakeProc.kill`, never by cancel alone.**
-  Its stdin is an `io.Pipe`, and `exec.Cmd.Wait`, even after `WaitDelay`,
-  waits for the copy of it, which ends only when the pipe is closed. A test
+- **The fake runs a command through `runWithStdin`, never `cmd.Stdin` set to
+  the fake's `io.Pipe`.** `exec.Cmd.Wait` waits for the copy of such a stdin,
+  which ends only when the pipe is closed, so a command that exits with its
+  stdin open was never reported (vm#327); the helper copies in a goroutine
+  `Wait` doesn't wait for. `fakeProc.kill` still closes the pipe, to end that
+  goroutine. A test
   of ending a process waits until the command has printed, so it has
   started (`halt_stdin_test.go`).

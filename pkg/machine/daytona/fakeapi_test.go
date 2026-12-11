@@ -206,12 +206,9 @@ type fakeProc struct {
 	broken bool
 }
 
-// kill ends the process: its command's context, and its stdin pipe.
-// Canceling alone is not enough: exec's Wait, even after WaitDelay, waits
-// for its stdin copy, which reads this pipe and ends only when the pipe is
-// closed. A process ended by halt or the cleanup while the client still
-// held its stdin open never ended, and the cleanup's server Close hung on
-// its log stream (vm#322).
+// kill ends the process: its command's context, and its stdin pipe, which
+// frees the goroutine of runWithStdin that drains it. The cancel ends the
+// command; its stdin copy is not waited for.
 func (p *fakeProc) kill() {
 	p.cancel()
 	_ = p.stdin.CloseWithError(errors.New("killed"))
@@ -1437,12 +1434,11 @@ func (f *fakeAPI) run(ctx context.Context, s *fakeSandbox, req startRequest, std
 	for k, v := range req.Env {
 		cmd.Env = append(cmd.Env, k+"="+v)
 	}
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, stderr
-	// WaitDelay bounds only stdout and stderr that an orphan of the command
-	// holds open. It can't end the copy of stdin, which reads the fake's
-	// pipe until that is closed: kill closes it.
+	cmd.Stdout, cmd.Stderr = stdout, stderr
+	// WaitDelay bounds the stdout and stderr that an orphan of the command
+	// holds open.
 	cmd.WaitDelay = 5 * time.Second
-	err := cmd.Run()
+	err := runWithStdin(cmd, stdin)
 	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
 		return exitErr.ExitCode(), nil
 	}
@@ -1464,4 +1460,29 @@ func (f *fakeAPI) createdAt() time.Time {
 	}
 	f.lastCreated = now
 	return now
+}
+
+// runWithStdin runs cmd with stdin as its input. Run would wait for exec's own
+// copy of stdin, which ends only when stdin does, so a command that exits with
+// its stdin open would never be reported. Here the copy is the fake's goroutine,
+// which Wait does not wait for (os/exec asks that Wait not be called before
+// writes to a StdinPipe finish; it is safe here because Wait closes the pipe
+// after the process exits and the copy ignores that error). The goroutine keeps
+// draining stdin once the command has stopped reading, so a writer never
+// blocks, and it ends when stdin is closed: the caller closes stdin when it
+// returns.
+func runWithStdin(cmd *exec.Cmd, stdin io.Reader) error {
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go func() {
+		_, _ = io.Copy(in, stdin)
+		_ = in.Close()
+		_, _ = io.Copy(io.Discard, stdin)
+	}()
+	return cmd.Wait()
 }
