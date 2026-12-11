@@ -921,26 +921,14 @@ func (srv *fakeSSH) exec(line string, ch ssh.Channel) int {
 		return 0
 	case isScript(argv, syncScript):
 		return 0
-	case isScript(argv, copyin.Script):
+	case isScript(argv, machine.CopyInScript):
 		if err := copyin.Unpack(ch, arg()); err != nil {
 			_, _ = io.WriteString(stderr, err.Error())
 			return 2
 		}
 		return 0
-	case isScript(argv, copyOutScript):
-		path := arg()
-		if _, err := os.Lstat(path); err != nil {
-			_, _ = io.WriteString(stderr, err.Error())
-			return 1
-		}
-		var tarred bytes.Buffer
-		if err := guest.Pack(&tarred, path, false); err != nil {
-			_, _ = io.WriteString(stderr, err.Error())
-			return 2
-		}
-		_, _ = ch.Write([]byte{copyOutReady})
-		_, _ = ch.Write(tarred.Bytes())
-		return 0
+	case isScript(argv, machine.CopyOutScript):
+		return copyin.Out(arg(), ch, ch, stderr)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

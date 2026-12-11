@@ -186,7 +186,7 @@ directory already there keeping its mode, and no size a workspace would hit
 returns `ErrUnsupported` from both and does nothing else, and one whose
 provider meets only part of the contract does not report it. hcs, vz,
 libkrun, docker, and fake copy through the agent and report it; archil,
-boxd, and daytona do not. A served client reports it where its server allows
+boxd, daytona, and boat do not. A served client reports it where its server allows
 `copy`, whatever the served driver reports, since the server copies for it
 (`pkg/machine/served`).
 

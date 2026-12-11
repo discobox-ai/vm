@@ -1,7 +1,6 @@
 package boat
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -17,7 +16,6 @@ import (
 
 	"github.com/discobox-ai/vm/internal/fsutil"
 	"github.com/discobox-ai/vm/pkg/machine"
-	"github.com/discobox-ai/vm/pkg/machine/copyin"
 )
 
 // A boat guest's operations are SSH sessions, with no agent of disco-vm's
@@ -26,11 +24,12 @@ import (
 // (REVIEW.md). Boat's account is not root, so each runs execScript under
 // sudo: as root, in the request's directory, with its variables; another
 // account is sudo's -u. A process is killed as root, by its session's ID
-// (killScript), since sudo forwards no SIGKILL. Copies are tar over a
-// session, and a shutdown is a flush and Boat's stop.
+// (killScript), since sudo forwards no SIGKILL. The driver has no copy of
+// its own: the core copies over its sessions (Capabilities.Copy, ADR
+// 26-12-10-283), and a session drops none of a process's output, so it
+// meets ExactOutput by doing nothing. A shutdown is a flush and Boat's stop.
 
 // The scripts the driver runs, with sh, each taking its arguments as $1 on.
-// A copy in runs copyin.Script (ADR 26-12-03-849).
 const (
 	// execScript runs its argv after $1 (the directory), $2 (the account,
 	// empty for root) and $3 (the process's pidfile), in that directory,
@@ -65,13 +64,7 @@ read -r sid started <"$f"
 now=$(cut -d" " -f22 "/proc/$sid/stat" 2>/dev/null)
 if [ -z "$now" ] || [ "$now" = "$started" ]; then pkill -KILL -s "$sid"; fi
 rm -f -- "$f"`
-	// copyOutScript writes copyOutReady once the path is there, then tars
-	// it to stdout, so a missing path is an error before any stream.
-	copyOutScript = `if [ ! -e "$1" ] && [ ! -L "$1" ]; then echo "$1: no such file or directory" >&2; exit 1; fi
-printf R
-exec tar -c -f - -C "$(dirname -- "$1")" -- "$(basename -- "$1")"`
-	copyOutReady = 'R'
-	infoScript   = `uname -m; hostname`
+	infoScript = `uname -m; hostname`
 	// syncScript flushes the guest's writes before a stop.
 	syncScript = `sync`
 )
@@ -320,92 +313,15 @@ func (m *guestMachine) start(ctx context.Context, req machine.ExecRequest) (*ssh
 	return p, nil
 }
 
-func (m *guestMachine) CopyTo(ctx context.Context, dir string, tarStream io.Reader) error {
-	in, err := copyin.Stream(ctx, tarStream)
-	if err != nil {
-		return fmt.Errorf("boat: copy into %s: %w", dir, err)
-	}
-	defer in.Close()
-	var stderr bytes.Buffer
-	code, err := machine.Run(ctx, m, script(copyin.Script, dir), in, io.Discard, &stderr)
-	if err == nil && code != 0 {
-		err = fmt.Errorf("exit %d: %s", code, bytes.TrimSpace(stderr.Bytes()))
-	}
-	if err != nil {
-		return fmt.Errorf("boat: copy into %s: %w", dir, err)
-	}
-	return nil
+// CopyTo is unsupported: Boat has no file API that meets Guest's
+// contract, and the core copies over Exec (Capabilities.Copy).
+func (m *guestMachine) CopyTo(context.Context, string, io.Reader) error {
+	return fmt.Errorf("boat: copy in: %w", machine.ErrUnsupported)
 }
 
-// CopyFrom's session is bound to ctx, unlike Exec's, until its tar has been
-// read to the end: a canceled copy ends it, and fails the stream with ctx's
-// error.
-func (m *guestMachine) CopyFrom(ctx context.Context, path string) (io.ReadCloser, error) {
-	p, err := m.start(ctx, script(copyOutScript, path))
-	if err != nil {
-		return nil, err
-	}
-	_ = p.CloseStdin()
-	stop := context.AfterFunc(ctx, func() { _ = p.Close() })
-	unbind := func(err error) error {
-		if !stop() && err != nil {
-			return fmt.Errorf("boat: copy from %s: %w", path, context.Cause(ctx))
-		}
-		return err
-	}
-	out := bufio.NewReader(p.stdout)
-	var stderr bytes.Buffer
-	stderrDone := make(chan struct{})
-	go func() { defer close(stderrDone); _, _ = io.Copy(&stderr, p.stderr) }()
-	finish := func(err error) error {
-		if err != nil {
-			_ = p.Close()
-		}
-		_, _ = io.Copy(io.Discard, out)
-		<-stderrDone
-		werr := p.session.Wait()
-		p.waited(werr)
-		if exit, ok := errors.AsType[*ssh.ExitError](werr); ok && err == nil {
-			err = fmt.Errorf("exit %d", exit.ExitStatus())
-		} else if werr != nil && err == nil {
-			err = werr
-		}
-		if err == nil {
-			return nil
-		}
-		if msg := bytes.TrimSpace(stderr.Bytes()); len(msg) > 0 {
-			return fmt.Errorf("boat: copy from %s: %w: %s", path, err, msg)
-		}
-		return fmt.Errorf("boat: copy from %s: %w", path, err)
-	}
-	ready, err := out.ReadByte()
-	switch {
-	case err != nil:
-		err := finish(nil)
-		if err == nil {
-			err = fmt.Errorf("boat: copy from %s: the guest sent nothing", path)
-		}
-		return nil, unbind(err)
-	case ready != copyOutReady:
-		return nil, unbind(finish(fmt.Errorf("the guest answered %q before the tar", ready)))
-	}
-	reader, writer := io.Pipe()
-	go func() {
-		_, err := io.Copy(writer, out)
-		writer.CloseWithError(unbind(finish(err)))
-	}()
-	return &copyStream{PipeReader: reader, process: p}, nil
-}
-
-// copyStream is CopyFrom's tar, whose Close ends the session.
-type copyStream struct {
-	*io.PipeReader
-	process machine.Process
-}
-
-func (s *copyStream) Close() error {
-	_ = s.process.Close()
-	return s.PipeReader.Close()
+// CopyFrom is unsupported, as CopyTo is.
+func (m *guestMachine) CopyFrom(context.Context, string) (io.ReadCloser, error) {
+	return nil, fmt.Errorf("boat: copy out: %w", machine.ErrUnsupported)
 }
 
 func (m *guestMachine) Info(ctx context.Context) (machine.GuestInfo, error) {

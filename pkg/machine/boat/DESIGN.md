@@ -176,8 +176,13 @@ copy-of-a-copy ones included, and nothing left behind.
   under `/run/disco-vm`, kept after it ends, so a child it left running
   (holding its output) is killed with its session even with its leader
   gone, and removed by a later run once no process is left in its
-  session. The argv is exec'd, never a shell builtin. Copies are
-  `copyin.Script` and a `tar -c` in a session.
+  session. The argv is exec'd, never a shell builtin.
+- **Copies** are the core's, over these sessions: Boat has no file API that
+  meets `Guest`'s copy contract, so the driver does not report
+  `Capabilities.Copy`, and its `CopyTo` and `CopyFrom` are `ErrUnsupported`
+  (ADR 26-12-10-283). A session drops none of a process's output, so the
+  driver meets `ExactOutput` by doing nothing. The fake plays both of the
+  core's scripts (`copyin.Unpack`, `copyin.Out`).
 - **Closing a process kills it as root.** A signal over SSH reaches only
   `sudo`, which forwards no `SIGKILL` (Ubuntu 24.04), so `Close` runs
   `killScript` in a session of its own, which kills every process in the
