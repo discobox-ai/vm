@@ -166,9 +166,8 @@ type fakeProc struct {
 	feed    *io.PipeWriter // writes its stdin
 }
 
-// kill ends the process: it cancels the command and closes its stdin. A
-// cancel alone leaves exec.Cmd.Wait waiting for the copy of a stdin that is
-// not a file, which ends only when the pipe is closed.
+// kill ends the process: it cancels the command and closes its stdin, which
+// frees the goroutine of runWithStdin that drains it.
 func (p *fakeProc) kill() {
 	p.cancel()
 	_ = p.feed.CloseWithError(errors.New("killed"))
@@ -1474,13 +1473,37 @@ func runCommand(ctx context.Context, req startRequest, root, hostname string, la
 	for k, v := range req.Env {
 		cmd.Env = append(cmd.Env, k+"="+v)
 	}
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, stderr
-	// Bounds the wait on output an orphan holds open, not on stdin: Run
-	// returns only once that pipe is closed, as kill does.
+	cmd.Stdout, cmd.Stderr = stdout, stderr
+	// Bounds the wait on output an orphan holds open.
 	cmd.WaitDelay = 5 * time.Second
-	err = cmd.Run()
+	err = runWithStdin(cmd, stdin)
 	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
 		return exitErr.ExitCode(), nil
 	}
 	return 0, err
+}
+
+// runWithStdin runs cmd with stdin as its input. Run would wait for exec's own
+// copy of stdin, which ends only when stdin does, so a command that exits with
+// its stdin open would never be reported. Here the copy is the fake's goroutine,
+// which Wait does not wait for (os/exec asks that Wait not be called before
+// writes to a StdinPipe finish; it is safe here because Wait closes the pipe
+// after the process exits and the copy ignores that error). The goroutine keeps
+// draining stdin once the command has stopped reading, so a writer never
+// blocks, and it ends when stdin is closed: the caller closes stdin when it
+// returns.
+func runWithStdin(cmd *exec.Cmd, stdin io.Reader) error {
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go func() {
+		_, _ = io.Copy(in, stdin)
+		_ = in.Close()
+		_, _ = io.Copy(io.Discard, stdin)
+	}()
+	return cmd.Wait()
 }
