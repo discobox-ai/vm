@@ -172,6 +172,10 @@
   `haltScript` first; a new path that stops one goes through `stopAndWait`
   or the machine's `Shutdown` or `Kill`. The container fake's stop plays
   that grace and fails the test where a service outlives it.
+- **A lost connection says nothing of the command.** It is
+  `errConnectionLost` (`machine.ErrUnavailable`), and only what is safe to
+  run again, though an earlier try still runs, goes through `rerunLost`.
+  Never add a request's command, or `ensureScript` (two `apt-get`s).
 - **A 409 on stop is not a stop.** A 409 is a sandbox Archil will not stop
   as it is, or one that changed under the call. The driver once took every
   409 as success, which can leave `Kill` waiting on a stop that was never

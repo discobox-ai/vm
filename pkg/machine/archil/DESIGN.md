@@ -229,8 +229,26 @@ nothing on the host, and the guest runs systemd (ADR 26-11-20-447):
   the process API's WebSocket handshake: Archil, or its gateway, not
   serving for now. From the REST API, a 401, or a 403 with no code, is
   `machine.ErrUnauthorized`, and any other answer, a 500 or a 429 included,
-  is Archil's own error. The handshake follows a REST call that asks for its
-  URL with the same key, so a refused key fails there first.
+  is Archil's own error.
+- **A refused handshake is signed and dialed again** (`dialProcess`,
+  vm#345): Archil was seen, every few hours, to answer 401 or 404 to a URL
+  it had just signed. The key is not what was refused, since it just signed
+  the URL (a refused key fails there, as `machine.ErrUnauthorized`). Each of
+  `dialTries` tries signs a new URL, with a growing wait, and the last
+  refusal is `machine.ErrUnavailable`. Nothing was sent on a connection that
+  was never made, so every process and kill is safe to dial again.
+- **A process whose connection is lost is unknown, not failed**
+  (`errConnectionLost`, vm#345): a connection that ends before "started" or
+  "exit" says nothing of the command, which may have run, in part or whole,
+  or still be running, so it is `machine.ErrUnavailable`. The driver runs
+  again, `lostTries` times in all (`rerunLost`), only what is safe to run
+  twice: `Info`, `haltScript`, and the supervisor's report probes; the
+  readiness waits of Create and Start ask again anyway. A request's command
+  and `ensureScript` run once. The core's staged copy tries its own calls
+  again on `ErrUnavailable` (ADR 26-12-11-517), so a part, the unpack, or
+  the clean that lost its connection is run again. The driver does not reattach to a process:
+  the protocol it ports has no attach message, and the lease (below) stops
+  renewing with the connection.
 - **A pool with a host is held at Archil's edge** (`pool.go`, ADR
   26-12-01-532 §4; `Capabilities.Members`: linux). A member is fenced to
   its host's 7302 hostname alone, with DNS closed, and its ingress URL

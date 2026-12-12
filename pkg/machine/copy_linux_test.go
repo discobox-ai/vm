@@ -542,6 +542,8 @@ type flakyGuest struct {
 	// answered 502 does; unpacks and cleans count them.
 	failStart       func(script string, try int) error
 	unpacks, cleans int
+	// unpack is the last unpack's request.
+	unpack machine.ExecRequest
 	// hold makes the unpack mark the stage it claimed (held) and wait
 	// there until its process is killed.
 	hold bool
@@ -582,10 +584,11 @@ func (g *flakyGuest) Exec(ctx context.Context, req machine.ExecRequest) (machine
 		case machine.CopyUnpackScript:
 			try = g.unpacks
 			g.unpacks++
+			g.unpack = req
 			if g.hold {
 				// It marks the claimed stage, then waits to be killed.
 				req.Argv = slices.Clone(req.Argv)
-				req.Argv[2] = strings.Replace(req.Argv[2], "s=$s.unpack\n", "s=$s.unpack\n: > \"$s/held\"\nsleep 60\n", 1)
+				req.Argv[2] = strings.Replace(req.Argv[2], "s=$s.unpack\n", "s=$s.unpack\n: > \"$s/held\"\nsleep 5\n", 1)
 			}
 		case machine.CopyCleanScript:
 			try = g.cleans
@@ -778,6 +781,127 @@ func TestTheFallbackTriesTheUnpackAgain(t *testing.T) {
 				t.Errorf("%d unpacks and %d cleans, want 2 and none", g.unpacks, g.cleans)
 			}
 			leftStages(t, g)
+		})
+	}
+}
+
+// TestTheFallbackKeepsALostUnpacksOutcomeUnknown: an unpack that ran, and
+// whose start was then reported unavailable, leaves a retry no stage to
+// claim. The copy is unavailable, its outcome unknown, not failed.
+func TestTheFallbackKeepsALostUnpacksOutcomeUnknown(t *testing.T) {
+	for name, sg := range guests(t) {
+		t.Run(name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "made")
+			in, big := tree(t, 2*machine.CopyPart+100)
+			g := &flakyGuest{shGuest: sg}
+			g.failStart = func(script string, try int) error {
+				if script != machine.CopyUnpackScript || try != 0 {
+					return nil
+				}
+				// The first unpack runs, though its caller never hears.
+				p, err := sg.Exec(t.Context(), g.unpack)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_ = p.CloseStdin()
+				if code, err := p.Wait(io.Discard, io.Discard); code != 0 || err != nil {
+					t.Fatalf("the lost unpack: %d, %v", code, err)
+				}
+				_ = p.Close()
+				return errUnavailable
+			}
+			err := machine.CopyTo(t.Context(), machine.Capabilities{}, g, dir, bytes.NewReader(in))
+			if !errors.Is(err, machine.ErrUnavailable) {
+				t.Fatalf("a copy whose unpack was lost: %v, want ErrUnavailable", err)
+			}
+			copiedBig(t, dir, big)
+			if g.unpacks != 2 {
+				t.Errorf("%d unpacks, want 2", g.unpacks)
+			}
+			leftStages(t, g)
+		})
+	}
+}
+
+// TestTheFallbackKeepsALostUnpackUnknownThroughAFailedRetry: the retry's own
+// call failing, for another reason, says nothing of the lost unpack. One
+// whose script runs and fails does: the lost one never claimed the stage.
+func TestTheFallbackKeepsALostUnpackUnknownThroughAFailedRetry(t *testing.T) {
+	refused := errors.New("connection refused")
+	for name, sg := range guests(t) {
+		t.Run(name, func(t *testing.T) {
+			in, _ := tree(t, 2*machine.CopyPart+100)
+			unpacks := func(retry error) func(string, int) error {
+				return func(script string, try int) error {
+					switch {
+					case script != machine.CopyUnpackScript:
+						return nil
+					case try == 0:
+						return errUnavailable
+					}
+					return retry
+				}
+			}
+			g := &flakyGuest{shGuest: sg, failStart: unpacks(refused)}
+			err := machine.CopyTo(t.Context(), machine.Capabilities{}, g, filepath.Join(t.TempDir(), "made"), bytes.NewReader(in))
+			if !errors.Is(err, machine.ErrUnavailable) || !errors.Is(err, refused) || g.unpacks != 2 {
+				t.Errorf("a retry refused: %v after %d unpacks, want ErrUnavailable and the refusal after 2", err, g.unpacks)
+			}
+			// A directory that is a file, which the unpack fails on.
+			file := filepath.Join(t.TempDir(), "file")
+			if err := os.WriteFile(file, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			g = &flakyGuest{shGuest: sg, failStart: unpacks(nil)}
+			err = machine.CopyTo(t.Context(), machine.Capabilities{}, g, file, bytes.NewReader(in))
+			if err == nil || errors.Is(err, machine.ErrUnavailable) {
+				t.Errorf("a retry whose unpack failed: %v, want that failure alone", err)
+			}
+		})
+	}
+}
+
+// TestTheFallbackLeavesALostUnpacksStage cancels a copy while its second
+// unpack runs, the first lost: the first may still be reading the claimed
+// stage, so the clean leaves it.
+func TestTheFallbackLeavesALostUnpacksStage(t *testing.T) {
+	for name, sg := range guests(t) {
+		t.Run(name, func(t *testing.T) {
+			g := &flakyGuest{shGuest: sg, hold: true, failStart: func(script string, try int) error {
+				if script == machine.CopyUnpackScript && try == 0 {
+					return errUnavailable
+				}
+				return nil
+			}}
+			in, _ := tree(t, 2*machine.CopyPart+100)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			go func() {
+				for ctx.Err() == nil {
+					g.mu.Lock()
+					stages := slices.Collect(maps.Keys(g.stages))
+					g.mu.Unlock()
+					for _, s := range stages {
+						if _, err := os.Stat(s + ".unpack/held"); err == nil {
+							cancel()
+							return
+						}
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+			}()
+			err := machine.CopyTo(ctx, machine.Capabilities{}, g, filepath.Join(t.TempDir(), "made"), bytes.NewReader(in))
+			if !errors.Is(err, context.Canceled) || !errors.Is(err, machine.ErrUnavailable) {
+				t.Fatalf("a copy canceled after a lost unpack: %v, want canceled and ErrUnavailable", err)
+			}
+			g.mu.Lock()
+			defer g.mu.Unlock()
+			for s := range g.stages {
+				if _, err := os.Stat(s + ".unpack"); err != nil {
+					t.Errorf("the claimed stage: %v, want it left", err)
+				}
+				_ = os.RemoveAll(s + ".unpack")
+			}
 		})
 	}
 }

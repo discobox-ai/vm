@@ -26,6 +26,12 @@
   and one guest then gets the other's sign-in. A window claims its address
   by binding a fixed port there first (`listenRDP`); only then is its
   sign-in stored.
+- **What wraps `ErrUnavailable` is retried by the staged copy**
+  (`copyRetry`, `pkg/machine/copy.go`). A change that makes more failures
+  wrap it checks every caller there: each call must be safe to run again
+  while the earlier one still runs, and a retry's own failure must not
+  replace an unknown outcome with a definite one. A lost connection did
+  (vm#345): the retried unpack's `mv` failed for an unpack that had run.
 - **A driver's setting is a field of its configuration, never an
   environment variable it reads** (ADR 26-11-11-215). A new one is a field of
   the driver's `Config`, a `ConfigField` in its `Definition` with the
@@ -195,4 +201,5 @@
   never finished (the driver killed it, and `Close` confirmed it) is the
   copy's to remove, which the clean does when told so (ADR 26-12-11-517
   §5). An unpack whose start failed keeps its claim, since it may yet
-  run.
+  run; so after one, a killed retry's clean leaves the claimed stage, which
+  may be the lost unpack's, still being read.

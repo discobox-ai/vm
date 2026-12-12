@@ -79,6 +79,15 @@ type fakeAPI struct {
 	refuseMounts bool
 	// refuseCreate answers a create 500, a fault injected.
 	refuseCreate bool
+	// refuseDials is how many process API handshakes to come are answered
+	// refuseDialStatus, as Archil was seen to answer a URL it had just
+	// signed 401 or 404 (vm#345). dials counts the handshakes.
+	refuseDials, refuseDialStatus, dials int
+	// loseStart and loseExit, when set, are asked of each process's command,
+	// without mu: true ends its connection, as Archil was seen to (vm#345),
+	// before "started" (the command then never run), or once it has run,
+	// before "exit".
+	loseStart, loseExit func(command string) bool
 	// tokens are every port token minted, revoked or not. A sandbox's
 	// outlive it, and a fork is given its source's, since Archil says
 	// neither that a delete revokes them nor that a fork does not copy
@@ -1103,6 +1112,18 @@ func (f *fakeAPI) deleteDisk(w http.ResponseWriter, r *http.Request) {
 // processAPI is a connection of the process API: a process's start, or a
 // kill or a resize of one.
 func (f *fakeAPI) processAPI(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	f.dials++
+	refuse := f.refuseDials > 0
+	if refuse {
+		f.refuseDials--
+	}
+	status, loseStart, loseExit := f.refuseDialStatus, f.loseStart, f.loseExit
+	f.mu.Unlock()
+	if refuse {
+		w.WriteHeader(status)
+		return
+	}
 	c, err := websocket.Accept(w, r, nil)
 	if err != nil {
 		return
@@ -1137,6 +1158,9 @@ func (f *fakeAPI) processAPI(w http.ResponseWriter, r *http.Request) {
 		event(map[string]any{"type": "killed"})
 		return
 	case "start":
+		if loseStart != nil && loseStart(req.Command) {
+			return
+		}
 	default:
 		event(map[string]any{"type": "error", "error": "bad_request", "message": "unknown " + req.Type})
 		return
@@ -1194,6 +1218,9 @@ func (f *fakeAPI) processAPI(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	delete(f.procs, id)
 	f.mu.Unlock()
+	if loseExit != nil && loseExit(req.Command) {
+		return
+	}
 	switch {
 	case procCtx.Err() != nil:
 		event(map[string]any{"type": "exit", "status": "killed", "exit_reason": "killed", "cursor": out.end()})
