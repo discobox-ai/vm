@@ -84,6 +84,12 @@ type Config struct {
 	// SkipSize, when set, says why no Size reads a declaring driver's
 	// size back, and the suite skips that subtest saying so.
 	SkipSize string
+	// SkipSetEgress, when set, says why the driver sets no fence on a
+	// running instance though it holds fences at create (a local VM's
+	// network is set at boot). The suite then checks that SetEgress
+	// refuses with ErrUnsupported and changes nothing; without it, a
+	// driver that holds a fence must set it in place.
+	SkipSetEgress string
 	// Timeout bounds each boot until the guest answers, and each shutdown.
 	Timeout time.Duration
 	// ScratchDir is a guest directory the suite may write into.
@@ -710,6 +716,79 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 		if held == 0 {
 			t.Skip("the driver holds no fence")
 		}
+	})
+
+	// A fence set on a running instance (SetEgress), to a list and then to
+	// nothing where the driver holds each, is returned and reported as set;
+	// the instance keeps its ID, stays running, and its guest still
+	// answers; and the last fence set is kept once it stops. A driver
+	// whose Config.SkipSetEgress says it sets no fence in place refuses
+	// with ErrUnsupported and changes nothing; any other refusal fails. A
+	// driver refuses a fence it does not hold (pkg/machine/drivers'
+	// refusals).
+	t.Run("a-fence-set-in-place", func(t *testing.T) {
+		var fences []machine.Egress
+		for _, e := range []machine.Egress{{Allow: []string{"example.com"}}, {}} {
+			if caps.Fences(&e) {
+				fences = append(fences, e)
+			}
+		}
+		if len(fences) == 0 {
+			t.Skip("the driver holds no fence")
+		}
+		inst := create(t, start)
+		// Started, not booted: a machine Boot runs is this process's, which
+		// no Attach finds and State reads stopped on local drivers.
+		startCtx, cancel := context.WithTimeout(ctx, cfg.Timeout)
+		m, err := driver.Start(startCtx, inst, machine.BootOptions{})
+		cancel()
+		if err != nil {
+			t.Fatalf("start: %v", err)
+		}
+		t.Cleanup(func() { _ = m.Kill(context.Background()) })
+		reachable(t, m)
+		// sameFence is one fence: the same list, and the same CloseDNS where
+		// there is a list (an empty list closes DNS either way).
+		sameFence := func(a, b machine.Egress) bool {
+			return slices.Equal(a.Allow, b.Allow) && (len(a.Allow) == 0 || a.CloseDNS == b.CloseDNS)
+		}
+		reads := func(e machine.Egress, when string) {
+			t.Helper()
+			got, err := driver.Instance(ctx, inst.Name)
+			if err != nil || got.Egress == nil || !sameFence(*got.Egress, e) {
+				t.Fatalf("an instance fenced in place to %q reports %+v %s: %v", e.Allow, got.Egress, when, err)
+			}
+			if got.ID != inst.ID {
+				t.Fatalf("an instance fenced in place to %q is %s %s, was %s", e.Allow, got.ID, when, inst.ID)
+			}
+		}
+		if cfg.SkipSetEgress != "" {
+			if _, err := driver.SetEgress(ctx, inst, fences[0]); !errors.Is(err, machine.ErrUnsupported) {
+				t.Fatalf("fence a running instance to %q on a driver whose Config.SkipSetEgress says it sets none: %v, want ErrUnsupported", fences[0].Allow, err)
+			}
+			if read, err := driver.Instance(ctx, inst.Name); err != nil || read.Egress != nil {
+				t.Fatalf("an instance whose fence was refused in place reports %+v: %v, want no fence", read.Egress, err)
+			}
+			wantState(t, driver, inst, machine.StateRunning, "after a fence refused in place")
+			shutdown(t, m)
+			t.Skip(cfg.SkipSetEgress)
+		}
+		for _, e := range fences {
+			got, err := driver.SetEgress(ctx, inst, e)
+			if err != nil {
+				t.Fatalf("fence a running instance to %q: %v", e.Allow, err)
+			}
+			if !sameFence(got, e) {
+				t.Fatalf("fence a running instance to %q: read back %+v", e.Allow, got)
+			}
+			reads(e, "while it runs")
+			wantState(t, driver, inst, machine.StateRunning, fmt.Sprintf("fenced in place to %q", e.Allow))
+			if _, err := m.Info(ctx); err != nil {
+				t.Fatalf("the guest of an instance fenced in place to %q: %v", e.Allow, err)
+			}
+		}
+		shutdown(t, m)
+		reads(fences[len(fences)-1], "once it stops")
 	})
 
 	// A fence that closes DNS, to an allowed host, is reported so, and,

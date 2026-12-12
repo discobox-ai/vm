@@ -20,8 +20,9 @@ import (
 // offline, with placeholder config and a dialer that refuses and counts
 // every connection, and asks it for what its Capabilities say it can't
 // do: a commit, an upgrade or a copy without Commit, an install without
-// Install or of a guest OS it doesn't list, a key without KeysIssue (which
-// answers ErrNoKey or ErrCannotIssue), a window without View, each fence it doesn't hold (create and
+// Install or of a guest OS it doesn't list, a key issued, listed or revoked
+// without KeysIssue (which answers ErrNoKey or ErrCannotIssue, and lists
+// none), a window without View, each fence it doesn't hold (create and
 // SetEgress, each on its own), a credential without one, Reach without Members, networks,
 // a display, a bare machine it can't strip, a forward without Ports,
 // another pool's VM or forward without AcrossPools (no driver today lacks
@@ -101,6 +102,15 @@ func refusals(t *testing.T, name string, values map[string]string) {
 		_, err := d.IssueKey(ctx, machine.IssueRequest{Name: "k", TTL: time.Hour})
 		if !errors.Is(err, machine.ErrNoKey) && !errors.Is(err, machine.ErrCannotIssue) {
 			t.Errorf("IssueKey without KeysIssue: %v, want ErrNoKey or ErrCannotIssue", err)
+		}
+		noKeys := func(err error) bool {
+			return errors.Is(err, machine.ErrNoKey) || errors.Is(err, machine.ErrCannotIssue)
+		}
+		if err := d.RevokeKey(ctx, machine.Key{ID: "k", Name: "k", Issued: true}); !noKeys(err) {
+			t.Errorf("RevokeKey without KeysIssue: %v, want ErrNoKey or ErrCannotIssue", err)
+		}
+		if keys, err := d.IssuedKeys(ctx, ""); len(keys) != 0 || err != nil && !noKeys(err) {
+			t.Errorf("IssuedKeys without KeysIssue: %d keys, %v; want none, or ErrNoKey or ErrCannotIssue", len(keys), err)
 		}
 	}
 	if !caps.View {
