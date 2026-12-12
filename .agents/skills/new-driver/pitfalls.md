@@ -70,6 +70,11 @@ missed it, add the shared test too, and name it on the line.
 
 ## Fences and secrets
 
+- A provider's allowlist left a host open that the list doesn't name: under
+  `allowOut`, E2B keeps the guest's resolver, 8.8.8.8, reachable on every
+  port (HTTPS included), even denied by address (seen Dec 11, 2026). Probe
+  each fence from inside a live guest (curl to an address the list doesn't
+  name, on 443), and don't declare a fence the provider can't hold.
 - Don't declare `EgressCloseDNS` where the provider resolves allowed names
   itself. (`daytona/DESIGN.md`)
 - A token in a URL ends up in a log. No error, log line or test message
