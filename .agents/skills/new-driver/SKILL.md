@@ -25,9 +25,10 @@ Work in this order. Each step ends with something you can check.
 
 ## 1. Map the API
 
-Write `pkg/machine/<name>/DESIGN.md` first, with a table: every `Driver`
-method, the provider call(s) it makes, and what it does when the provider
-can't. Then the `Capabilities` the driver declares.
+Draft `pkg/machine/<name>/DESIGN.md` from the docs, with a table: every
+`Driver` method, the provider call(s) it makes, and what it does when the
+provider can't. Then the `Capabilities` the driver declares. It is a draft:
+step 2's probes decide what stays in it.
 
 - Declare a capability only when the provider really does it. Anything
   else is refused with the error `machine.go` names for it
@@ -37,9 +38,15 @@ can't. Then the `Capabilities` the driver declares.
 - A fence is a capability only if the provider enforces it and can read
   it back. Note what an unfenced VM can reach.
 - Note the provider's caps (machines, running), its regions, its idle
-  timeouts and what it deletes on its own.
+  timeouts and what it deletes on its own. `docs/drivers/remote.md` says
+  every remote driver takes a region; a provider with none gets no region
+  field, and its `DESIGN.md` says so.
+- A provider with no stop, only run and pause: look for a pause that drops
+  memory (a filesystem-only pause) to be stopped, and tell the two apart on
+  a read by ID. The OpenAPI spec is where to find it, not the guides.
 
 Check: every method has a row, and every capability left out says why.
+Go back to it after step 2.
 
 ## 2. Probe the provider
 
@@ -64,6 +71,23 @@ network, so `TestConformanceFakeAPI` sets `machinetest.Config.HostGuest`
 to say so, and the suite skips the checks that look at the network from
 inside the guest.
 
+A host-process guest runs as you, not root, so act out in Go what needs
+root, as daytona's fake does:
+
+- The core's copy over exec runs `machine.CopyInScript` and
+  `CopyOutScript`, and the suite checks the files are root's. Answer those
+  two with `pkg/machine/copyin`'s `Unpack` and `Out`.
+- `machine.StepClock` runs `date -u -s`; answer it without setting the
+  host's clock.
+- Set `machinetest.Config.PauseHold` low (a second): the guest reads the
+  host's clock, and the default holds a pause 30 seconds.
+
+If the provider reaches each sandbox at a host of its own (such as
+`<port>-<id>.<domain>`), make the domain a config field, serve every host
+from one `httptest.NewTLSServer` routing on the Host header (its
+certificate covers `*.example.com`), and pass the test's
+`machine.Config.Dial` and `RootCAs` to the driver.
+
 Check: the fake reproduces every surprise from step 2.
 
 ## 4. Write the driver
@@ -83,7 +107,8 @@ Check: the fake reproduces every surprise from step 2.
 
 Then register it everywhere in [registration.md](registration.md).
 
-Check: `go build ./...`, `go vet`, and `go tool task check`.
+Check: `go build ./...`, `go vet`, and `go tool task check` (its last
+step, `check:shell`, needs `shellcheck` installed).
 
 ## 5. Run the harness offline
 
@@ -130,17 +155,20 @@ own when it needs one.
 is left, but an interrupted run (Ctrl-C, a timeout) skips that sweep. Its
 VMs are named `conformance-<run>-<n>` in pool `conformance`, and it also
 makes pools `conformance-<run>` (across-pools) and `conformance-<run>-m`
-(members). Take `<run>`, eight hex digits, from a leftover VM's name, or
-from the stage's log with `grep -o 'conformance-[0-9a-f]\{8\}'`.
+(members). Take `<run>`, eight hex digits, from a leftover VM's name in
+pool `conformance`. The stage's log names it only in a failure about a VM,
+so `grep -o 'conformance-[0-9a-f]\{8\}'` on it is a fallback.
 
 `internal/e2e` doesn't fail on leftovers either way. Without
 `DISCO_VM_E2E_ROOT` it removes every VM in its pool (`e2e`, or
-`DISCO_VM_E2E_POOL`) at the end. With a root it removes nothing at the end:
-the next run removes its own names at the start, and keeps `e2e-base` on
-purpose, to reuse it. That one is not a leftover; don't remove it.
+`DISCO_VM_E2E_POOL`) at the end. With a root each test still removes its
+own VMs, but nothing sweeps the pool at the end: the next run removes
+its own names at the start, and keeps `e2e-base` on purpose, to reuse it.
+That one is not a leftover; don't remove it.
 
 So after every live run, and after an interrupted one, list the pools and
-remove what's left:
+remove what's left (`go run ./cmd/disco-vm` if there is no `disco-vm`
+built):
 
 ```bash
 disco-vm --driver <name> --pool conformance ls -a

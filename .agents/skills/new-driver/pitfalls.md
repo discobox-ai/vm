@@ -77,6 +77,13 @@ missed it, add the shared test too, and name it on the line.
   name, on 443), and don't declare a fence the provider can't hold. No
   shared test catches this: `a-fenced-instance` reads the fence back as
   the driver reports it, and `close-dns` asks resolvers on port 53 only.
+  E2B's `dnsServers: []` closes 8.8.8.8, but then it reaches an allowed
+  host at any address, as `close-dns` would.
+- A provider's proxy accepts every TCP connect, then closes it: under any
+  E2B fence, port 53 included (seen Dec 11, 2026). `close-dns` and the
+  `pool` probe count `exec 3<>/dev/tcp/<resolver>/53` succeeding as an open
+  resolver, so such a provider fails them even with DNS held closed. Don't
+  declare `EgressCloseDNS` there.
 - Don't declare `EgressCloseDNS` where the provider resolves allowed names
   itself. (`daytona/DESIGN.md`)
 - A token in a URL ends up in a log. No error, log line or test message

@@ -16,6 +16,8 @@ the `pkg/machine` tables. The rest are on you and the reviewer.
   its `Boot` reads the VM before refusing a window.
 - `pkg/machine/secret_test.go`: `TestSecrets` (**checked**, definition
   stage) and a `TestSecretSends` case (**checked**, registration stage).
+  The check looks for the case's opening, `{"<name>", ` followed by its
+  configuration, as daytona's cases are written.
 - `pkg/machine/config_test.go`: `TestPrivileged` and `TestBaseFormat`
   (**checked**, definition stage). Every driver is listed in both, with
   `""` in `TestBaseFormat` for one that takes no base format.
@@ -45,5 +47,10 @@ the `pkg/machine` tables. The rest are on you and the reviewer.
   its state is kept.
 - `pkg/machine/DESIGN.md`: the capability table's column (**checked**) and
   the design notes link.
-- `README.md` (**checked**: links `docs/drivers/<name>.md`) and `AGENTS.md`
-  (**checked**: its commands list `test:<name>`).
+- Both tables' checks read only the header row, but every row needs the
+  new cell, or the markdown table breaks. Add one to each row, ⬜ with why
+  where it hasn't run.
+- `README.md` (**checked**: links `docs/drivers/<name>.md`; also add the
+  package to its package list) and `AGENTS.md` (**checked**: its commands
+  list `test:<name>` followed by a space, as the others are; also add the
+  brief to its list of driver briefs).
