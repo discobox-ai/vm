@@ -56,7 +56,7 @@ why() {
 		} | sed '/^$/d; s/^[[:space:]]*/              /'
 	else
 		{
-			grep -hE "^ +[a-z_]+\.go:[0-9]+: " "$3" | sort -u
+			grep -hE "^ +[A-Za-z0-9_]+\.go:[0-9]+: " "$3" | sort -u
 			grep -vE '^(FAIL|ok|PASS|---|===)' "$3" | tail -n 2
 		} | sed 's/^ */              /' | awk '!seen[$0]++'
 	fi
@@ -110,7 +110,7 @@ substage() {
 	report "$label" "$verdict" "$pass" "$skip" "$fail" "$log"
 	case $verdict in
 	"not found") echo "              $name is not a registered driver: add its blank import to pkg/machine/drivers/drivers.go" ;;
-	skipped) grep -hE "^ +[a-z_]+\.go:[0-9]+: " "$log" | sort -u | sed 's/^ */              /' ;;
+	skipped) grep -hE "^ +[A-Za-z0-9_]+\.go:[0-9]+: " "$log" | sort -u | sed 's/^ */              /' ;;
 	FAILED) why "$verdict" "$fail" "$log" ;;
 	esac
 }

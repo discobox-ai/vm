@@ -160,7 +160,9 @@ is stopped and `DISCO_VM_E2E_NO_FROM=1` if a copy doesn't say what it was
 made from. It is held to the remote drivers' checks (the service file's
 `tcp:0.0.0.0:7302`, an https ingress URL, and with a lasting URL the same
 URLs running and stopped), but not to a driver's own: give it a case of its
-own when it needs one.
+own when it needs one, such as a provider that relays its URL to the
+guest's loopback, whose service file says `tcp:127.0.0.1:7302` (as boat's
+does).
 
 `TestConformance` removes what it made and fails if anything of its run
 is left, but an interrupted run (Ctrl-C, a timeout) skips that sweep. Its
