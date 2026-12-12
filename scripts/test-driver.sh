@@ -43,9 +43,18 @@ report() {
 }
 
 # why prints, for a stage that failed with no failing test, the reason in
-# its log: a skip's (no key), or the package's own error (a build failure).
+# its log: a panic, such as -timeout's, with the tests still running; else
+# a skip's reason (no key), or the package's own error (a build failure).
 why() {
-	if [ "$1" != ok ] && [ "$2" -eq 0 ]; then
+	if [ "$1" = ok ] || [ "$2" -ne 0 ]; then
+		return
+	fi
+	if grep -q '^panic: ' "$3"; then
+		{
+			grep -m1 '^panic: ' "$3"
+			sed -n '/^[[:space:]]*running tests:$/,/^$/p' "$3"
+		} | sed '/^$/d; s/^[[:space:]]*/              /'
+	else
 		{
 			grep -hE "^ +[a-z_]+\.go:[0-9]+: " "$3" | sort -u
 			grep -vE '^(FAIL|ok|PASS|---|===)' "$3" | tail -n 2
