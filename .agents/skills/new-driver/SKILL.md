@@ -17,7 +17,11 @@ Work in this order. Each step ends with something you can check.
 - The provider's name (lowercase, one word: the driver's name), its API
   docs (an OpenAPI spec if it has one), and an env file with a key
   (`~/.<name>.env`, `<NAME>_API_KEY=...`). Never print the key, log it,
-  or put it in a file in the repo.
+  or put it in a file in the repo. Once the driver has its definition,
+  the env file also holds every other variable a live run needs: its
+  required configuration (a region, say; `disco-vm drivers --help=<name>`
+  lists the fields and their variables) and `DISCO_VM_BASE` if its
+  conformance needs a base with systemd, as daytona's does.
 - The key is for an account or project that holds nothing else. A new
   driver's pool filter is untested until it runs live, and `internal/e2e`
   (without `DISCO_VM_E2E_ROOT`, as the harness runs it) removes every VM
@@ -78,6 +82,14 @@ network, so `TestConformanceFakeAPI` sets `machinetest.Config.HostGuest`
 to say so, and the suite skips the checks that look at the network from
 inside the guest.
 
+Other `machinetest.Config` hooks skip whole subtests when left nil, without
+failing, so set each one the driver's capabilities call for, in the fake
+run and the live one: `Pause` (the paused-instance subtest), `Members`
+(the `pool` subtest, for a driver whose `Capabilities.Members` is set),
+`Pool` (`AcrossPools`) and `Keyed` (`Keys` that issue). Read the comment on
+each field in `pkg/machine/machinetest/machinetest.go`; archil's
+`conformance_test.go` sets `Pause` and `Members`.
+
 A host-process guest runs as you, not root, so act out in Go what needs
 root:
 
@@ -124,8 +136,10 @@ Check: the fake reproduces every surprise from step 2.
 
 Then register it everywhere in [registration.md](registration.md).
 
-Check: `go build ./...`, `go vet`, and `go tool task check` (one of its
-steps, `check:shell`, needs `shellcheck` installed).
+Check: `go build ./...` and `go tool task check` (vet on every OS,
+golangci-lint, repocheck, and two tools outside `go tool` it needs
+installed: `shellcheck` for `check:shell` and `actionlint` for
+`check:actions`).
 
 ## 5. Run the harness offline
 
@@ -152,8 +166,7 @@ Fix the driver until they pass. Don't weaken a test to pass it.
 
 Before the first live run, check that the driver lists only its own pool: a
 driver that lists outside it would let `internal/e2e`'s cleanup remove what
-isn't its own. Make one VM in a pool, list another, and stop if that lists
-any row below the header:
+isn't its own. Make one VM in a pool, then list that pool and another:
 
 ```bash
 set -a && . ~/.<name>.env && set +a
@@ -164,6 +177,15 @@ build/disco-vm --driver <name> --pool $p-b ls -a   # the header only
 build/disco-vm --driver <name> --pool $p-a ls -a   # the header and p
 build/disco-vm --driver <name> --pool $p-a rm -f p
 ```
+
+If `$p-b` lists any row, the filter reaches outside the pool: remove `p`
+(the last line), never the rows `$p-b` showed, which may be someone
+else's, and fix the filter before any live run. If `$p-a` doesn't list
+`p`, the filter is too narrow, and `rm -f p` can't find it either: remove
+it through the provider's API or console, by the ID `create` made (a
+failed `create` names what it left), and fix the filter. Either way, run
+the probe again until it passes and lists nothing in `$p-a` after the
+`rm`.
 
 Then:
 
@@ -177,7 +199,8 @@ provider, in pools `conformance` and `e2e`. A driver with no case of its
 own in `internal/e2e` gets the generic one, which needs
 `DISCO_VM_E2E_REMOTE=1` (the harness sets it; set it in the driver's own
 `test:<name>` task too): a fresh VM of
-`DISCO_VM_E2E_IMAGE` (or its default base), written in `DISCO_VM_E2E_DIR`
+`DISCO_VM_E2E_IMAGE` (or else `DISCO_VM_BASE` from the environment, or the
+driver's default base), written in `DISCO_VM_E2E_DIR`
 (`/srv`), with `DISCO_VM_E2E_LASTING_URL=1` if its URL answers while the VM
 is stopped and `DISCO_VM_E2E_NO_FROM=1` if a copy doesn't say what it was
 made from. It is held to the remote drivers' checks (the service file's
@@ -191,7 +214,8 @@ until the driver has its own case.
 
 `TestConformance` removes what it made and fails if anything of its run
 is left, but an interrupted run (Ctrl-C, a timeout) skips that sweep. Its
-VMs are named `conformance-<run>-<n>` in pool `conformance`, and it also
+VMs are named `conformance-<run>-` and then a number or a word (`-copied`,
+`-across`, `-keyed`, ...) in pool `conformance`, and it also
 makes pools `conformance-<run>` (across-pools) and `conformance-<run>-m`
 (members). Take `<run>`, eight hex digits, from a leftover VM's name in
 pool `conformance`. The stage's log names it only in a failure about a VM,
@@ -199,21 +223,21 @@ so `grep -o 'conformance-[0-9a-f]\{8\}'` on it is a fallback.
 
 `internal/e2e` doesn't fail on leftovers either way. Without
 `DISCO_VM_E2E_ROOT` it removes every VM in its pool (`e2e`, or
-`DISCO_VM_E2E_POOL`) at the end. With a root each test still removes its
+`DISCO_VM_E2E_POOL`) after each test. With a root each test still removes its
 own VMs, but nothing sweeps the pool at the end: the next run removes
 its own names at the start, and keeps `e2e-base` on purpose, to reuse it.
 That one is not a leftover; don't remove it.
 
 So after every live run, and after an interrupted one, list the pools and
-remove what's left (`go run ./cmd/disco-vm` if there is no `disco-vm`
-built):
+remove what's left, with the `build/disco-vm` the probe built:
 
 ```bash
-disco-vm --driver <name> --pool conformance ls -a
-disco-vm --driver <name> --pool conformance-<run> ls -a
-disco-vm --driver <name> --pool conformance-<run>-m ls -a
-disco-vm --driver <name> --pool e2e ls -a
-disco-vm --driver <name> --pool <pool> rm -f <vm>
+build/disco-vm --driver <name> --pool conformance ls -a
+build/disco-vm --driver <name> --pool conformance-<run> ls -a
+build/disco-vm --driver <name> --pool conformance-<run>-m ls -a
+build/disco-vm --driver <name> --pool e2e ls -a
+build/disco-vm --driver <name> --pool $p-a ls -a   # the probe's, if it stopped early
+build/disco-vm --driver <name> --pool <pool> rm -f <vm>
 ```
 
 A failure is one of three things:
@@ -228,6 +252,8 @@ A failure is one of three things:
 
 ## 7. Record what ran
 
+Fill in what step 4 made:
+
 - `docs/drivers/<name>.md`: what to set, what it supports, what it doesn't.
 - The driver's column in the root `DESIGN.md` proof table: what passed,
   where, and the date. What didn't run stays ⬜, with why.
@@ -235,8 +261,12 @@ A failure is one of three things:
 
 ## Done when
 
-- `go tool task test:driver DRIVER=<name>` passes offline, and with `LIVE=1`, with
-  every skip a capability the driver doesn't declare.
+- `go tool task test:driver DRIVER=<name>` passes offline, and with
+  `LIVE=1`. Every skip is one of: a capability the driver doesn't declare;
+  a check the fake run can't make (`HostGuest`'s network checks, a
+  `machinetest.Config` hook the fake can't act out); or a test of
+  `internal/e2e`'s that only the fake driver runs. Any other skip, such as
+  a nil hook the driver could set, is work left.
 - `go tool task ci` passes: every test of the driver's own package (with
   `-race`), any shared test added in step 6 against every other driver,
   and the checks.

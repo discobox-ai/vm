@@ -70,8 +70,9 @@ no key; they are for a scheduled run where the key is held.
 | `go tool task test:daytona` | `DAYTONA_API_KEY`, `DAYTONA_REGION`, `DISCO_VM_BASE` (a base with systemd) | `DISCO_VM_E2E_IMAGE` |
 
 Each task checks what it needs before it runs, and its comment in
-`Taskfile.yml` says what each variable is. A run cleans up after itself, and
-fails if it left anything. One that is interrupted can leave VMs in those
+`Taskfile.yml` says what each variable is. A run cleans up after itself:
+`TestConformance` fails if it left anything, while `internal/e2e` sweeps
+its pool but doesn't fail on leftovers. One that is interrupted can leave VMs in those
 pools, named for the run (`conformance-<hex>`, `e2e`'s by test): list them
 with `disco-vm --driver <driver> --pool conformance ls -a`, and the same for
 `e2e`, and remove them with `rm -f`.
@@ -84,7 +85,7 @@ secret says where its key is sent, a fake of its provider's API for
 a `test:<driver>` task, and a row here and in the root `DESIGN.md`'s proof
 table. The skill in `.agents/skills/new-driver` walks through writing one,
 and `go tool task test:driver DRIVER=<driver>` runs the harness it is held
-to, each stage counting only the driver's own tests: offline, its
+to, with `go tool task ci`, each stage counting only the driver's own tests: offline, its
 registration (what `TestEveryRemoteDriverIsRegisteredEverywhere` checks is
 marked in the skill's `registration.md`), its refusals, its entries in
 `pkg/machine`'s definition tables, and its fake API; with `LIVE=1` and its

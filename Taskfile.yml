@@ -472,8 +472,8 @@ tasks:
       - go test -count=1 -timeout 60m -v -run '^TestConformance$' ./pkg/machine/daytona
       - DISCO_VM_DRIVER=daytona go test -count=1 -timeout 90m -v ./internal/e2e
 
-  # The shared harness for one driver, the bar a new one is held to
-  # (.agents/skills/new-driver): its registration, its refusals, its
+  # The shared harness for one driver, which with `ci` is the bar a new one
+  # is held to (.agents/skills/new-driver): its registration, its refusals, its
   # definition and machinetest against its fake API, offline; with LIVE=1
   # and its key, machinetest and internal/e2e against the provider too.
   # Prints each stage's pass, skip and fail counts.

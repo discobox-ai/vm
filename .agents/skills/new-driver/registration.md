@@ -41,7 +41,8 @@ the `pkg/machine` tables. The rest are on you and the reviewer.
 
 ## Tasks and docs
 
-- `Taskfile.yml`: a `test:<name>` task whose precondition checks the key,
+- `Taskfile.yml`: a `test:<name>` task whose preconditions check the key
+  and every other variable a live run needs (a region, a base),
   and whose e2e step sets `DISCO_VM_E2E_REMOTE=1` if it uses the generic
   target. **Checked**: the task, and a precondition naming the key's env
   (`$KEY` or `${KEY}`).
