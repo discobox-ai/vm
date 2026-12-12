@@ -109,6 +109,10 @@
   line agrees with the driver's mistakes, as boxd's fake did (the root
   `REVIEW.md`); `TestCommandLinesAreWhatShRuns` round-trips words that need
   quoting.
+- **The fake writes an executable it runs once, in `TestMain`, never per
+  call.** A fork elsewhere in the test process can hold the file's write
+  descriptor as it is run, and the exec fails with ETXTBSY ("Text file
+  busy", vm#343). `fakeClient` is the services client, written that way.
 - **Keep port 7302 token-only.** Create sets `enable_service_ingress: false`
   and exposes no port. A request without a token must neither reach the
   guest nor wake it. `Service` mints credentials, including for `Reach`.
