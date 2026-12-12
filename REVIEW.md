@@ -171,6 +171,13 @@
   VM's ID or FROM can hold the name: boxd lists a committed VM by its
   snapshot's ID, `snap_…`, which read as a VM named `snap` left behind
   (vm#252).
+- **A URL that holds its credential is never in a failure message.** In
+  `internal/e2e` a driver whose URL holds its token (`secretURL`, boat) has
+  every message that names a URL pass it through `show`, and
+  `machinetest` prints such a URL through `redactURL`. A token in the URL
+  is a secret, Boat's one every holder shares and none can revoke, and a
+  failure message reaches CI logs and bug reports (vm#290 review: five
+  `TestURL` messages printed it whole).
 - **CI answers no label.** `.github/workflows/ci.yml` runs on no `labeled`
   or `unlabeled` event, and no job is gated on a pull request's labels. A
   label event can't be filtered by name, so every `status/*` or `priority/*`

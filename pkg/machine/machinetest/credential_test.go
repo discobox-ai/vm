@@ -47,6 +47,39 @@ func TestRefusedWithATokenInTheURL(t *testing.T) {
 	}
 }
 
+// TestRefusedByAnEdgeThatSetsACookie runs those checks against a stand-in
+// for Boat's edge: the token in the URL is answered with a cookie and a
+// redirect that drops it, a request with the cookie reaches the service,
+// and any other is answered 404. The URL as given is answered, and a
+// cookie one GET was given does not answer another's wrong token.
+func TestRefusedByAnEdgeThatSetsACookie(t *testing.T) {
+	const token, cookie = "a1b2c3d4e5f6", "signed-a1b2"
+	edge := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if q.Get("_token") == token {
+			q.Del("_token")
+			http.SetCookie(w, &http.Cookie{Name: "_port_auth", Value: cookie, Path: "/", HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode})
+			r.URL.RawQuery = q.Encode()
+			http.Redirect(w, r, r.URL.RequestURI(), http.StatusFound) //nolint:gosec // G710: a path of this edge's own, as Boat's redirect is
+			return
+		}
+		if c, err := r.Cookie("_port_auth"); err != nil || c.Value != cookie {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer edge.Close()
+	ctx := context.Background()
+	cred := &machine.Credential{Token: token}
+	u := edge.URL + "/?_token=" + token + "&_generation=1"
+	if code, err := urlStatus(ctx, edge.Client(), u, cred); err != nil || code != http.StatusOK {
+		t.Fatalf("GET the URL as given: %d, %v", code, err)
+	}
+	refused(ctx, t, Config{URLClient: edge.Client(), URLRefusalStatus: http.StatusNotFound}, true, "with a wrong token in it", withToken(u, token, wrongToken(token)), nil)
+	refused(ctx, t, Config{URLClient: edge.Client(), URLRefusalStatus: http.StatusNotFound}, true, "with its token removed", withToken(u, token, ""), nil)
+}
+
 // TestRefusalByShape: where the credential goes in a header, a URL is
 // refused only by 401, as before URL credentials; where it is in the URL,
 // by 401, 403, or a failed connection, and by the status a driver's runs
@@ -73,6 +106,7 @@ func TestRefusalByShape(t *testing.T) {
 		{true, 0, http.StatusNotFound, nil, false},
 		{true, http.StatusNotFound, http.StatusNotFound, nil, true},
 		{true, http.StatusNotFound, http.StatusConflict, nil, false},
+		{true, http.StatusNotFound, http.StatusOK, nil, false},
 	} {
 		if got := refusal(c.inURL, c.also, c.code, c.err); got != c.want {
 			t.Errorf("refusal(inURL %v, %d, %d, %v) = %v, want %v", c.inURL, c.also, c.code, c.err, got, c.want)

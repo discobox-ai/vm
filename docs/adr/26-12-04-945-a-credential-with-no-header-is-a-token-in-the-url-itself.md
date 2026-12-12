@@ -1,7 +1,9 @@
 # 26-12-04-945 — A credential with no header is a token in the URL itself
 
 - **Status**: Accepted (supersedes in part 26-11-17-311, its §3 credential
-  always in a header)
+  always in a header; §3's 311 §4 held for a token in the URL, and §4's
+  refusal of a wrong one by 401 or 403, superseded for Boat by
+  [26-12-08-916](26-12-08-916-a-boat-vm-is-a-sandbox-its-labels-name-and-its-guest-is-reached-over-ssh.md) §8)
 - **Date**: 2026-12-04
 
 Accepted by the owner by merging #270, 2026-12-07.

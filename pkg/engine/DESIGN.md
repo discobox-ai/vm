@@ -116,11 +116,14 @@ each call, and `TLSTerminated` for an `https` URL, which is always a
 provider's front, since a guest's service speaks HTTP. A holder keeps it
 until it expires rather than asking per request; `disco-vm url --credential`
 prints it as `HEADER: TOKEN` and its expiry, or `(in the URL)` where the
-token is part of the URL (ADR 26-12-04-945). Elsewhere no URL takes a
-credential, so the service authenticates its callers. Both are refused
-while the instance is not running (but on boxd and archil, whose URLs last;
-a request to archil's with its credential starts a stopped instance, and one
-without is refused at the edge), and an instance with no URL in the scope
+token is part of the URL (ADR 26-12-04-945), and `never` for the expiry of
+a shared credential, which has none (boat; ADR 26-12-08-916). Elsewhere
+no URL takes a credential, so the service authenticates its callers. Both
+are refused while the instance is not running, where the driver's
+`Service` says so (`ErrNotRunning`, boat's too: Boat hosts a port of a
+running sandbox alone), but on boxd, archil and daytona, whose URLs last (a request to archil's with its credential starts a
+stopped instance, and one without is refused at the edge), and an instance
+with no URL in the scope
 asked is `machine.ErrUnsupported`. A start writes the guest's service file
 from `Driver.Listen`, never `Service`, so it mints nothing.
 

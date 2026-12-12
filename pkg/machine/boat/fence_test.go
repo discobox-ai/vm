@@ -1,0 +1,604 @@
+package boat
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/discobox-ai/vm/pkg/machine"
+)
+
+func fencedDriver(t *testing.T) (*fakeAPI, *Driver) {
+	t.Helper()
+	f := newFakeAPI(t, t.TempDir())
+	return f, f.driver(t, "p")
+}
+
+// netOf is the fake's policy of a sandbox, by ID.
+func (f *fakeAPI) netOf(id string) fakeNet {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, s := range f.sandboxes {
+		if s.id == id {
+			return s.net
+		}
+	}
+	return fakeNet{}
+}
+
+// Fences are on unless networkControls is set false, and then the driver
+// holds none: it refuses one at a create and in SetEgress, and sends no
+// policy.
+func TestFencesAreOnUnlessNetworkControlsIsFalse(t *testing.T) {
+	f := newFakeAPI(t, t.TempDir())
+	if caps := f.driver(t, "p").Capabilities(); len(caps.Egress) == 0 {
+		t.Fatal("no fences with networkControls absent; want them on")
+	}
+	config := json.RawMessage(`{"baseUrl":"` + f.srv.URL + `","networkControls":false}`)
+	d, err := New(machine.Config{Pool: "p", DriverConfig: config, Keys: machine.StaticKey(machine.Key{Secret: fakeKey})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if caps := d.Capabilities(); len(caps.Egress) != 0 {
+		t.Fatalf("capabilities hold fences %v without networkControls", caps.Egress)
+	}
+	_, err = d.Create(context.Background(), machine.InstanceSpec{Name: "vm", Egress: &machine.Egress{}})
+	if !errors.Is(err, machine.ErrUnsupported) {
+		t.Fatalf("a fenced create without networkControls: %v, want ErrUnsupported", err)
+	}
+	if _, err := d.SetEgress(context.Background(), machine.Instance{Name: "vm"}, machine.Egress{}); !errors.Is(err, machine.ErrUnsupported) {
+		t.Fatalf("SetEgress without networkControls: %v, want ErrUnsupported", err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.sandboxes) != 0 || f.netPuts != 0 {
+		t.Fatalf("made %d sandboxes and %d policies", len(f.sandboxes), f.netPuts)
+	}
+}
+
+// With it, the fences are Boat's deny and allow, never close-dns, which an
+// allow list of addresses does not give.
+func TestNetworkControlsHoldNoneAndAllow(t *testing.T) {
+	_, d := fencedDriver(t)
+	if got := d.Capabilities().Egress; !slices.Equal(got, []machine.EgressFence{machine.EgressNone, machine.EgressAllow}) {
+		t.Fatalf("fences %v, want none and allow", got)
+	}
+	_, err := d.Create(context.Background(), machine.InstanceSpec{Name: "vm", Egress: &machine.Egress{Allow: []string{"example.com"}, CloseDNS: true}})
+	if !errors.Is(err, machine.ErrUnsupported) {
+		t.Fatalf("a fence closing DNS: %v, want ErrUnsupported", err)
+	}
+	many := make([]string, maxAllow+1)
+	for i := range many {
+		many[i] = "example.com"
+	}
+	if _, err := d.Create(context.Background(), machine.InstanceSpec{Name: "vm", Egress: &machine.Egress{Allow: many}}); !errors.Is(err, machine.ErrUnsupported) {
+		t.Fatalf("a fence of %d entries: %v, want ErrUnsupported", len(many), err)
+	}
+}
+
+// A fenced create returns with the fence enforced, and reports it while it
+// runs and once it is stopped.
+func TestAFencedCreateReturnsEnforced(t *testing.T) {
+	if testing.Short() {
+		t.Skip("boots the fake's guests")
+	}
+	f, d := fencedDriver(t)
+	ctx := context.Background()
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "vm", Egress: &machine.Egress{Allow: []string{"example.com"}}, Start: &machine.BootOptions{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := f.netOf(inst.ID); n.mode != netAllow || n.stale {
+		t.Fatalf("after create the policy is %+v, want allow, enforced", n)
+	}
+	if inst.Egress == nil || !slices.Equal(inst.Egress.Allow, []string{"example.com"}) {
+		t.Fatalf("create reports the fence %+v", inst.Egress)
+	}
+	stop(ctx, t, d, inst)
+	if got, err := d.Instance(ctx, "vm"); err != nil || got.Egress == nil || !slices.Equal(got.Egress.Allow, []string{"example.com"}) {
+		t.Fatalf("stopped, the VM reports %+v: %v", got.Egress, err)
+	}
+}
+
+// SetEgress replaces a running VM's fence in place and returns it
+// enforced; a stopped VM's is saved, and Start waits for it to be applied.
+func TestSetEgressRunningAndStopped(t *testing.T) {
+	if testing.Short() {
+		t.Skip("boots the fake's guests")
+	}
+	f, d := fencedDriver(t)
+	ctx := context.Background()
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "vm", Start: &machine.BootOptions{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if inst.Egress != nil {
+		t.Fatalf("an unfenced create reports %+v", inst.Egress)
+	}
+	got, err := d.SetEgress(ctx, inst, machine.Egress{Allow: []string{"example.org"}})
+	if err != nil || !slices.Equal(got.Allow, []string{"example.org"}) {
+		t.Fatalf("SetEgress on a running VM: %+v, %v", got, err)
+	}
+	if n := f.netOf(inst.ID); n.stale {
+		t.Fatalf("SetEgress returned with the policy not enforced: %+v", n)
+	}
+	stop(ctx, t, d, inst)
+	if got, err := d.SetEgress(ctx, inst, machine.Egress{}); err != nil || len(got.Allow) != 0 {
+		t.Fatalf("SetEgress on a stopped VM: %+v, %v", got, err)
+	}
+	if n := f.netOf(inst.ID); n.mode != netDeny || !n.stale {
+		t.Fatalf("a stopped VM's new policy is %+v, want deny, pending", n)
+	}
+	if _, err := d.Start(ctx, inst, machine.BootOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if n := f.netOf(inst.ID); n.stale {
+		t.Fatalf("Start returned with the policy not enforced: %+v", n)
+	}
+	if got, err := d.Instance(ctx, "vm"); err != nil || got.Egress == nil || len(got.Egress.Allow) != 0 {
+		t.Fatalf("the VM reports %+v: %v, want an empty fence", got.Egress, err)
+	}
+}
+
+// A commit writes no policy: the committed VM keeps the VM's fence, and a
+// copy holds its own spec's, or none (sent environment, since the
+// committed VM holds a fence of its own).
+func TestACommitKeepsTheFenceAndACopyHoldsItsOwn(t *testing.T) {
+	if testing.Short() {
+		t.Skip("boots the fake's guests")
+	}
+	f, d := fencedDriver(t)
+	ctx := context.Background()
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "vm", Egress: &machine.Egress{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	puts := f.netPuts
+	f.mu.Unlock()
+	committed, err := d.Commit(ctx, inst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if committed.Egress == nil || len(committed.Egress.Allow) != 0 {
+		t.Fatalf("the committed VM holds %+v, want the VM's empty fence", committed.Egress)
+	}
+	f.mu.Lock()
+	if f.netPuts != puts {
+		t.Errorf("a commit wrote %d policies", f.netPuts-puts)
+	}
+	f.mu.Unlock()
+	fenced, err := d.Create(ctx, machine.InstanceSpec{Name: "copy", From: &committed, Egress: &machine.Egress{Allow: []string{"example.com"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fenced.Egress == nil || !slices.Equal(fenced.Egress.Allow, []string{"example.com"}) {
+		t.Fatalf("a fenced copy holds %+v", fenced.Egress)
+	}
+	open, err := d.Create(ctx, machine.InstanceSpec{Name: "open", From: &committed})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if open.Egress != nil {
+		t.Fatalf("an unfenced copy holds %+v", open.Egress)
+	}
+}
+
+// Review item 1: with fences on by default, VMs that never had a fence
+// commit and copy on a plan without network controls, and with a key
+// without network.write, and no policy is written or sent.
+func TestUnfencedVMsCommitAndCopyWithoutAPolicy(t *testing.T) {
+	if testing.Short() {
+		t.Skip("boots the fake's guests")
+	}
+	for _, refusal := range []string{"plan", "key"} {
+		f, d := fencedDriver(t)
+		f.mu.Lock()
+		f.noNetworkPlan = refusal == "plan"
+		f.noNetworkWrite = refusal == "key"
+		f.mu.Unlock()
+		ctx := context.Background()
+		inst, err := d.Create(ctx, machine.InstanceSpec{Name: "vm"})
+		if err != nil {
+			t.Fatalf("%s: %v", refusal, err)
+		}
+		committed, err := d.Commit(ctx, inst)
+		if err != nil {
+			t.Fatalf("commit with no network %s: %v", refusal, err)
+		}
+		if _, err := d.Create(ctx, machine.InstanceSpec{Name: "copy", From: &committed}); err != nil {
+			t.Fatalf("a copy with no network %s: %v", refusal, err)
+		}
+		f.mu.Lock()
+		if f.netPuts != 0 || f.netSends != 0 {
+			t.Errorf("no network %s: wrote %d policies and sent %d", refusal, f.netPuts, f.netSends)
+		}
+		f.mu.Unlock()
+	}
+}
+
+// From the second review: where the account's environment sets a policy,
+// a VM with no fence follows it. Its create, commit and copy succeed, it
+// reads unfenced (its fence is its spec's), and a copy of a fenced VM
+// is sent environment and follows it too.
+func TestAnUnfencedVMFollowsItsEnvironmentsPolicy(t *testing.T) {
+	if testing.Short() {
+		t.Skip("boots the fake's guests")
+	}
+	f, d := fencedDriver(t)
+	f.mu.Lock()
+	f.envPolicy = &networkPolicy{Mode: netAllow, Allow: []string{"example.com"}}
+	f.mu.Unlock()
+	ctx := context.Background()
+	plain, err := d.Create(ctx, machine.InstanceSpec{Name: "plain", Start: &machine.BootOptions{}})
+	if err != nil {
+		t.Fatalf("an unfenced create under an environment policy: %v", err)
+	}
+	if plain.Egress != nil {
+		t.Fatalf("an unfenced VM reads %+v, want none of its own", plain.Egress)
+	}
+	stop(ctx, t, d, plain)
+	committed, err := d.Commit(ctx, plain)
+	if err != nil {
+		t.Fatalf("commit under an environment policy: %v", err)
+	}
+	if _, err := d.Create(ctx, machine.InstanceSpec{Name: "copy", From: &committed}); err != nil {
+		t.Fatalf("an unfenced copy under an environment policy: %v", err)
+	}
+	fenced, err := d.Create(ctx, machine.InstanceSpec{Name: "fenced", Egress: &machine.Egress{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fc, err := d.Commit(ctx, fenced)
+	if err != nil {
+		t.Fatal(err)
+	}
+	open, err := d.Create(ctx, machine.InstanceSpec{Name: "open", From: &fc})
+	if err != nil {
+		t.Fatalf("an unfenced copy of a fenced VM under an environment policy: %v", err)
+	}
+	if open.Egress != nil {
+		t.Fatalf("an unfenced copy of a fenced VM reads %+v", open.Egress)
+	}
+	if n := f.netOf(open.ID); n.own {
+		t.Fatalf("the copy holds a policy of its own %+v, want its environment's", n)
+	}
+}
+
+// Review item 2: a commit cut short after the old sandbox is deleted
+// leaves the fork the VM, and the fork holds the VM's fence.
+func TestACommitCutShortLeavesTheVMFenced(t *testing.T) {
+	if testing.Short() {
+		t.Skip("boots the fake's guests")
+	}
+	f, d := fencedDriver(t)
+	ctx := context.Background()
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "vm", Egress: &machine.Egress{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	f.readsFailAfterDelete = 1
+	f.mu.Unlock()
+	_, _ = d.Commit(ctx, inst)
+	f.mu.Lock()
+	f.readsFailAfterDelete = 0
+	live := 0
+	for _, s := range f.sandboxes {
+		if s.deleted.IsZero() && s.labels[labelInstance] == "vm" {
+			live++
+			if s.net.mode != netDeny {
+				t.Errorf("sandbox %s of the VM holds %q, want deny", s.id, s.net.mode)
+			}
+		}
+	}
+	f.mu.Unlock()
+	if live == 0 {
+		t.Fatal("the VM has no sandbox")
+	}
+	got, err := d.Instance(ctx, "vm")
+	if err != nil || got.Egress == nil || len(got.Egress.Allow) != 0 {
+		t.Fatalf("the VM reads %+v, %v; want its empty fence", got.Egress, err)
+	}
+}
+
+// Review item 3: only enforced counts for a fence. A status of none, empty
+// or unknown fails the create once the wait ends, and nothing is left.
+func TestOnlyEnforcedCountsForAFence(t *testing.T) {
+	limit := fenceLimit
+	fenceLimit = 200 * time.Millisecond
+	t.Cleanup(func() { fenceLimit = limit })
+	for _, status := range []string{netNone, "", "failed"} {
+		f, d := fencedDriver(t)
+		f.mu.Lock()
+		f.netStatus = status
+		if status == "" {
+			f.netStatus = " "
+		}
+		f.mu.Unlock()
+		_, err := d.Create(context.Background(), machine.InstanceSpec{Name: "vm", Egress: &machine.Egress{}})
+		if err == nil || !strings.Contains(err.Error(), "not enforced") {
+			t.Fatalf("a fence whose policy reads %q: %v, want not enforced", status, err)
+		}
+		f.mu.Lock()
+		for _, s := range f.sandboxes {
+			if s.deleted.IsZero() {
+				t.Errorf("status %q: sandbox %s was left", status, s.id)
+			}
+		}
+		f.mu.Unlock()
+	}
+}
+
+// Review item 4: a Boat that keeps another policy than the one sent fails
+// the create, which removes the sandbox, and fails SetEgress; an entry
+// Boat writes in its canonical form is the same fence.
+func TestAPolicyNotTheFenceAskedIsRefused(t *testing.T) {
+	f, d := fencedDriver(t)
+	f.mu.Lock()
+	f.ignoreNetwork = true
+	f.mu.Unlock()
+	ctx := context.Background()
+	_, err := d.Create(ctx, machine.InstanceSpec{Name: "vm", Egress: &machine.Egress{Allow: []string{"example.com"}}})
+	if err == nil || !strings.Contains(err.Error(), "not the fence asked") {
+		t.Fatalf("a create whose policy Boat dropped: %v, want refused", err)
+	}
+	f.mu.Lock()
+	for _, s := range f.sandboxes {
+		if s.deleted.IsZero() {
+			t.Errorf("sandbox %s was left", s.id)
+		}
+	}
+	f.mu.Unlock()
+	if !holds(sandboxNetwork{Mode: netAllow, Allow: []string{"example.com", "2001:db8::1"}}, &machine.Egress{Allow: []string{"2001:DB8:0::1", "Example.COM."}}) {
+		t.Error("canonical entries read as another fence")
+	}
+	if holds(sandboxNetwork{Mode: netAllow, Allow: []string{"example.com"}}, &machine.Egress{}) {
+		t.Error("an allow list read as an empty fence")
+	}
+	if !holds(sandboxNetwork{Mode: netAllow, Allow: []string{"203.0.113.7/32", "2001:db8::1/128"}, Source: netSourceSandbox}, &machine.Egress{Allow: []string{"203.0.113.7", "2001:db8::1"}}) {
+		t.Error("an address and its single-address range read as different fences")
+	}
+	if holds(sandboxNetwork{Mode: netDeny, Source: "environment"}, &machine.Egress{}) {
+		t.Error("an environment's deny read as the VM's own fence")
+	}
+}
+
+// Review items 5 and 6: SetEgress refuses another pool's VM and a stale
+// handle (ErrNotFound) without touching the VM, and waits out a start.
+func TestSetEgressRefusesAStaleHandleAndWaitsOutAStart(t *testing.T) {
+	f, d := fencedDriver(t)
+	ctx := context.Background()
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "vm"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale := inst
+	stale.ID = "bx_gone0000"
+	other := inst
+	other.Pool = "q"
+	for _, h := range []machine.Instance{stale, other} {
+		if _, err := d.SetEgress(ctx, h, machine.Egress{Allow: []string{"example.com"}}); !errors.Is(err, machine.ErrNotFound) {
+			t.Fatalf("SetEgress of %+v: %v, want ErrNotFound", h, err)
+		}
+	}
+	f.mu.Lock()
+	if f.netPuts != 0 {
+		t.Fatalf("a refused SetEgress wrote %d policies", f.netPuts)
+	}
+	for _, s := range f.sandboxes {
+		if s.id == inst.ID {
+			s.state, s.next = "provisioning", stateReady
+		}
+	}
+	gets := f.netGets
+	f.mu.Unlock()
+	if _, err := d.SetEgress(ctx, inst, machine.Egress{}); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	waited := f.netGets > gets
+	f.mu.Unlock()
+	if !waited {
+		t.Fatal("SetEgress on a starting VM returned without waiting for its fence")
+	}
+	if n := f.netOf(inst.ID); n.stale {
+		t.Fatal("SetEgress on a starting VM returned before the fence was enforced")
+	}
+}
+
+// Review item 7: with networkControls off, a fence set before still reads,
+// and a copy of a fenced committed VM, which would keep the fence, is
+// refused with nothing left.
+func TestFencesOffStillSeeAFenceSetBefore(t *testing.T) {
+	if testing.Short() {
+		t.Skip("boots the fake's guests")
+	}
+	f, on := fencedDriver(t)
+	ctx := context.Background()
+	inst, err := on.Create(ctx, machine.InstanceSpec{Name: "vm", Egress: &machine.Egress{Allow: []string{"example.com"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	committed, err := on.Commit(ctx, inst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := json.RawMessage(`{"baseUrl":"` + f.srv.URL + `","networkControls":false}`)
+	off, err := New(machine.Config{Pool: "p", DriverConfig: config, Keys: machine.StaticKey(machine.Key{Secret: fakeKey})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	off.poll = on.poll
+	got, err := off.Instance(ctx, "vm")
+	if err != nil || got.Egress == nil || !slices.Equal(got.Egress.Allow, []string{"example.com"}) {
+		t.Fatalf("with networkControls off, the fenced VM reads %+v, %v", got.Egress, err)
+	}
+	if _, err := off.Create(ctx, machine.InstanceSpec{Name: "copy", From: &committed}); !errors.Is(err, machine.ErrUnsupported) {
+		t.Fatalf("a copy of a fenced committed VM with networkControls off: %v, want ErrUnsupported", err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, s := range f.sandboxes {
+		if s.deleted.IsZero() && s.labels[labelInstance] == "copy" {
+			t.Fatalf("sandbox %s of the refused copy was left", s.id)
+		}
+	}
+}
+
+// A plan without network controls refuses a fenced create, and the error
+// says so; nothing is left.
+func TestAPlanWithoutNetworkControlsFailsAFencedCreate(t *testing.T) {
+	f, d := fencedDriver(t)
+	f.mu.Lock()
+	f.noNetworkPlan = true
+	f.mu.Unlock()
+	_, err := d.Create(context.Background(), machine.InstanceSpec{Name: "vm", Egress: &machine.Egress{}})
+	if err == nil || !strings.Contains(err.Error(), "plan_required") {
+		t.Fatalf("a fenced create on a plan without network controls: %v, want plan_required", err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, s := range f.sandboxes {
+		if s.deleted.IsZero() {
+			t.Fatalf("sandbox %s was left", s.id)
+		}
+	}
+}
+
+// Check fails on a plan without network controls while fences are on, and
+// says how to run without them; set false, it passes.
+func TestCheckFailsAPlanWithoutNetworkControls(t *testing.T) {
+	f := newFakeAPI(t, t.TempDir())
+	f.mu.Lock()
+	f.noNetworkPlan = true
+	f.mu.Unlock()
+	err := f.driver(t, "p").Check(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "networkControls false") {
+		t.Fatalf("Check on a plan without network controls: %v, want a refusal naming networkControls false", err)
+	}
+	config := json.RawMessage(`{"baseUrl":"` + f.srv.URL + `","networkControls":false}`)
+	d, err := New(machine.Config{Pool: "p", DriverConfig: config, Keys: machine.StaticKey(machine.Key{Secret: fakeKey})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Check(context.Background()); err != nil {
+		t.Fatalf("Check with networkControls false: %v", err)
+	}
+}
+
+// A VM deleted between the listing and the read of its fence is no longer
+// listed, and the listing doesn't fail.
+func TestAListingSkipsAVMDeletedUnderIt(t *testing.T) {
+	f, d := fencedDriver(t)
+	ctx := context.Background()
+	for _, n := range []string{"a", "b"} {
+		if _, err := d.Create(ctx, machine.InstanceSpec{Name: n}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.mu.Lock()
+	f.goneOnNetworkRead = "b"
+	f.mu.Unlock()
+	got, err := d.Instances(ctx)
+	if err != nil {
+		t.Fatalf("a listing with a VM deleted under it: %v", err)
+	}
+	if len(got) != 1 || got[0].Name != "a" {
+		t.Fatalf("listed %v, want a alone", got)
+	}
+}
+
+// stop stops a running VM, as a caller does, through its machine.
+func stop(ctx context.Context, t *testing.T, d *Driver, inst machine.Instance) {
+	t.Helper()
+	m, err := d.Attach(ctx, inst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Kill(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// setOwnPolicy gives the sandbox id a policy of its own, as one set on
+// Boat outside the driver.
+func (f *fakeAPI) setOwnPolicy(id string, p networkPolicy) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, s := range f.sandboxes {
+		if s.id == id {
+			s.net.set(&p, up(s.state))
+			s.net.stale, s.net.pendingReads = false, 0
+		}
+	}
+}
+
+// From the third review: an open policy of a VM's own, set on Boat to
+// lift its environment's from that VM, limits nothing, so the VM reads
+// unfenced, starts and commits; a copy of it is sent environment and
+// follows its environment again.
+func TestAVMsOwnOpenPolicyIsNoFence(t *testing.T) {
+	if testing.Short() {
+		t.Skip("boots the fake's guests")
+	}
+	f, d := fencedDriver(t)
+	f.mu.Lock()
+	f.envPolicy = &networkPolicy{Mode: netDeny}
+	f.mu.Unlock()
+	ctx := context.Background()
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "vm"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.setOwnPolicy(inst.ID, networkPolicy{Mode: netOpen})
+	if got, err := d.Instance(ctx, "vm"); err != nil || got.Egress != nil {
+		t.Fatalf("a VM with its own open policy reads %+v: %v, want unfenced", got.Egress, err)
+	}
+	if _, err := d.Start(ctx, inst, machine.BootOptions{}); err != nil {
+		t.Fatalf("start with its own open policy: %v", err)
+	}
+	stop(ctx, t, d, inst)
+	committed, err := d.Commit(ctx, inst)
+	if err != nil {
+		t.Fatalf("commit with its own open policy: %v", err)
+	}
+	cp, err := d.Create(ctx, machine.InstanceSpec{Name: "copy", From: &committed})
+	if err != nil {
+		t.Fatalf("a copy of a VM with its own open policy: %v", err)
+	}
+	if n := f.netOf(cp.ID); n.own {
+		t.Fatalf("the copy kept a policy of its own %+v, want its environment's", n)
+	}
+	if !(sandboxNetwork{Mode: netAllow, Allow: []string{"x"}, Source: "elsewhere"}).own() {
+		t.Error("a limiting policy of an unknown source read as another's")
+	}
+}
+
+// From the third review: a commit whose fork didn't keep the VM's fence
+// is undone, and the VM keeps its sandbox and its fence.
+func TestACommitRefusesAForkThatLostTheFence(t *testing.T) {
+	if testing.Short() {
+		t.Skip("boots the fake's guests")
+	}
+	f, d := fencedDriver(t)
+	ctx := context.Background()
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "vm", Egress: &machine.Egress{Allow: []string{"example.com"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	f.forkDropsPolicy = true
+	f.mu.Unlock()
+	if _, err := d.Commit(ctx, inst); err == nil {
+		t.Fatal("a commit whose fork lost the fence succeeded")
+	}
+	got, err := d.Instance(ctx, "vm")
+	if err != nil || got.ID != inst.ID || got.Egress == nil || !slices.Equal(got.Egress.Allow, []string{"example.com"}) {
+		t.Fatalf("after the refused commit the VM is %+v: %v, want its sandbox %s and its fence", got, err, inst.ID)
+	}
+}
