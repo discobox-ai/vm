@@ -66,14 +66,15 @@ func TestConformance(t *testing.T) {
 		t.Fatal(err)
 	}
 	machinetest.Run(t, driver, machinetest.Config{
-		From:       base,
-		CPUs:       4,
-		Memory:     8 << 30,
-		SkipSize:   "nothing outside the framework reads back the size a vz VM was configured with yet",
-		PowerOff:   []string{"/sbin/shutdown", "-h", "now"},
-		Timeout:    10 * time.Minute,
-		ScratchDir: "/Users/Shared",
-		GuestAgent: agentRunDir + "/disco-vm",
+		From:          base,
+		CPUs:          4,
+		Memory:        8 << 30,
+		SkipSize:      "nothing outside the framework reads back the size a vz VM was configured with yet",
+		SkipSetEgress: "a local VM's network is set at boot: SetEgress refuses on a running one",
+		PowerOff:      []string{"/sbin/shutdown", "-h", "now"},
+		Timeout:       10 * time.Minute,
+		ScratchDir:    "/Users/Shared",
+		GuestAgent:    agentRunDir + "/disco-vm",
 		Pool: func(pool string) machine.Driver {
 			d, err := driver.InPool(pool)
 			if err != nil {
@@ -89,13 +90,14 @@ func TestConformance(t *testing.T) {
 func TestConformanceLinux(t *testing.T) {
 	driver := linuxDriver(t)
 	machinetest.Run(t, driver, machinetest.Config{
-		CPUs:       2,
-		Memory:     2 << 30,
-		SkipSize:   "nothing outside the framework reads back the size a vz VM was configured with yet",
-		PowerOff:   []string{"systemctl", "poweroff"},
-		Timeout:    5 * time.Minute,
-		ScratchDir: "/var/tmp",
-		GuestAgent: "/run/disco-vm/disco-vm",
+		CPUs:          2,
+		Memory:        2 << 30,
+		SkipSize:      "nothing outside the framework reads back the size a vz VM was configured with yet",
+		SkipSetEgress: "a local VM's network is set at boot: SetEgress refuses on a running one",
+		PowerOff:      []string{"systemctl", "poweroff"},
+		Timeout:       5 * time.Minute,
+		ScratchDir:    "/var/tmp",
+		GuestAgent:    "/run/disco-vm/disco-vm",
 		Pool: func(pool string) machine.Driver {
 			d, err := driver.InPool(pool)
 			if err != nil {
