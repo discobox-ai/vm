@@ -74,7 +74,9 @@ missed it, add the shared test too, and name it on the line.
   `allowOut`, E2B keeps the guest's resolver, 8.8.8.8, reachable on every
   port (HTTPS included), even denied by address (seen Dec 11, 2026). Probe
   each fence from inside a live guest (curl to an address the list doesn't
-  name, on 443), and don't declare a fence the provider can't hold.
+  name, on 443), and don't declare a fence the provider can't hold. No
+  shared test catches this: `a-fenced-instance` reads the fence back as
+  the driver reports it, and `close-dns` asks resolvers on port 53 only.
 - Don't declare `EgressCloseDNS` where the provider resolves allowed names
   itself. (`daytona/DESIGN.md`)
 - A token in a URL ends up in a log. No error, log line or test message
