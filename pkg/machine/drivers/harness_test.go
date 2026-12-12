@@ -83,6 +83,11 @@ func TestTestDriverScript(t *testing.T) {
 			reject: []string{"progress, not the reason", "goroutine 7"}, exit: 1,
 		},
 		{
+			name: "every test skipped, from a file whose name has a digit", stage: "fake-api",
+			output: "--- SKIP: TestConformanceFakeAPI (0.00s)\n    e2e_test.go:120: set X1_API_KEY to run it\nlast log line one\nlast log line two\nPASS\nok\n",
+			want:   []string{"fake-api      ran nothing", "e2e_test.go:120: set X1_API_KEY to run it"}, exit: 1,
+		},
+		{
 			name: "a failing test", stage: "fake-api", code: 1,
 			output: "    --- FAIL: TestConformanceFakeAPI/boot (0.10s)\n--- FAIL: TestConformanceFakeAPI (1.00s)\nFAIL\n",
 			want:   []string{"fake-api      FAILED ", "--- FAIL: TestConformanceFakeAPI/boot"}, exit: 1,

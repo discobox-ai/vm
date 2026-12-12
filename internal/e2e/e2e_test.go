@@ -1081,7 +1081,10 @@ func TestURL(t *testing.T) {
 	address := strings.TrimSpace(string(data))
 	want := map[string]string{"vz": "vsock:7302", "hcs": "vsock:7302", "docker": "tcp:0.0.0.0:7302", "boxd": "tcp:0.0.0.0:7302", "archil": "tcp:0.0.0.0:7302", "daytona": "tcp:0.0.0.0:7302"}[tg.driver]
 	if want == "" && tg.remote {
-		// Every remote driver's guest service listens on all its addresses.
+		// A remote driver with no case of its own is held to all of its
+		// guest's addresses, as boxd, archil and daytona listen; one whose
+		// provider relays to the guest's loopback (boat: tcp:127.0.0.1:7302)
+		// needs a case of its own.
 		want = "tcp:0.0.0.0:7302"
 	}
 	if want != "" && address != want {
