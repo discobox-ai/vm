@@ -80,6 +80,12 @@ root:
   uses), and the suite checks the files are root's. Answer every one with
   `copyin.Play(root, argv, stdin, stdout, stderr)` under the guest's root,
   before running anything else, as daytona's fake does.
+- A copy over exec needs its tools in the guest, so the driver's base must
+  have them: `tar`, `mkdir`, `chmod`, `mktemp`, `dd`, `wc`, `cat`,
+  `dirname`, `basename` and `rm`, and room in `/var/tmp`. One over
+  `machine.CopyPart` (8 MiB) is staged in parts there, which also needs
+  `find`, `sha256sum` and `mv`. A missing tool fails the copy, the script
+  exiting `machine.CopyMissingTools` and naming it.
 - If your driver calls `machine.StepClock` (after a resume, say), the fake
   sees its `date -u -s`; answer it without setting the host's clock.
   Neither the core nor the suite calls it.
