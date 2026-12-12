@@ -75,10 +75,11 @@ inside the guest.
 A host-process guest runs as you, not root, so act out in Go what needs
 root:
 
-- The core's copy over exec runs `machine.CopyInScript` and
-  `CopyOutScript`, and the suite checks the files are root's. Answer those
-  two with `pkg/machine/copyin`'s `Unpack` and `Out`, as daytona's fake
-  does.
+- The core's copy over exec runs its copy scripts (`machine.CopyInScript`,
+  `CopyOutScript`, and the staged ones a copy over `machine.CopyPart`
+  uses), and the suite checks the files are root's. Answer every one with
+  `copyin.Play(root, argv, stdin, stdout, stderr)` under the guest's root,
+  before running anything else, as daytona's fake does.
 - If your driver calls `machine.StepClock` (after a resume, say), the fake
   sees its `date -u -s`; answer it without setting the host's clock.
   Neither the core nor the suite calls it.

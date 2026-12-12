@@ -1,0 +1,139 @@
+package drivers_test
+
+import (
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+// stubGo is a go command for scripts/test-driver.sh to run: it prints the
+// stage's canned output from $STUB_DIR/<stage> and exits with
+// $STUB_DIR/<stage>.code, the stage told from its -run pattern or package.
+const stubGo = `#!/bin/sh
+case "$*" in
+*TestEveryRemoteDriverIsRegisteredEverywhere*) s=registration ;;
+*TestEveryDriverRefusesWhatItDoesNotDeclare*) s=refusals ;;
+*TestSecrets*) s=definition ;;
+*TestConformanceFakeAPI*) s=fake-api ;;
+*) s=other ;;
+esac
+cat "$STUB_DIR/$s" 2>/dev/null
+exit "$(cat "$STUB_DIR/$s.code" 2>/dev/null || echo 0)"
+`
+
+// TestTestDriverScript runs scripts/test-driver.sh offline against a stub go
+// command, and checks each stage's verdict, the reason it prints and its
+// exit code: the counting a new driver is held to, without a provider.
+func TestTestDriverScript(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("scripts/test-driver.sh is a POSIX sh script")
+	}
+	pass := func(test string) string {
+		return "=== RUN   " + test + "\n--- PASS: " + strings.Split(test, "/")[0] + " (0.00s)\n    --- PASS: " + test + " (0.00s)\nPASS\n"
+	}
+	definition := ""
+	for _, test := range []string{"TestSecrets", "TestSizes", "TestPrivileged", "TestBaseFormat", "TestEveryDriverDecodesItsDefinition"} {
+		definition += pass(test + "/x1")
+	}
+	good := map[string]string{
+		"registration": pass("TestEveryRemoteDriverIsRegisteredEverywhere/x1"),
+		"refusals":     pass("TestEveryDriverRefusesWhatItDoesNotDeclare/x1"),
+		"definition":   definition,
+		"fake-api":     "--- PASS: TestConformanceFakeAPI (1.00s)\n    --- PASS: TestConformanceFakeAPI/boot (0.10s)\n    --- SKIP: TestConformanceFakeAPI/sizes (0.00s)\nok\n",
+	}
+	for _, tc := range []struct {
+		name   string
+		stage  string // the stage whose output replaces the good one
+		output string
+		code   int
+		want   []string // in the script's output
+		reject []string // not in it
+		exit   int
+	}{
+		{name: "every stage passes", want: []string{"registration  ok ", "definition    ok             5 pass", "fake-api      ok             2 pass   1 skip"}, exit: 0},
+		{
+			name: "not registered", stage: "registration",
+			output: "--- PASS: TestEveryRemoteDriverIsRegisteredEverywhere (0.00s)\ntesting: warning: no tests to run\nPASS\n",
+			want:   []string{"registration  not found", "x1 is not a registered driver"}, exit: 1,
+		},
+		{
+			name: "not remote", stage: "registration",
+			output: "    --- SKIP: TestEveryRemoteDriverIsRegisteredEverywhere/x1 (0.00s)\n        registration_test.go:52: x1 sends its key nowhere: not a remote driver\nPASS\n",
+			want:   []string{"registration  skipped", "registration_test.go:52: x1 sends its key nowhere"}, exit: 1,
+		},
+		{
+			name: "a definition test missing", stage: "definition",
+			output: strings.Replace(definition, pass("TestSizes/x1"), "", 1),
+			want:   []string{"definition    ran 4/5"}, exit: 1,
+		},
+		{
+			name: "a build failure", stage: "fake-api", code: 1,
+			output: "# github.com/discobox-ai/vm/pkg/machine/x1\npkg/machine/x1/x1.go:3:9: undefined: nope\nFAIL\tgithub.com/discobox-ai/vm/pkg/machine/x1 [build failed]\nFAIL\n",
+			want:   []string{"fake-api      FAILED         0 pass", "x1.go:3:9: undefined: nope"}, exit: 1,
+		},
+		{
+			name: "a timeout", stage: "fake-api", code: 1,
+			output: "=== RUN   TestConformanceFakeAPI/chatty\n    machinetest.go:10: progress, not the reason\n    --- PASS: TestConformanceFakeAPI/chatty (1.00s)\npanic: test timed out after 3s\n\trunning tests:\n\t\tTestConformanceFakeAPI/slow (3s)\n\ngoroutine 7 [running]:\nmain.slow()\nFAIL\n",
+			want:   []string{"fake-api      FAILED ", "panic: test timed out after 3s", "TestConformanceFakeAPI/slow (3s)"},
+			reject: []string{"progress, not the reason", "goroutine 7"}, exit: 1,
+		},
+		{
+			name: "a failing test", stage: "fake-api", code: 1,
+			output: "    --- FAIL: TestConformanceFakeAPI/boot (0.10s)\n--- FAIL: TestConformanceFakeAPI (1.00s)\nFAIL\n",
+			want:   []string{"fake-api      FAILED ", "--- FAIL: TestConformanceFakeAPI/boot"}, exit: 1,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			bin := filepath.Join(dir, "bin")
+			stub := filepath.Join(dir, "stub")
+			for _, d := range []string{bin, stub} {
+				if err := os.Mkdir(d, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile(filepath.Join(bin, "go"), []byte(stubGo), 0o755); err != nil { //nolint:gosec // G306: the stub must run
+				t.Fatal(err)
+			}
+			for stage, out := range good {
+				code := 0
+				if stage == tc.stage {
+					out, code = tc.output, tc.code
+				}
+				if err := os.WriteFile(filepath.Join(stub, stage), []byte(out), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(stub, stage+".code"), []byte(strconv.Itoa(code)), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cmd := exec.CommandContext(t.Context(), "sh", filepath.Join(repoRoot, "scripts", "test-driver.sh"), "x1") //nolint:gosec // G204: the repository's own script
+			cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "STUB_DIR="+stub, "TEST_DRIVER_LOGS="+filepath.Join(dir, "logs"), "LIVE=")
+			out, err := cmd.CombinedOutput()
+			exit := 0
+			if ee, ok := errors.AsType[*exec.ExitError](err); ok {
+				exit = ee.ExitCode()
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if exit != tc.exit {
+				t.Errorf("exit %d, want %d\n%s", exit, tc.exit, out)
+			}
+			for _, w := range tc.want {
+				if !strings.Contains(string(out), w) {
+					t.Errorf("output lacks %q\n%s", w, out)
+				}
+			}
+			for _, r := range tc.reject {
+				if strings.Contains(string(out), r) {
+					t.Errorf("output holds %q\n%s", r, out)
+				}
+			}
+		})
+	}
+}
