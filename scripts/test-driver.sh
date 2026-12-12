@@ -59,6 +59,14 @@ stage() {
 		verdict="ran nothing"
 	fi
 	report "$label" "$verdict" "$pass" "$skip" "$fail" "$log"
+	# A stage that failed with no failing test says why in its log: a skip's
+	# reason (no key), or the package's own error.
+	if [ "$verdict" != ok ] && [ "$fail" -eq 0 ]; then
+		{
+			grep -hE "^ +[a-z_]+\.go:[0-9]+: " "$log" | sort -u
+			grep -vE '^(FAIL|ok|PASS|---|===)' "$log" | tail -n 2
+		} | sed 's/^ */              /' | awk '!seen[$0]++'
+	fi
 }
 
 # substage runs tests that each have a subtest per registered driver, and
