@@ -177,13 +177,17 @@ func (a *api) ensureSystemd(ctx context.Context, id, name string, fenced bool) e
 
 // halt runs haltScript in the sandbox's guest: systemd killed, then its
 // writes flushed, the data volume's too where data is its mount point, so
-// Archil's stop that follows waits for nothing in the guest.
+// Archil's stop that follows waits for nothing in the guest. haltScript is
+// safe to run again, so a lost connection runs it again.
 func (a *api) halt(ctx context.Context, id, name, data string) error {
 	line := "exec " + quoteAll([]string{"sh", "-c", haltScript, "sh", data})
-	code, _, stderr, err := a.run(ctx, id, line, "/", nil)
-	if err == nil && code != 0 {
-		err = fmt.Errorf("exit %d: %s", code, bytes.TrimSpace(stderr))
-	}
+	err := rerunLost(ctx, func() error {
+		code, _, stderr, err := a.run(ctx, id, line, "/", nil)
+		if err == nil && code != 0 {
+			err = fmt.Errorf("exit %d: %s", code, bytes.TrimSpace(stderr))
+		}
+		return err
+	})
 	if err != nil {
 		return fmt.Errorf("archil: flush %s: %w", name, err)
 	}

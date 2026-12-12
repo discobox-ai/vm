@@ -162,7 +162,14 @@ func (a *api) supervisor(ctx context.Context, id, sub string, options ...string)
 	ctx, cancel := context.WithTimeout(ctx, supervisorWait)
 	defer cancel()
 	line := "exec " + quoteAll(append([]string{"sh", "-c", supervisorScript, "sh", archilClient, sub, systemdService, strconv.Itoa(machine.ReportDetailLimit)}, options...))
-	code, stdout, stderr, err := a.run(ctx, id, line, "/", nil)
+	var code int
+	var stdout, stderr []byte
+	// The supervisor's get, events, and logs only read, so a lost
+	// connection runs them again.
+	err := rerunLost(ctx, func() (err error) {
+		code, stdout, stderr, err = a.run(ctx, id, line, "/", nil)
+		return err
+	})
 	if err != nil {
 		detail.Error = err.Error()
 		return detail, -1

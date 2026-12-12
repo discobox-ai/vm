@@ -40,6 +40,10 @@ const CopyMissingTools = 97
 // with every tool checked first, a fallback that exits it had no sh.
 const copyNoShell = 127
 
+// CopyStageClaimed is the exit status of CopyUnpackScript when it cannot
+// claim the stage: another try's unpack, or a clean, has it.
+const CopyStageClaimed = 96
+
 // copyCheck is the start of both scripts: it checks for the commands in $T,
 // the directories in $P, and the writable directories in $W, and exits
 // CopyMissingTools naming what is missing. A /var/tmp too full for the tar is
@@ -205,7 +209,8 @@ mktemp -d -p /var/tmp disco-vm-copy.XXXXXX`
 ` + copyCheck + `set -C
 cat > "$1/$2" || exit
 sha256sum < "$1/$2"`
-	// CopyUnpackScript claims the stage $1, checks that every file it is
+	// CopyUnpackScript claims the stage $1 (exit CopyStageClaimed where it
+	// cannot), checks that every file it is
 	// given ($3 on, the tries read back right) is in it, feeds them in that
 	// order to CopyInScript for the directory $2, and fails unless cat read
 	// them all (a marker cat's side writes once it has); it removes the
@@ -213,7 +218,7 @@ sha256sum < "$1/$2"`
 	CopyUnpackScript = `T='mv cat rm' P= W=
 ` + copyCheck + `s=$1 d=$2
 shift 2
-mv -- "$s" "$s.unpack" || exit
+mv -- "$s" "$s.unpack" || exit 96
 s=$s.unpack
 unpack() {
 	for f; do
@@ -242,7 +247,8 @@ exit 0`
 // time (CopyPart).
 func copyStaged(ctx context.Context, g Guest, dir string, r io.Reader) (err error) {
 	// killed says an unpack's process was started and killed, its kill
-	// confirmed: the stage it claimed is the clean's to remove.
+	// confirmed, with no earlier try lost: the stage it claimed is the
+	// clean's to remove.
 	killed := false
 	// A stage made by a late try is an empty directory, which a later copy's
 	// sweep removes a day on, so making it again is safe.
@@ -295,11 +301,25 @@ func copyStaged(ctx context.Context, g Guest, dir string, r io.Reader) (err erro
 	// that never ran leaves the stage to the next, and of a late try and
 	// the next only the one whose mv claims the stage acts; the other's mv
 	// fails, which ends the tries. A try whose process was killed has
-	// claimed the stage or never will, so it ends them too.
+	// claimed the stage or never will, so it ends them too. After a try
+	// that failed with ErrUnavailable, which may have run or still run,
+	// only a try whose script claimed the stage and exited speaks for the
+	// copy. Any other end of a later one (the stage found claimed, its own
+	// call failed) keeps the copy ErrUnavailable.
+	var lost error
 	err = copyRetry(ctx, func() error {
-		k, err := copyUnpack(ctx, g, args)
+		k, exited, err := copyUnpack(ctx, g, args)
+		// After a lost try, the claimed stage may be that one's, still in
+		// use: it is left to a later copy's sweep.
+		killed = killed || k && lost == nil
+		unheard := !exited || errors.Is(err, errStageClaimed)
+		switch {
+		case errors.Is(err, ErrUnavailable):
+			lost = err
+		case err != nil && lost != nil && unheard:
+			return final{fmt.Errorf("an earlier unpack may have run, or still run: %w (a later try: %w)", lost, err)}
+		}
 		if k {
-			killed = true
 			return final{err}
 		}
 		return err
@@ -310,20 +330,24 @@ func copyStaged(ctx context.Context, g Guest, dir string, r io.Reader) (err erro
 	return err
 }
 
+// errStageClaimed is CopyUnpackScript exiting CopyStageClaimed.
+var errStageClaimed = errors.New("the copy's stage is claimed, or gone")
+
 // final is an error copyRetry does not try again after.
 type final struct{ err error }
 
 func (f final) Error() string { return f.err.Error() }
 
-// copyUnpack runs the unpack. It reports killed when the unpack's process
+// copyUnpack runs the unpack. It reports exited when the script ran to an
+// exit of its own, which err then is; and killed when the unpack's process
 // started and did not end on its own (ctx ended, or its stream failed), and
 // the driver then confirmed its kill (Process.Close returned nil): the stage
 // it may have claimed is then the copy's to remove. An unpack whose start
 // failed may still run late, and keeps its claim.
-func copyUnpack(ctx context.Context, g Guest, args []string) (killed bool, err error) {
+func copyUnpack(ctx context.Context, g Guest, args []string) (killed, exited bool, err error) {
 	p, err := g.Exec(ctx, CopyScript(CopyUnpackScript, args...))
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	stop := context.AfterFunc(ctx, func() { _ = p.Close() })
 	_ = p.CloseStdin()
@@ -331,15 +355,15 @@ func copyUnpack(ctx context.Context, g Guest, args []string) (killed bool, err e
 	code, err := p.Wait(io.Discard, &stderr)
 	if stop() && err == nil {
 		_ = p.Close()
-		return false, scriptExit(code, &stderr)
+		return false, true, scriptExit(code, &stderr)
 	}
 	if ctx.Err() != nil {
 		err = context.Cause(ctx)
 	}
 	if cerr := p.Close(); cerr != nil {
-		return false, fmt.Errorf("%w: %w", err, cerr)
+		return false, false, fmt.Errorf("%w: %w", err, cerr)
 	}
-	return true, err
+	return true, false, err
 }
 
 // copyPartTo writes b as part i of the copy in stage, a new file every try,
@@ -409,6 +433,8 @@ func scriptExit(code int, stderr *bytes.Buffer) error {
 		return nil
 	case CopyMissingTools:
 		return fmt.Errorf("%s: %w", msg, ErrUnsupported)
+	case CopyStageClaimed:
+		return fmt.Errorf("exit %d: %s: %w", code, msg, errStageClaimed)
 	case copyNoShell:
 		return fmt.Errorf("the guest has no sh, which a copy needs (exit %d: %s): %w", code, msg, ErrUnsupported)
 	}

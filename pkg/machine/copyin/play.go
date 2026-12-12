@@ -133,7 +133,7 @@ func unpackStage(stage, dir string, parts []string, stderr io.Writer) int {
 	claimed := stage + ".unpack"
 	if err := os.Rename(stage, claimed); err != nil {
 		_, _ = io.WriteString(stderr, err.Error())
-		return 1
+		return machine.CopyStageClaimed
 	}
 	defer func() { _ = os.RemoveAll(claimed) }()
 	var readers []io.Reader

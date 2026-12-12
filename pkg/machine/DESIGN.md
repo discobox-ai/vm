@@ -199,14 +199,15 @@ sends its directories as a list that `CopyInScript` makes before `tar -x`
 sees the rest (ADR 26-12-03-849), and writes it 512 KiB at a time
 (`CopyChunk`). A copy in of more than 8 MiB (`CopyPart`) is staged: a
 stdin write that fails can't be sent again, since nothing says whether the
-guest got it, and one 502 from Daytona's gateway failed a 170 MB copy whole
-(Dec 10, 2026). So each 8 MiB part is written by a process of its own to a
+guest got it. So each 8 MiB part is written by a process of its own to a
 new file in a stage in `/var/tmp`, its SHA-256 read back, and a part whose
 process fails with `ErrUnavailable` is written again by a new process to
 another file, up to four tries with a growing wait, as are the stage, the
 unpack of the tries read back right, and a failed copy's clean. The unpack
 and the clean claim the stage by `mv`, since a call answered 502 may still
-run; a killed unpack's claimed stage is the clean's to remove. It needs
+run; a killed unpack's claimed stage is the clean's to remove, unless an
+earlier try was lost and may still read it. After one, a retry that ran no
+unpack (`CopyStageClaimed`) keeps `ErrUnavailable`. It needs
 `find`, `sha256sum`, `mv`, and room for the copy in `/var/tmp` (ADR
 26-12-11-517). A copy out runs `CopyOutScript`, which tars the path into an
 unlinked file in `/var/tmp` and answers each count the host asks for with
@@ -330,7 +331,8 @@ not issue for the pool; `disco-vm key revoke` refuses an ID it does not
 list, so a typo never reads as revoked. A provider's refusal of a key is
 `ErrUnauthorized`. A call that the provider's service, or the gateway in
 front of it, answers as unable to serve for now (HTTP 502, 503, or 504) is
-`ErrUnavailable`, so a caller waits it out as it would a network fault and
+`ErrUnavailable`, as is a guest operation cut off before the provider said
+how it ended (archil), so a caller waits it out as a network fault and
 never takes it for a refusal (archil, daytona, and boxd's API-key exchange,
 its one HTTP call; boxd's gRPC calls say so in their own code, `Unavailable`,
 which its guest also answers while it is not reachable yet).

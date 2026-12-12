@@ -145,10 +145,16 @@ func (m *guestMachine) CopyFrom(context.Context, string) (io.ReadCloser, error) 
 
 func (m *guestMachine) Info(ctx context.Context) (machine.GuestInfo, error) {
 	var out, stderr bytes.Buffer
-	code, err := machine.Run(ctx, m, script(infoScript), nil, &out, &stderr)
-	if err == nil && code != 0 {
-		err = fmt.Errorf("exit %d: %s", code, bytes.TrimSpace(stderr.Bytes()))
-	}
+	// infoScript only reads, so a lost connection runs it again.
+	err := rerunLost(ctx, func() error {
+		out.Reset()
+		stderr.Reset()
+		code, err := machine.Run(ctx, m, script(infoScript), nil, &out, &stderr)
+		if err == nil && code != 0 {
+			err = fmt.Errorf("exit %d: %s", code, bytes.TrimSpace(stderr.Bytes()))
+		}
+		return err
+	})
 	if err != nil {
 		return machine.GuestInfo{}, fmt.Errorf("archil: info: %w", err)
 	}

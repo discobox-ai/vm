@@ -111,24 +111,94 @@ type heldOutput struct {
 // but enterScript's own output comes before the marker, and that is short.
 const enterHoldLimit = 64 << 10
 
-// dialProcess opens the sandbox's process API.
+// Archil refuses, now and then, the handshake of a URL it has just signed
+// (vm#345), and loses a connection before its process's exit.
+const (
+	// dialTries is how many signed URLs one dial of the process API tries.
+	dialTries = 4
+	// lostTries is how many times an operation that changes nothing by
+	// running again (rerunLost) runs while its connection is lost.
+	lostTries = 3
+	// retryBackoff is the wait after the first failed try, and each later
+	// wait is that much longer.
+	retryBackoff = 200 * time.Millisecond
+)
+
+// errConnectionLost is a process, or its start, whose connection ended before
+// Archil answered how it ended: it may have run, in part or whole, or still be
+// running. It is machine.ErrUnavailable, so no caller takes it for a command
+// that failed.
+var errConnectionLost = fmt.Errorf("the connection was lost, so what was asked may or may not have been done: %w", machine.ErrUnavailable)
+
+// lost is err, a failed read or write of a process connection, as
+// errConnectionLost. One that failed because ctx ended stays ctx's.
+func lost(ctx context.Context, err error) error {
+	if ctx.Err() != nil {
+		return err
+	}
+	return fmt.Errorf("%w: %w", errConnectionLost, err)
+}
+
+// backoff waits after try tries have failed, or until ctx ends.
+func backoff(ctx context.Context, try int) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(time.Duration(try) * retryBackoff):
+		return nil
+	}
+}
+
+// rerunLost runs op again, up to lostTries times in all, while its connection
+// is lost. Only for an op that is safe to run again though an earlier try of
+// it ran, or still runs.
+func rerunLost(ctx context.Context, op func() error) error {
+	for try := 1; ; try++ {
+		err := op()
+		if try == lostTries || !errors.Is(err, errConnectionLost) || backoff(ctx, try) != nil {
+			return err
+		}
+	}
+}
+
+// dialProcess opens the sandbox's process API. A URL whose handshake is
+// answered 401 or 404 is signed again and dialed, dialTries times at most:
+// the key is not what was refused, since the same key just signed the URL
+// (a refused key fails there, as machine.ErrUnauthorized). Nothing has been
+// sent on a connection that was never made, so this is safe for any process.
 func (a *api) dialProcess(ctx context.Context, sandbox string) (*websocket.Conn, error) {
-	u, err := a.connection(ctx, sandbox)
-	if err != nil {
-		return nil, err
+	for try := 1; ; try++ {
+		u, err := a.connection(ctx, sandbox)
+		if err != nil {
+			return nil, err
+		}
+		started := time.Now()
+		conn, resp, err := websocket.Dial(ctx, u, &websocket.DialOptions{HTTPClient: &http.Client{Transport: a.http.Transport}})
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
+		if err == nil {
+			conn.SetReadLimit(-1)
+			return conn, nil
+		}
+		status := 0
+		if resp != nil {
+			status = resp.StatusCode
+		}
+		refused := status == http.StatusUnauthorized || status == http.StatusNotFound
+		if !refused && !unavailable(status) {
+			return nil, fmt.Errorf("archil: the process API of %s: %w", sandbox, err)
+		}
+		err = fmt.Errorf("archil: the process API of %s: %w: %w", sandbox, machine.ErrUnavailable, err)
+		if !refused || try == dialTries {
+			return nil, err
+		}
+		// A refusal a retry gets past is still one to tell Archil of.
+		machine.DebugCall(started, err, "archil dial %s try %d", sandbox, try)
+		if cerr := backoff(ctx, try); cerr != nil {
+			return nil, fmt.Errorf("%w, after %w", cerr, err)
+		}
 	}
-	conn, resp, err := websocket.Dial(ctx, u, &websocket.DialOptions{HTTPClient: &http.Client{Transport: a.http.Transport}})
-	if resp != nil && resp.Body != nil {
-		_ = resp.Body.Close()
-	}
-	if err != nil && resp != nil && unavailable(resp.StatusCode) {
-		return nil, fmt.Errorf("archil: the process API of %s: %w: %w", sandbox, machine.ErrUnavailable, err)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("archil: the process API of %s: %w", sandbox, err)
-	}
-	conn.SetReadLimit(-1)
-	return conn, nil
 }
 
 // startProcess starts command in the sandbox, run by its shell, with pipes:
@@ -164,13 +234,13 @@ func (a *api) startProcess(ctx context.Context, sandbox, command, cwd string, en
 	}
 	if err := conn.Write(ctx, websocket.MessageText, req); err != nil {
 		_ = conn.CloseNow()
-		return nil, fmt.Errorf("archil: start a process: %w", err)
+		return nil, fmt.Errorf("archil: start a process: %w", lost(ctx, err))
 	}
 	for {
 		typ, data, err := conn.Read(ctx)
 		if err != nil {
 			_ = conn.CloseNow()
-			return nil, fmt.Errorf("archil: start a process: %w", err)
+			return nil, fmt.Errorf("archil: start a process: %w", lost(ctx, err))
 		}
 		if typ != websocket.MessageText {
 			continue
@@ -206,6 +276,10 @@ func (p *process) read() {
 	for {
 		typ, data, err := p.conn.Read(context.Background())
 		if err != nil {
+			// A process this side killed lost nothing: the kill closed it.
+			if !p.killed.Load() {
+				err = fmt.Errorf("%w: %w", errConnectionLost, err)
+			}
 			p.err = fmt.Errorf("archil: process %s: the connection ended before it exited: %w", p.id, err)
 			return
 		}
@@ -389,11 +463,11 @@ func (p *process) control(ctx context.Context, req map[string]any, want string) 
 		return err
 	}
 	if err := conn.Write(ctx, websocket.MessageText, raw); err != nil {
-		return err
+		return lost(ctx, err)
 	}
 	_, data, err := conn.Read(ctx)
 	if err != nil {
-		return err
+		return lost(ctx, err)
 	}
 	var ev event
 	if err := json.Unmarshal(data, &ev); err != nil {
