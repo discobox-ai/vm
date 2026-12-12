@@ -712,6 +712,51 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 		}
 	})
 
+	// A fence set on a running instance (SetEgress), to a list and then to
+	// nothing where the driver holds each, is returned and reported as set;
+	// the instance keeps its ID, stays running, and its guest still
+	// answers; and the last fence set is kept once it stops. A driver
+	// refuses a fence it does not hold (pkg/machine/drivers' refusals).
+	t.Run("a-fence-set-in-place", func(t *testing.T) {
+		var fences []machine.Egress
+		for _, e := range []machine.Egress{{Allow: []string{"example.com"}}, {}} {
+			if caps.Fences(&e) {
+				fences = append(fences, e)
+			}
+		}
+		if len(fences) == 0 {
+			t.Skip("the driver holds no fence")
+		}
+		inst := create(t, start)
+		m := boot(t, inst)
+		reads := func(e machine.Egress, when string) {
+			t.Helper()
+			got, err := driver.Instance(ctx, inst.Name)
+			if err != nil || got.Egress == nil || !slices.Equal(got.Egress.Allow, e.Allow) {
+				t.Fatalf("an instance fenced in place to %q reports %+v %s: %v", e.Allow, got.Egress, when, err)
+			}
+			if got.ID != inst.ID {
+				t.Fatalf("an instance fenced in place to %q is %s %s, was %s", e.Allow, got.ID, when, inst.ID)
+			}
+		}
+		for _, e := range fences {
+			got, err := driver.SetEgress(ctx, inst, e)
+			if err != nil {
+				t.Fatalf("fence a running instance to %q: %v", e.Allow, err)
+			}
+			if !slices.Equal(got.Allow, e.Allow) || got.CloseDNS != e.CloseDNS {
+				t.Fatalf("fence a running instance to %q: read back %+v", e.Allow, got)
+			}
+			reads(e, "while it runs")
+			wantState(t, driver, inst, machine.StateRunning, fmt.Sprintf("fenced in place to %q", e.Allow))
+			if _, err := m.Info(ctx); err != nil {
+				t.Fatalf("the guest of an instance fenced in place to %q: %v", e.Allow, err)
+			}
+		}
+		shutdown(t, m)
+		reads(fences[len(fences)-1], "once it stops")
+	})
+
 	// A fence that closes DNS, to an allowed host, is reported so, and,
 	// from inside the guest, no name resolves: neither through the guest's
 	// resolver, nor at any resolver its resolv.conf names, nor at 8.8.8.8 or
