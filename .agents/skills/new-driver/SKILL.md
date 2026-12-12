@@ -127,15 +127,25 @@ URLs running and stopped), but not to a driver's own: give it a case of its
 own when it needs one.
 
 `TestConformance` removes what it made and fails if anything of its run
-is left. `internal/e2e` removes every VM in its pool at the end but doesn't
-fail if one stays. So after every live run, and after an interrupted one,
-list both pools (or `DISCO_VM_E2E_POOL`'s, if set) and remove what's left.
-The conformance suite also makes VMs in pools named `conformance-<run>`
-for its across-pools and members cases; an interrupted run can leave those
-too.
+is left, but an interrupted run (Ctrl-C, a timeout) skips that sweep. Its
+VMs are named `conformance-<run>-<n>` in pool `conformance`, and it also
+makes pools `conformance-<run>` (across-pools) and `conformance-<run>-m`
+(members). Take `<run>`, eight hex digits, from a leftover VM's name, or
+from the stage's log with `grep -o 'conformance-[0-9a-f]\{8\}'`.
+
+`internal/e2e` doesn't fail on leftovers either way. Without
+`DISCO_VM_E2E_ROOT` it removes every VM in its pool (`e2e`, or
+`DISCO_VM_E2E_POOL`) at the end. With a root it removes nothing at the end:
+the next run removes its own names at the start, and keeps `e2e-base` on
+purpose, to reuse it. That one is not a leftover; don't remove it.
+
+So after every live run, and after an interrupted one, list the pools and
+remove what's left:
 
 ```bash
 disco-vm --driver <name> --pool conformance ls -a
+disco-vm --driver <name> --pool conformance-<run> ls -a
+disco-vm --driver <name> --pool conformance-<run>-m ls -a
 disco-vm --driver <name> --pool e2e ls -a
 disco-vm --driver <name> --pool <pool> rm -f <vm>
 ```
