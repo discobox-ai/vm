@@ -37,10 +37,11 @@ func TestConformance(t *testing.T) {
 		Size: func(ctx context.Context, inst machine.Instance) (int, uint64, error) {
 			return launchedSize(ctx, driver, inst)
 		},
-		Timeout:    5 * time.Minute,
-		ScratchDir: "/var/tmp",
-		GuestAgent: "/run/disco-vm/disco-vm",
-		PowerOff:   []string{"systemctl", "poweroff"},
+		Timeout:       5 * time.Minute,
+		ScratchDir:    "/var/tmp",
+		GuestAgent:    "/run/disco-vm/disco-vm",
+		SkipSetEgress: "a local VM's network is set at boot: SetEgress refuses on a running one",
+		PowerOff:      []string{"systemctl", "poweroff"},
 		Pool: func(pool string) machine.Driver {
 			d, err := driver.InPool(pool)
 			if err != nil {
