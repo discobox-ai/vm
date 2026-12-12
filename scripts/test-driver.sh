@@ -42,6 +42,17 @@ report() {
 	case $2 in ok) ;; *) failed=1 ;; esac
 }
 
+# why prints, for a stage that failed with no failing test, the reason in
+# its log: a skip's (no key), or the package's own error (a build failure).
+why() {
+	if [ "$1" != ok ] && [ "$2" -eq 0 ]; then
+		{
+			grep -hE "^ +[a-z_]+\.go:[0-9]+: " "$3" | sort -u
+			grep -vE '^(FAIL|ok|PASS|---|===)' "$3" | tail -n 2
+		} | sed 's/^ */              /' | awk '!seen[$0]++'
+	fi
+}
+
 # stage runs a whole test package or test, and counts every test in it.
 stage() {
 	label=$1
@@ -59,14 +70,7 @@ stage() {
 		verdict="ran nothing"
 	fi
 	report "$label" "$verdict" "$pass" "$skip" "$fail" "$log"
-	# A stage that failed with no failing test says why in its log: a skip's
-	# reason (no key), or the package's own error.
-	if [ "$verdict" != ok ] && [ "$fail" -eq 0 ]; then
-		{
-			grep -hE "^ +[a-z_]+\.go:[0-9]+: " "$log" | sort -u
-			grep -vE '^(FAIL|ok|PASS|---|===)' "$log" | tail -n 2
-		} | sed 's/^ */              /' | awk '!seen[$0]++'
-	fi
+	why "$verdict" "$fail" "$log"
 }
 
 # substage runs tests that each have a subtest per registered driver, and
@@ -98,6 +102,7 @@ substage() {
 	case $verdict in
 	"not found") echo "              $name is not a registered driver: add its blank import to pkg/machine/drivers/drivers.go" ;;
 	skipped) grep -hE "^ +[a-z_]+\.go:[0-9]+: " "$log" | sort -u | sed 's/^ */              /' ;;
+	FAILED) why "$verdict" "$fail" "$log" ;;
 	esac
 }
 

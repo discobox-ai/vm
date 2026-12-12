@@ -132,10 +132,16 @@ func TestPrivileged(t *testing.T) {
 // kernel, an initrd, a root), not a container image; boxd's is boxd's own
 // image name; fake's a name; hcs takes none.
 func TestBaseFormat(t *testing.T) {
+	// Every driver is listed, "" for one that takes no base format.
 	want := map[string]machine.ImageFormat{
 		"archil":  machine.OCIImage,
+		"boxd":    "",
 		"daytona": machine.OCIImage,
 		"docker":  machine.OCIImage,
+		"fake":    "",
+		"hcs":     "",
+		"libkrun": "",
+		"vz":      "",
 	}
 	for _, name := range machine.Names() {
 		if name == testDriver {
@@ -150,8 +156,12 @@ func TestBaseFormat(t *testing.T) {
 			if def.TakesBase() {
 				got = def.Base.Format
 			}
-			if got != want[name] {
-				t.Errorf("%s's base has format %q, want %q", name, got, want[name])
+			w, ok := want[name]
+			if !ok {
+				t.Fatalf("%s is not in the list", name)
+			}
+			if got != w {
+				t.Errorf("%s's base has format %q, want %q", name, got, w)
 			}
 		})
 	}

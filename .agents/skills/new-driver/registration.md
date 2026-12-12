@@ -10,15 +10,17 @@ the `pkg/machine` tables. The rest are on you and the reviewer.
 
 - `pkg/machine/drivers/drivers.go`: a blank import. The driver's `init()`
   calls `machine.Register`. **Checked**: an unregistered name is "not
-  found" in every stage.
+  found" in the registration, refusals and definition stages.
 - `pkg/machine/drivers/refusals_test.go`: covered for every registered
   driver (the refusals stage). Add the name to `bootsLookUpFirst` only if
   its `Boot` reads the VM before refusing a window.
 - `pkg/machine/secret_test.go`: `TestSecrets` (**checked**, definition
   stage) and a `TestSecretSends` case (**checked**, registration stage).
 - `pkg/machine/config_test.go`: `TestPrivileged` and `TestBaseFormat`
-  (**checked**, definition stage).
-- `pkg/machine/sizes_test.go`: `TestSizes` (**checked**, definition stage).
+  (**checked**, definition stage). Every driver is listed in both, with
+  `""` in `TestBaseFormat` for one that takes no base format.
+- `pkg/machine/sizes_test.go`: `TestSizes` (**checked**, definition stage;
+  every driver is listed, `false` for one that doesn't size a machine).
 - `internal/e2e/e2e_test.go`: nothing, while the generic target
   (`DISCO_VM_E2E_REMOTE=1`) fits. Otherwise the driver's guest layout in
   the `target` switch, and its cases in `TestURL` and the service file's
@@ -34,11 +36,13 @@ the `pkg/machine` tables. The rest are on you and the reviewer.
 
 - `Taskfile.yml`: a `test:<name>` task whose precondition checks the key,
   and whose e2e step sets `DISCO_VM_E2E_REMOTE=1` if it uses the generic
-  target. **Checked**: the task, and a precondition naming the key's env.
+  target. **Checked**: the task, and a precondition naming the key's env
+  (`$KEY` or `${KEY}`).
 - `docs/drivers/<name>.md` (**checked**), and a row in
   `docs/drivers/remote.md`'s run table (**checked**).
-- The root `DESIGN.md`: the proof table's column (**checked**), the driver
-  doc list (**checked**), and where its state is kept.
+- The root `DESIGN.md`: the proof table's column (**checked**), a link to
+  `docs/drivers/<name>.md` in the driver doc list (**checked**), and where
+  its state is kept.
 - `pkg/machine/DESIGN.md`: the capability table's column (**checked**) and
   the design notes link.
 - `README.md` (**checked**: links `docs/drivers/<name>.md`) and `AGENTS.md`

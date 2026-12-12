@@ -64,13 +64,16 @@ func TestEveryRemoteDriverIsRegisteredEverywhere(t *testing.T) {
 			if _, err := os.Stat(filepath.Join(repoRoot, "docs/drivers", name+".md")); err != nil {
 				t.Errorf("no brief: docs/drivers/%s.md", name)
 			}
-			if !strings.Contains(design, "docs/drivers/"+name+".md") {
+			if !strings.Contains(design, "](docs/drivers/"+name+".md)") {
 				t.Errorf("DESIGN.md doesn't link docs/drivers/%s.md", name)
 			}
-			task := regexp.MustCompile(`(?ms)^  test:` + regexp.QuoteMeta(name) + `:\s*$(.*?)^  \S`).FindStringSubmatch(taskfile)
+			// The task runs to the next task, or to the end of the file.
+			task := regexp.MustCompile(`(?ms)^  test:` + regexp.QuoteMeta(name) + `:\s*$(.*?)(?:^  \S|\z)`).FindStringSubmatch(taskfile)
 			if task == nil {
 				t.Errorf("Taskfile.yml has no test:%s task", name)
-			} else if !strings.Contains(task[1], "preconditions:") || !slices.ContainsFunc(env, func(e string) bool { return strings.Contains(task[1], "${"+e+"}") }) {
+			} else if pre := preconditions(task[1]); !slices.ContainsFunc(env, func(e string) bool {
+				return strings.Contains(pre, "${"+e+"}") || regexp.MustCompile(`\$`+regexp.QuoteMeta(e)+`\b`).MatchString(pre)
+			}) {
 				t.Errorf("Taskfile.yml's test:%s has no precondition on its key (%v)", name, env)
 			}
 			if !regexp.MustCompile(`(?m)^\| \| fake .*\| ` + regexp.QuoteMeta(name) + ` \|`).MatchString(design) {
@@ -102,6 +105,27 @@ func TestEveryRemoteDriverIsRegisteredEverywhere(t *testing.T) {
 			}
 		})
 	}
+}
+
+// preconditions is a task's preconditions block: its lines below
+// "preconditions:" more indented than it.
+func preconditions(task string) string {
+	lines := strings.Split(task, "\n")
+	for i, l := range lines {
+		if strings.TrimSpace(l) != "preconditions:" {
+			continue
+		}
+		indent := len(l) - len(strings.TrimLeft(l, " "))
+		var b strings.Builder
+		for _, m := range lines[i+1:] {
+			if strings.TrimSpace(m) != "" && len(m)-len(strings.TrimLeft(m, " ")) <= indent {
+				break
+			}
+			b.WriteString(m + "\n")
+		}
+		return b.String()
+	}
+	return ""
 }
 
 // testFuncs is the top-level test functions declared in a package's
