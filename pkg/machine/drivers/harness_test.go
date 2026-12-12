@@ -66,7 +66,11 @@ func TestTestDriverScript(t *testing.T) {
 		want   []string // in the script's output
 		reject []string // not in it
 		exit   int
+		// fromRoot runs it as scripts/test-driver.sh from the repository's
+		// root, the relative path a CDPATH would capture.
+		fromRoot bool
 	}{
+		{name: "run as scripts/test-driver.sh, with a CDPATH", fromRoot: true, want: []string{"registration  ok "}, exit: 0},
 		{name: "every stage passes", want: []string{"registration  ok ", "definition    ok             5 pass", "fake-api      ok             2 pass   1 skip"}, exit: 0},
 		{
 			name: "not registered", stage: "registration",
@@ -137,10 +141,23 @@ func TestTestDriverScript(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(logs, "e2e.log"), []byte("--- PASS: TestOld (0.00s)\n"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			// Run from outside the repository: the script finds its own root.
+			// A CDPATH with a scripts directory of its own must not move the
+			// script's cd.
+			decoy := filepath.Join(dir, "decoy")
+			if err := os.MkdirAll(filepath.Join(decoy, "scripts"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			// Run from outside the repository: the script finds its own root,
+			// and the relative log directory stays the caller's.
 			cmd := exec.CommandContext(t.Context(), "sh", script, "x1") //nolint:gosec // G204: the repository's own script
 			cmd.Dir = dir
-			cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "STUB_DIR="+stub, "TEST_DRIVER_LOGS="+logs, "LIVE=")
+			logsEnv := "logs"
+			if tc.fromRoot {
+				cmd = exec.CommandContext(t.Context(), "sh", filepath.Join("scripts", "test-driver.sh"), "x1") //nolint:gosec // G204: the repository's own script
+				cmd.Dir = filepath.Dir(filepath.Dir(script))
+				logsEnv = logs
+			}
+			cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "STUB_DIR="+stub, "TEST_DRIVER_LOGS="+logsEnv, "CDPATH="+decoy, "LIVE=")
 			out, err := cmd.CombinedOutput()
 			exit := 0
 			if ee, ok := errors.AsType[*exec.ExitError](err); ok {
@@ -163,6 +180,9 @@ func TestTestDriverScript(t *testing.T) {
 			}
 			if _, err := os.Stat(filepath.Join(logs, "e2e.log")); !os.IsNotExist(err) {
 				t.Errorf("an earlier run's e2e.log is still in the logs: %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(logs, "registration.log")); err != nil {
+				t.Errorf("the relative log directory has no registration.log: %v", err)
 			}
 		})
 	}

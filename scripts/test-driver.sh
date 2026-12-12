@@ -28,8 +28,17 @@ name=$1
 case $name in
 '' | *[!abcdefghijklmnopqrstuvwxyz0123456789]*) echo "$0: a driver name is lowercase letters and digits: $name" >&2; exit 2 ;;
 esac
-# Every path below is the repository's, wherever this is run from.
-cd "$(dirname "$0")/.." || exit 2
+# A relative TEST_DRIVER_LOGS is the caller's, so it is made absolute first.
+case ${TEST_DRIVER_LOGS:-} in
+'' | /*) ;;
+*) TEST_DRIVER_LOGS=$PWD/$TEST_DRIVER_LOGS ;;
+esac
+# Every path below is the repository's, wherever this is run from. CDPATH
+# would send a relative cd elsewhere, and print where.
+if ! CDPATH='' cd -- "$(dirname -- "$0")/.." >/dev/null || [ ! -f go.mod ]; then
+	echo "$0: not in the repository's scripts directory: run it as scripts/test-driver.sh" >&2
+	exit 2
+fi
 logs=${TEST_DRIVER_LOGS:-$(mktemp -d "${TMPDIR:-/tmp}/test-driver-$name.XXXXXX")}
 if [ -z "$logs" ] || ! mkdir -p "$logs"; then
 	echo "$0: no directory for the logs: ${logs:-mktemp failed}" >&2

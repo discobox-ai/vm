@@ -20,8 +20,9 @@ Work in this order. Each step ends with something you can check.
   or put it in a file in the repo.
 - The key is for an account or project that holds nothing else. A new
   driver's pool filter is untested until it runs live, and `internal/e2e`
-  removes every VM its pool lists at the end, so a wrong filter on a shared
-  account removes other people's sandboxes.
+  (without `DISCO_VM_E2E_ROOT`, as the harness runs it) removes every VM
+  its pool lists after each test, so a wrong filter on a shared account
+  removes other people's sandboxes.
 - Read `pkg/machine/machine.go` (`Driver`, `Capabilities`, the sentinel
   errors), `docs/drivers/remote.md`, and one reference driver end to end:
   `pkg/machine/daytona`, a REST provider whose guest is reached through the
@@ -149,13 +150,19 @@ Fix the driver until they pass. Don't weaken a test to pass it.
 
 ## 6. Run the harness live
 
-Before the first live run, list a pool nothing has used and stop if
-anything comes back: a driver that lists outside its pool would let
-`internal/e2e`'s cleanup remove what isn't its own.
+Before the first live run, check that the driver lists only its own pool: a
+driver that lists outside it would let `internal/e2e`'s cleanup remove what
+isn't its own. Make one VM in a pool, list another, and stop if that lists
+any row below the header:
 
 ```bash
 set -a && . ~/.<name>.env && set +a
-go run ./cmd/disco-vm --driver <name> --pool probe-$(date +%s) ls -a   # must list nothing
+go build -o build/disco-vm ./cmd/disco-vm
+p=probe-$(date +%s)
+build/disco-vm --driver <name> --pool $p-a create p
+build/disco-vm --driver <name> --pool $p-b ls -a   # the header only
+build/disco-vm --driver <name> --pool $p-a ls -a   # the header and p
+build/disco-vm --driver <name> --pool $p-a rm -f p
 ```
 
 Then:
@@ -177,10 +184,10 @@ made from. It is held to the remote drivers' checks (the service file's
 `tcp:0.0.0.0:7302`, an https ingress URL, a pool URL that is the ingress URL
 unless the token is in the URL, and with a lasting URL the same URLs running
 and stopped), but not to a driver's own: give it a case of its own when it
-needs one, such as a provider with a separate URL for peers. A provider that relays its URL to the guest's
-loopback has `tcp:127.0.0.1:7302` in its service file, which the generic
-target, wanting `tcp:0.0.0.0:7302`, fails until the driver has its own
-case.
+needs one, such as a provider with a separate URL for peers. A provider
+that relays its URL to the guest's loopback has `tcp:127.0.0.1:7302` in its
+service file, which the generic target, wanting `tcp:0.0.0.0:7302`, fails
+until the driver has its own case.
 
 `TestConformance` removes what it made and fails if anything of its run
 is left, but an interrupted run (Ctrl-C, a timeout) skips that sweep. Its

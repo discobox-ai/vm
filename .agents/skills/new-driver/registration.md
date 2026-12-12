@@ -1,8 +1,8 @@
 # Where a driver is registered
 
-Don't name a driver after a task that exists (`driver`, `agent`, `e2e` and
-the others under `test:` in `Taskfile.yml`): its `test:<name>` task would
-collide, and some checks below would pass on the other task's lines.
+Don't name a driver after a task that exists under `test:` in
+`Taskfile.yml` (`driver` and `agent` are not drivers): its `test:<name>` task
+would collide, and some checks below would pass on the other task's lines.
 
 Outside its own package, a new driver appears in these places. Those
 marked **checked** fail the harness (`go tool task test:driver`) when
