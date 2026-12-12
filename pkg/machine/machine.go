@@ -1101,7 +1101,8 @@ type Driver interface {
 	// RevokeKey revokes a key the driver issued for this pool (by its
 	// ID), so it works no more. One already gone is not an error; one the
 	// driver did not issue for this pool is refused. A driver with no
-	// keys returns ErrNoKey.
+	// keys returns ErrNoKey, or ErrCannotIssue where its provider cannot
+	// make one, as IssueKey does.
 	RevokeKey(ctx context.Context, key Key) error
 
 	// RevokeCredential revokes the credential whose Credential.ID is id, one
