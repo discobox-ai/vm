@@ -715,8 +715,10 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 	// A fence set on a running instance (SetEgress), to a list and then to
 	// nothing where the driver holds each, is returned and reported as set;
 	// the instance keeps its ID, stays running, and its guest still
-	// answers; and the last fence set is kept once it stops. A driver
-	// refuses a fence it does not hold (pkg/machine/drivers' refusals).
+	// answers; and the last fence set is kept once it stops. A driver that
+	// sets no fence in place refuses the first with ErrUnsupported and
+	// changes nothing; one refuses a fence it does not hold
+	// (pkg/machine/drivers' refusals).
 	t.Run("a-fence-set-in-place", func(t *testing.T) {
 		var fences []machine.Egress
 		for _, e := range []machine.Egress{{Allow: []string{"example.com"}}, {}} {
@@ -739,8 +741,19 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 				t.Fatalf("an instance fenced in place to %q is %s %s, was %s", e.Allow, got.ID, when, inst.ID)
 			}
 		}
-		for _, e := range fences {
+		for i, e := range fences {
 			got, err := driver.SetEgress(ctx, inst, e)
+			if i == 0 && errors.Is(err, machine.ErrUnsupported) {
+				// A fence held at create may not be settable in place
+				// (libkrun's none is no network device). The refusal
+				// changes nothing.
+				if read, err := driver.Instance(ctx, inst.Name); err != nil || read.Egress != nil {
+					t.Fatalf("an instance whose fence was refused in place reports %+v: %v, want no fence", read.Egress, err)
+				}
+				wantState(t, driver, inst, machine.StateRunning, "after a fence refused in place")
+				shutdown(t, m)
+				t.Skip("the driver sets no fence in place")
+			}
 			if err != nil {
 				t.Fatalf("fence a running instance to %q: %v", e.Allow, err)
 			}
