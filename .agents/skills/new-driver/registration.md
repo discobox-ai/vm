@@ -16,8 +16,9 @@ the `pkg/machine` tables. The rest are on you and the reviewer.
   its `Boot` reads the VM before refusing a window.
 - `pkg/machine/secret_test.go`: `TestSecrets` (**checked**, definition
   stage) and a `TestSecretSends` case (**checked**, registration stage).
-  The check looks for the case's opening, `{"<name>", ` followed by its
-  configuration, as daytona's cases are written.
+  The check looks for the case's opening, `{"<name>", ` and then a
+  backtick: the configuration is a raw-string literal, as in daytona's
+  cases. A case written with `"..."` fails with "has no case".
 - `pkg/machine/config_test.go`: `TestPrivileged` and `TestBaseFormat`
   (**checked**, definition stage). Every driver is listed in both, with
   `""` in `TestBaseFormat` for one that takes no base format.
