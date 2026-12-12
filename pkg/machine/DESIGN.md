@@ -398,17 +398,9 @@ neither the pool nor its host is refused, and a driver that mints none is
 `ErrUnsupported`. daytona is the exception: Daytona revokes no single signed
 URL and the driver revokes none at a commit, so its credentials carry no ID,
 `RevokeCredential` is `ErrUnsupported`, and a commit gives the VM a new
-sandbox, which an old URL does not name. Token life stays fixed. boat goes further
-(`URLs.Shared`, ADR 26-12-08-916): Boat mints one token per hosted port,
-for every caller, so `Service` gives the service's own credential, the same
-at every call, with no ID and no expiry (`Expires` zero, which `disco-vm
-url --credential` prints as `never`); only a destroy or a commit, which
-delete the sandbox, retire it. `machinetest` checks that shape in place of
-a new, finite credential per call. Boat's edge trades the token in the URL
-for a cookie, with a redirect that drops the token, and answers `404`
-rather than `401` for a wrong one, so `machinetest`'s GETs keep their
-redirects' cookies, each GET its own, and a driver's conformance run names
-its edge's refusal (`Config.URLRefusalStatus`).
+sandbox, which an old URL does not name. Token life stays fixed. boat's
+credential is the service's own (`URLs.Shared`: the same at every call, no
+ID, no expiry; ADR 26-12-08-916), as [boat/DESIGN.md](boat/DESIGN.md) says.
 
 ## The VM root holds its workspace
 
