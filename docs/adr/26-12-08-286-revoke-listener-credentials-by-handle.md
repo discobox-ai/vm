@@ -1,6 +1,6 @@
 # 26-12-08-286 — Revoke one listener credential by its handle
 
-- **Status**: Accepted
+- **Status**: Accepted (a credential revocable alone by its handle superseded for Boat by [26-12-08-916](26-12-08-916-a-boat-vm-is-a-sandbox-its-labels-name-and-its-guest-is-reached-over-ssh.md) §8)
 - **Date**: 2026-12-08
 - Accepted with #287
 

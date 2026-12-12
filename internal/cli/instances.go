@@ -429,16 +429,16 @@ func urlCommand(g *globals) *cobra.Command {
 				// A token in the URL is printed with it already; there is
 				// no header to send.
 				if u.Credential.InURL() {
-					fmt.Printf("(in the URL)\n%s\n", u.Credential.Expires.UTC().Format(time.RFC3339))
+					fmt.Printf("(in the URL)\n%s\n", expiry(u.Credential))
 				} else {
-					fmt.Printf("%s: %s\n%s\n", u.Credential.Header, u.Credential.Token, u.Credential.Expires.UTC().Format(time.RFC3339))
+					fmt.Printf("%s: %s\n%s\n", u.Credential.Header, u.Credential.Token, expiry(u.Credential))
 				}
 			}
 			return nil
 		},
 	}
 	cmd.Flags().StringVar(&scope, "scope", string(machine.URLIngress), "the URL's audience: ingress (you) or pool (the instance's peers)")
-	cmd.Flags().BoolVar(&credential, "credential", false, "also print the credential the URL answers, where the driver mints one, as HEADER: TOKEN (or \"(in the URL)\" where the URL holds it), then when it expires")
+	cmd.Flags().BoolVar(&credential, "credential", false, "also print the credential the URL answers, where the driver mints one, as HEADER: TOKEN (or \"(in the URL)\" where the URL holds it), then when it expires (\"never\" for a token with no expiry)")
 	return cmd
 }
 
@@ -479,7 +479,7 @@ func reachCommand(g *globals) *cobra.Command {
 				fmt.Println("tls: terminated on the path")
 			}
 			if credential && r.Credential != nil {
-				fmt.Printf("%s: %s\n%s\n", r.Credential.Header, r.Credential.Token, r.Credential.Expires.UTC().Format(time.RFC3339))
+				fmt.Printf("%s: %s\n%s\n", r.Credential.Header, r.Credential.Token, expiry(r.Credential))
 			}
 			return nil
 		},
@@ -696,4 +696,13 @@ func parseURLRequests(values []string) (machine.URLRequests, error) {
 		seen[scope] = true
 	}
 	return urls, nil
+}
+
+// expiry is when c expires, as RFC 3339, or "never" for a token with no
+// expiry (a shared credential, machine.URLCapabilities.Shared).
+func expiry(c *machine.Credential) string {
+	if c.Expires.IsZero() {
+		return "never"
+	}
+	return c.Expires.UTC().Format(time.RFC3339)
 }

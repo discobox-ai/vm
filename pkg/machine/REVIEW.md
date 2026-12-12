@@ -196,3 +196,17 @@
   copy's to remove, which the clean does when told so (ADR 26-12-11-517
   §5). An unpack whose start failed keeps its claim, since it may yet
   run.
+- **A conformance GET of a credentialed URL keeps its own cookies, and
+  only its own.** `urlStatus` gives each GET a new cookie jar: an edge such
+  as Boat's trades the token in the URL for a cookie and a redirect, so a
+  GET with no jar never reaches the guest, and one jar shared across GETs
+  lets the cookie the URL as given earned answer a later wrong token,
+  passing a refusal that never happened. A driver whose edge refuses a
+  token in the URL otherwise than 401 or 403 names that status
+  (`Config.URLRefusalStatus`) rather than the suite taking it from every
+  driver, since a guest may answer it too.
+- **A conformance case that lets `ErrNotRunning` through still checks
+  something on every driver that reaches it.** credentialed-url's check
+  that a committed VM answers a token of its own once let a stopped VM's
+  `ErrNotRunning` pass, and on boat, the only driver that reaches it,
+  checked nothing (vm#290 review): ask a VM that runs.

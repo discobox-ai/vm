@@ -51,6 +51,7 @@ import (
 	"maps"
 	"net"
 	"net/http"
+	"net/http/cookiejar"
 	"net/url"
 	"slices"
 	"strconv"
@@ -755,12 +756,17 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 	})
 
 	// A driver whose URLs answer only a credential it mints gives one with
-	// every Service, new at each call and finite; each URL refuses a request
+	// every Service, new at each call and finite, or, where it reports the
+	// credential Shared, the service's own, the same at each call, with no
+	// ID and no expiry (ADR 26-12-08-916); each URL refuses a request
 	// with none, or a wrong one, before the guest answers, and passes one
 	// with it; a request with none leaves a stopped instance stopped; and a
 	// commit and a destroy leave the provider honoring none of its
 	// credentials (ADR 26-11-17-311 §§3-5). Any other driver gives none.
 	t.Run("credentialed-url", func(t *testing.T) {
+		if caps.URLs.Shared && !caps.URLs.Credential {
+			t.Fatal("a driver reports its URLs' credential shared, and its URLs need none")
+		}
 		if !caps.URLs.Credential {
 			// start-attach-and-stop checks it gives none.
 			if err := driver.RevokeCredential(ctx, "none"); !errors.Is(err, machine.ErrUnsupported) {
@@ -793,12 +799,19 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 			t.Fatal("a driver whose URLs need a credential gave none")
 		case cred.Check(urls...) != nil:
 			t.Fatalf("a driver whose URLs need a credential gave one a request can't carry: %v", cred.Check(urls...))
-		case !cred.Expires.After(time.Now()) || cred.Expires.After(time.Now().AddDate(1, 0, 1)):
+		case caps.URLs.Shared && (!cred.Expires.IsZero() || cred.ID != ""):
+			t.Fatalf("a shared credential that expires %s, with ID %q: want neither", cred.Expires, cred.ID)
+		case !caps.URLs.Shared && (!cred.Expires.After(time.Now()) || cred.Expires.After(time.Now().AddDate(1, 0, 1))):
 			t.Fatalf("a credential that expires %s: want a finite life from now", cred.Expires)
 		}
 		again, err := driver.Service(ctx, inst)
-		if err != nil || again.Credential == nil || again.Credential.Token == cred.Token {
-			t.Fatalf("a second Service gave no credential of its own (one given: %v; error: %v)", again.Credential != nil, err)
+		switch {
+		case err != nil || again.Credential == nil:
+			t.Fatalf("a second Service gave no credential (error: %v)", err)
+		case caps.URLs.Shared && *again.Credential != *cred:
+			t.Fatal("a second Service gave a shared credential other than the first's")
+		case !caps.URLs.Shared && again.Credential.Token == cred.Token:
+			t.Fatal("a second Service gave no credential of its own")
 		}
 		// The credential carries a handle that revokes it alone, and
 		// revoking it twice is not an error (ADR 26-12-08-286). A provider
@@ -865,6 +878,42 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 			time.Sleep(5 * time.Second)
 			stopped("asked for with no credential")
 		}
+		// fresh fails t unless a VM made from inst's, a commit's or a
+		// copy's, answers a shared credential of its own: the token a
+		// holder of inst's URL has opens none of them (ADR 26-11-17-311
+		// §4's fork answering none of its source's, held for a shared
+		// credential by 26-12-08-916 §8). The committed VM and a copy of
+		// it are each started and asked, as a driver may give a stopped
+		// VM no URL (boat), and none may then answer ErrNotRunning.
+		fresh := func(t *testing.T, committed machine.Instance, cred *machine.Credential, what string) {
+			t.Helper()
+			ours := func(what string, inst machine.Instance) {
+				t.Helper()
+				startCtx, cancel := context.WithTimeout(ctx, cfg.Timeout)
+				defer cancel()
+				m, err := driver.Start(startCtx, inst, machine.BootOptions{})
+				if err != nil {
+					t.Fatalf("start %s: %v", what, err)
+				}
+				reachable(t, m)
+				s, err := driver.Service(ctx, inst)
+				switch {
+				case err != nil || s.Credential == nil:
+					t.Fatalf("service of %s: %v (a credential given: %v)", what, err, s.Credential != nil)
+				case s.Credential.Token == cred.Token:
+					t.Fatalf("%s answers the token of the VM it was made from", what)
+				}
+				if err := m.Kill(ctx); err != nil {
+					t.Fatalf("kill %s: %v", what, err)
+				}
+			}
+			ours(what, committed)
+			copied := create(t, of(committed))
+			ours("a copy of "+what, copied)
+			if err := driver.Destroy(ctx, copied); err != nil {
+				t.Fatalf("destroy a copy of %s: %v", what, err)
+			}
+		}
 		none := func(when string) {
 			t.Helper()
 			if cfg.Credentials == nil {
@@ -887,6 +936,9 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 				}
 				time.Sleep(5 * time.Second)
 				stopped("once committed and asked for with an old credential")
+			}
+			if caps.URLs.Shared {
+				fresh(t, committed, cred, "the committed VM")
 			}
 			inst = committed
 		}
@@ -2541,11 +2593,22 @@ func (c Config) removed() Config {
 }
 
 // urlStatus is the status of a GET of a service's URL, with cred's header
-// where it is not nil, over HTTP/1.1, which a credentialed URL may need.
+// where it is not nil, over HTTP/1.1, which a credentialed URL may need. It
+// keeps the cookies of its redirects, as a browser does, since an edge may
+// answer a token in the URL with a cookie and a redirect that drops it
+// (Boat's), and keeps them for this GET alone: a cookie an earlier GET was
+// given never answers for a later one's wrong token.
 func urlStatus(ctx context.Context, client *http.Client, url string, cred *machine.Credential) (int, error) {
 	if client == nil {
 		client = &http.Client{Transport: &http.Transport{Proxy: http.ProxyFromEnvironment, ForceAttemptHTTP2: false}}
 	}
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		return 0, err
+	}
+	withJar := *client
+	withJar.Jar = jar
+	client = &withJar
 	reqCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, url, nil)

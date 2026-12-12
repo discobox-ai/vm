@@ -1,10 +1,11 @@
 # Remote drivers (any host, VMs in a provider's cloud)
 
-**Scope:** what boxd, archil, and daytona share: drivers whose VMs run in a
+**Scope:** what boxd, archil, daytona and boat share: drivers whose VMs run in a
 provider's cloud, behind its API, so the host runs no hypervisor and any
 host OS will do (ADR 26-11-03-676). Each driver's own page says what its
 provider is and what it does:
-[boxd.md](boxd.md), [archil.md](archil.md), [daytona.md](daytona.md).
+[boxd.md](boxd.md), [archil.md](archil.md), [daytona.md](daytona.md),
+[boat.md](boat.md).
 
 ## Choosing one
 
@@ -18,9 +19,10 @@ provider is and what it does:
 ## Configuration
 
 Each driver declares its configuration (`machine.Definition`, ADR
-26-11-11-215): a region, which every remote driver requires, so where a VM
-is billed is never a default that changed, and fields for a test, such as
-another API's URL. The command line reads each field from its environment
+26-11-11-215): a region, which every remote driver whose provider has
+regions requires, so where a VM is billed is never a default that changed
+(Boat has none to choose), and fields for a test, such as another API's
+URL. The command line reads each field from its environment
 variable, or from its flag, `--<driver>-<field>` (`disco-vm
 --help=archil` lists them), or reads the whole configuration as JSON from
 `--driver-config`, and then no environment variable. The driver itself never
@@ -34,8 +36,8 @@ trust.
 
 The provider's key is a secret of the driver's (`machine.SecretField`): the
 command line takes it from the driver's variable (`BOXD_API_KEY` or
-`BOXD_TOKEN`, `ARCHIL_API_KEY`, `DAYTONA_API_KEY`), and a program that
-embeds the engine gives a `machine.KeySource` instead
+`BOXD_TOKEN`, `ARCHIL_API_KEY`, `DAYTONA_API_KEY`, `BOAT_API_KEY`), and a
+program that embeds the engine gives a `machine.KeySource` instead
 (`machine.Config.Keys`), asked on each call.
 The definition says where each key is sent (`machine.SecretSends`): which
 hosts, which paths, in which header. A driver sends it nowhere else, and
@@ -68,6 +70,7 @@ no key; they are for a scheduled run where the key is held.
 | `go tool task test:boxd` | `BOXD_API_KEY` (or `BOXD_TOKEN`), `BOXD_REGION` | `DISCO_VM_BOXD_FROM`, `DISCO_VM_E2E_IMAGE` |
 | `go tool task test:archil` | `ARCHIL_API_KEY`, `ARCHIL_REGION`, `DISCO_VM_ARCHIL_IMAGE` (a base with systemd) | `DISCO_VM_E2E_IMAGE` |
 | `go tool task test:daytona` | `DAYTONA_API_KEY`, `DAYTONA_REGION`, `DISCO_VM_BASE` (a base with systemd) | `DISCO_VM_E2E_IMAGE` |
+| `go tool task test:boat` | `BOAT_API_KEY` (with the `ssh` and `host` actions) | |
 
 Each task checks what it needs before it runs, and its comment in
 `Taskfile.yml` says what each variable is. A run cleans up after itself, and
