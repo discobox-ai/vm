@@ -85,6 +85,9 @@ type target struct {
 	// does not say which snapshot a machine was restored from), so ls and
 	// inspect show no FROM.
 	noFrom bool
+	// remote says the driver has no case of its own (genericTarget): its
+	// URLs are a provider's, https.
+	remote bool
 }
 
 // file is a guest path for the file API.
@@ -201,7 +204,39 @@ func targetFromEnv() target {
 			slow:    true,
 		}
 	default:
-		panic("e2e: no guest layout for driver " + driver)
+		// A misspelled local driver must not pass for a remote one.
+		if os.Getenv("DISCO_VM_E2E_REMOTE") != "1" {
+			panic(fmt.Sprintf("e2e: no target for driver %q; for a remote driver with no case of its own, set DISCO_VM_E2E_REMOTE=1 (go tool task test:driver does)", driver))
+		}
+		return genericTarget(driver)
+	}
+}
+
+// genericTarget is the guest layout of a remote driver with no case of its
+// own above, such as one .agents/skills/new-driver just wrote, asked for by
+// $DISCO_VM_E2E_REMOTE=1: a fresh VM of $DISCO_VM_E2E_IMAGE (or the
+// driver's default base), written in $DISCO_VM_E2E_DIR (/srv by default),
+// and what its URLs do said by $DISCO_VM_E2E_LASTING_URL and
+// $DISCO_VM_E2E_NO_FROM ("1" for true). It is held to the remote drivers'
+// checks: the service file's tcp:0.0.0.0:7302, an https ingress URL, a pool
+// URL that is the ingress URL (unless the token is in the URL), and, with a
+// lasting URL, the same ingress and pool URL running and stopped.
+// What it does not check is a driver's own (daytona's signed URLs, boxd's
+// networks): give the driver a case of its own once it needs one. The
+// driver's key is the command line's to find, as for any run.
+func genericTarget(driver string) target {
+	dir := os.Getenv("DISCO_VM_E2E_DIR")
+	if dir == "" {
+		dir = "/srv"
+	}
+	return target{
+		driver:     driver,
+		base:       os.Getenv("DISCO_VM_E2E_IMAGE"),
+		dir:        dir,
+		root:       os.Getenv("DISCO_VM_E2E_ROOT"),
+		lastingURL: os.Getenv("DISCO_VM_E2E_LASTING_URL") == "1",
+		noFrom:     os.Getenv("DISCO_VM_E2E_NO_FROM") == "1",
+		remote:     true,
 	}
 }
 
@@ -995,6 +1030,15 @@ func TestURL(t *testing.T) {
 			t.Fatalf("url svc = %q, want a named pipe", url)
 		}
 	default:
+		if tg.remote {
+			if !strings.HasPrefix(url, "https://") {
+				t.Fatalf("url svc = %q, want a provider's https URL", shown)
+			}
+			if tg.lastingURL && !inURL && url != stopped[machine.URLIngress] {
+				t.Fatalf("url svc = %q running, and %q stopped", url, stopped[machine.URLIngress])
+			}
+			break
+		}
 		if !strings.HasPrefix(url, "unix:///") {
 			t.Fatalf("url svc = %q, want a Unix socket", url)
 		}
@@ -1037,6 +1081,13 @@ func TestURL(t *testing.T) {
 	}
 	address := strings.TrimSpace(string(data))
 	want := map[string]string{"vz": "vsock:7302", "hcs": "vsock:7302", "docker": "tcp:0.0.0.0:7302", "boxd": "tcp:0.0.0.0:7302", "archil": "tcp:0.0.0.0:7302", "daytona": "tcp:0.0.0.0:7302"}[tg.driver]
+	if want == "" && tg.remote {
+		// A remote driver with no case of its own is held to all of its
+		// guest's addresses, as boxd, archil and daytona listen; one whose
+		// provider relays its URL to the guest's loopback says
+		// tcp:127.0.0.1:7302, and needs a case of its own.
+		want = "tcp:0.0.0.0:7302"
+	}
 	if want != "" && address != want {
 		t.Fatalf("service file says %q, want %q", address, want)
 	}

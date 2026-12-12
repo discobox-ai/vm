@@ -1,0 +1,142 @@
+# Pitfalls past drivers hit
+
+Each line is what went wrong, then the rule, then where it is written down
+or which test enforces it. Read the source when a line applies to your
+provider. When a run finds something new, add a line here; when the suites
+missed it, add the shared test too, and name it on the line.
+
+## The provider's state
+
+- A listing lags a create (about 4 s on Daytona) and a delete (about 14 s).
+  Create, commit and destroy wait for the listing; a call given an instance
+  reads it by ID first. (`daytona/REVIEW.md`)
+- A read just after a start says `assigned` or `starting`. Treat it as
+  not yet running and read again until it settles, with a bound; the fake
+  gives the same lag (`staleStarts`). (`daytona/DESIGN.md`,
+  `docs/drivers/remote.md`)
+- A NotFound right after a create doesn't mean the VM is gone. Read again;
+  confirm a destroy's NotFound against the listing. (`boxd/REVIEW.md`)
+- The provider says OK before the change applies. Read it back until it
+  shows, within a bound. (`boxd/REVIEW.md`, daytona's fence)
+- `--wait` or an early answer taken as settled. Poll the guest
+  (`systemctl is-system-running`). (`boxd/REVIEW.md`, `archil/REVIEW.md`)
+- The provider deletes or pauses idle sandboxes (Daytona: 300 s by
+  default). Set the lifecycle on every create and fork, and renew it at
+  start and attach. (`daytona/REVIEW.md`)
+
+## Calls that fail halfway
+
+- A delete that errored may still have happened. Read back and finish; don't
+  act on the VM after the delete was sent. (`archil/REVIEW.md`,
+  `daytona/REVIEW.md`)
+- 502, 503 and 504 are `ErrUnavailable`; 500 and 429 are not.
+  (`archil/DESIGN.md`, `boxd/DESIGN.md`)
+- Every wait has a bound, even when the caller passes
+  `context.Background()`. A 409 on stop isn't success. (`archil/REVIEW.md`)
+- No fixed sleeps. A sleep in the code almost always hides a bug: wait on
+  the provider's state. (`pkg/machine/machine.go`, `Start`)
+
+## Names, labels and listings
+
+- Two creates of one name both succeed. The oldest labeled sandbox is the
+  VM; the other gives way with `ErrExists` and removes its own.
+  (`daytona/REVIEW.md`, `daytona/DESIGN.md`)
+- Looking a VM up by name finds a leftover. Find VMs by labels only.
+  (`archil/REVIEW.md`)
+- A fork inherits its source's labels, or none. Always send a fork its own
+  labels; anything that lists also finds unlabeled forks by name prefix.
+  (`archil/REVIEW.md`, `daytona/REVIEW.md`)
+- A name over the provider's limit gets a raw 400. Check names against the
+  API's limits before calling. (`archil/REVIEW.md`)
+- A listing can miss a sandbox it listed a moment before (seen on E2B,
+  Dec 11, 2026), and a destroy that reads it then deletes nothing. Merge
+  two listings in a row for a lookup or delete by name, read an instance by
+  its ID first, and have the fake miss a sandbox once. No shared test
+  catches this: `machinetest`'s leftover check reads the same listing, so
+  only the fake's miss tests it.
+- A short page looks like the whole list. Page to the end, treat a repeated
+  cursor as an error, and have the fake page two at a time.
+  (`archil/REVIEW.md`, `daytona/REVIEW.md`)
+
+## Commit and copies
+
+- A commit killed between calls, or two at once. Commit by fork then delete
+  the old, with labelled phases; a destroy can come in the middle.
+  (`daytona/REVIEW.md`)
+- A copy kept the old URL token. A fork gets its own token or host; the old
+  one opens nothing. (`daytona/REVIEW.md`)
+- A fork came back unfenced. A fork keeps the VM's fence; only an enforced
+  read-back counts. (`daytona/DESIGN.md`)
+
+## Fences and secrets
+
+- A provider's allowlist left a host open that the list doesn't name: under
+  `allowOut`, E2B keeps the guest's resolver, 8.8.8.8, reachable on every
+  port (HTTPS included), even denied by address (seen Dec 11, 2026). Probe
+  each fence from inside a live guest (curl to an address the list doesn't
+  name, on 443), and don't declare a fence the provider can't hold. No
+  shared test catches this: `a-fenced-instance` reads the fence back as
+  the driver reports it, and `close-dns` asks resolvers on port 53 only.
+  E2B's `dnsServers: []` closes 8.8.8.8, but then it reaches an allowed
+  host at any address, as `close-dns` would.
+- A provider's proxy accepts every TCP connect, then closes it: under any
+  E2B fence, port 53 included (seen Dec 11, 2026). `close-dns` and the
+  `pool` probe count `exec 3<>/dev/tcp/<resolver>/53` succeeding as an open
+  resolver, so such a provider fails them even with DNS held closed. Don't
+  declare `EgressCloseDNS` there.
+- Don't declare `EgressCloseDNS` where the provider resolves allowed names
+  itself. (`daytona/DESIGN.md`)
+- A token in a URL ends up in a log. No error, log line or test message
+  holds the URL. (`daytona/REVIEW.md`; `machinetest`'s `redactURL`)
+- A wrong token answered 404, not 401. Set
+  `machinetest.Config.URLRefusalStatus` and `URLRemovedStatus`.
+  (`daytona/REVIEW.md`, `daytona/conformance_test.go`)
+- The key was sent to a per-region data plane. The key goes only to the
+  hosts in `SecretSends`; use per-sandbox tokens elsewhere.
+  (`daytona/REVIEW.md`, `pkg/machine/REVIEW.md`)
+- `http.DefaultClient` or `os.Getenv` in a driver. Use
+  `Config.HTTPTransport()`, `Dialer()` and `RootCAs`; settings come only
+  from config. (`pkg/machine/REVIEW.md`)
+
+## The guest channel
+
+- A stdin call that fails can't be resent, and output can be evicted
+  silently. A failed stdin write kills the process; an eviction fails it.
+  (`daytona/DESIGN.md`, `archil/REVIEW.md`)
+- A fake that sets `cmd.Stdin` to the channel makes `Wait` hang until stdin
+  closes. Copy stdin in a goroutine of the fake's own (`runWithStdin`).
+  (`daytona/REVIEW.md`, `archil/REVIEW.md`, vm#327)
+- HTTP/2 output streams starve one another. Speak HTTP/1.1 to the guest.
+  (`daytona/REVIEW.md`)
+- `Machine.Done` closed on a pause that keeps memory, so a paused machine
+  read as stopped. Done closes on a stop only. Enforced by `machinetest`
+  pause-and-resume ("a paused machine reads as stopped").
+- A guest agent that starts deaf. Restart it once on a cold boot, never on
+  a resume. (`daytona/DESIGN.md`)
+
+## Reports and failures
+
+- A failed create leaves a sandbox. The error names what it left.
+  (`archil/REVIEW.md`; `machinetest`'s leftover check)
+- The fake accepted what the provider refuses. The fake mirrors what the
+  provider was seen to do, field by field. (`boxd/REVIEW.md`,
+  `archil/REVIEW.md`)
+- A URL worked in the fake and answered `403` live: an account default
+  made sandbox URLs private (seen on E2B, Dec 11, 2026). Set every access
+  setting the provider has an account default for explicitly at create,
+  and have the fake default to the restrictive side. Enforced by
+  `internal/e2e` TestURL, which reads a guest server at the URL.
+- `Service` refused a running VM on a driver with no URLs. A running VM's
+  service is answered, empty without URLs (enforced by `machinetest`
+  start-attach-and-stop, "service of a running instance"); a stopped
+  one's is `ErrNotRunning` unless its URLs outlive a stop
+  (`Driver.Service`).
+- A stopped VM's report listed a guest init. A VM not running reports none.
+  Enforced by `machinetest` start-attach-and-stop ("report of a stopped
+  instance").
+- `Boot` read the VM before it refused a window, so the refusal dialed.
+  The refusals stage asks `Boot` to refuse first unless the driver is in
+  `bootsLookUpFirst`; refuse first, as `Start` does, rather than join that
+  list. Enforced by `refusals_test.go`.
+- A region was added and listings silently narrowed. Make it required.
+  (`pkg/machine/REVIEW.md`)

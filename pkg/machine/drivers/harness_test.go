@@ -1,0 +1,197 @@
+package drivers_test
+
+import (
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+// stubGo is a go command for scripts/test-driver.sh to run: it prints the
+// stage's canned output from $STUB_DIR/<stage> and exits with
+// $STUB_DIR/<stage>.code, the stage told from its -run pattern or package;
+// like the real one, it fails outside the module's root.
+const stubGo = `#!/bin/sh
+# The real go finds ./pkg/... only from the module's root.
+[ -f go.mod ] || { echo "stub go: run outside the module" >&2; exit 1; }
+case "$*" in
+*TestEveryRemoteDriverIsRegisteredEverywhere*) s=registration ;;
+*TestEveryDriverRefusesWhatItDoesNotDeclare*) s=refusals ;;
+*TestSecrets*) s=definition ;;
+*TestConformanceFakeAPI*) s=fake-api ;;
+*) s=other ;;
+esac
+cat "$STUB_DIR/$s" 2>/dev/null
+exit "$(cat "$STUB_DIR/$s.code" 2>/dev/null || echo 0)"
+`
+
+// TestTestDriverScript runs scripts/test-driver.sh offline against a stub go
+// command, and checks each stage's verdict, the reason it prints and its
+// exit code: the counting a new driver is held to, without a provider.
+func TestTestDriverScript(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("scripts/test-driver.sh is a POSIX sh script")
+	}
+	script, err := filepath.Abs(filepath.Join(repoRoot, "scripts", "test-driver.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Read here so that go test's cache knows the script: sh opening it
+	// is invisible to the cache, and a cached pass would outlive an edit.
+	if _, err := os.ReadFile(script); err != nil {
+		t.Fatal(err)
+	}
+	pass := func(test string) string {
+		return "=== RUN   " + test + "\n--- PASS: " + strings.Split(test, "/")[0] + " (0.00s)\n    --- PASS: " + test + " (0.00s)\nPASS\n"
+	}
+	definition := ""
+	for _, test := range []string{"TestSecrets", "TestSizes", "TestPrivileged", "TestBaseFormat", "TestEveryDriverDecodesItsDefinition"} {
+		definition += pass(test + "/x1")
+	}
+	good := map[string]string{
+		"registration": pass("TestEveryRemoteDriverIsRegisteredEverywhere/x1"),
+		"refusals":     pass("TestEveryDriverRefusesWhatItDoesNotDeclare/x1"),
+		"definition":   definition,
+		"fake-api":     "--- PASS: TestConformanceFakeAPI (1.00s)\n    --- PASS: TestConformanceFakeAPI/boot (0.10s)\n    --- SKIP: TestConformanceFakeAPI/sizes (0.00s)\nok\n",
+	}
+	for _, tc := range []struct {
+		name   string
+		stage  string // the stage whose output replaces the good one
+		output string
+		code   int
+		want   []string // in the script's output
+		reject []string // not in it
+		exit   int
+		// fromRoot runs it as scripts/test-driver.sh from the repository's
+		// root, the relative path a CDPATH would capture.
+		fromRoot bool
+	}{
+		{name: "run as scripts/test-driver.sh, with a CDPATH", fromRoot: true, want: []string{"registration  ok "}, exit: 0},
+		{name: "every stage passes", want: []string{"registration  ok ", "definition    ok             5 pass", "fake-api      ok             2 pass   1 skip"}, exit: 0},
+		{
+			name: "not registered", stage: "registration",
+			output: "--- PASS: TestEveryRemoteDriverIsRegisteredEverywhere (0.00s)\ntesting: warning: no tests to run\nPASS\n",
+			want:   []string{"registration  not found", "x1 is not a registered driver"}, exit: 1,
+		},
+		{
+			name: "not remote", stage: "registration",
+			output: "    --- SKIP: TestEveryRemoteDriverIsRegisteredEverywhere/x1 (0.00s)\n        registration_test.go:62: not a remote driver: its secret declares no Sends\nPASS\n",
+			want:   []string{"registration  skipped", "registration_test.go:62: not a remote driver"}, exit: 1,
+		},
+		{
+			name: "a definition test missing", stage: "definition",
+			output: strings.Replace(definition, pass("TestSizes/x1"), "", 1),
+			want:   []string{"definition    ran 4/5"}, exit: 1,
+		},
+		{
+			name: "a build failure", stage: "fake-api", code: 1,
+			output: "# github.com/discobox-ai/vm/pkg/machine/x1\npkg/machine/x1/x1.go:3:9: undefined: nope\nFAIL\tgithub.com/discobox-ai/vm/pkg/machine/x1 [build failed]\nFAIL\n",
+			want:   []string{"fake-api      FAILED         0 pass", "x1.go:3:9: undefined: nope"}, exit: 1,
+		},
+		{
+			name: "a timeout", stage: "fake-api", code: 1,
+			output: "=== RUN   TestConformanceFakeAPI/chatty\n    machinetest.go:10: progress, not the reason\n    --- PASS: TestConformanceFakeAPI/chatty (1.00s)\npanic: test timed out after 3s\n\trunning tests:\n\t\tTestConformanceFakeAPI/slow (3s)\n\ngoroutine 7 [running]:\nmain.slow()\nFAIL\n",
+			want:   []string{"fake-api      FAILED ", "panic: test timed out after 3s", "TestConformanceFakeAPI/slow (3s)"},
+			reject: []string{"progress, not the reason", "goroutine 7"}, exit: 1,
+		},
+		{
+			name: "every test skipped, from a file whose name has a digit", stage: "fake-api",
+			output: "--- SKIP: TestConformanceFakeAPI (0.00s)\n    e2e_test.go:120: set X1_API_KEY to run it\nlast log line one\nlast log line two\nPASS\nok\n",
+			want:   []string{"fake-api      ran nothing", "e2e_test.go:120: set X1_API_KEY to run it"}, exit: 1,
+		},
+		{
+			name: "a failing test", stage: "fake-api", code: 1,
+			output: "    --- FAIL: TestConformanceFakeAPI/boot (0.10s)\n--- FAIL: TestConformanceFakeAPI (1.00s)\nFAIL\n",
+			want:   []string{"fake-api      FAILED ", "--- FAIL: TestConformanceFakeAPI/boot"}, exit: 1,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			bin := filepath.Join(dir, "bin")
+			stub := filepath.Join(dir, "stub")
+			for _, d := range []string{bin, stub} {
+				if err := os.Mkdir(d, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile(filepath.Join(bin, "go"), []byte(stubGo), 0o755); err != nil { //nolint:gosec // G306: the stub must run
+				t.Fatal(err)
+			}
+			for stage, out := range good {
+				code := 0
+				if stage == tc.stage {
+					out, code = tc.output, tc.code
+				}
+				if err := os.WriteFile(filepath.Join(stub, stage), []byte(out), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(stub, stage+".code"), []byte(strconv.Itoa(code)), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// An earlier live run's log, which this offline run must remove.
+			logs := filepath.Join(dir, "logs")
+			if err := os.Mkdir(logs, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(logs, "e2e.log"), []byte("--- PASS: TestOld (0.00s)\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			// A CDPATH with a scripts directory of its own must not move the
+			// script's cd.
+			decoy := filepath.Join(dir, "decoy")
+			if err := os.MkdirAll(filepath.Join(decoy, "scripts"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			// Run from outside the repository: the script finds its own root,
+			// and the relative log directory stays the caller's.
+			cmd := exec.CommandContext(t.Context(), "sh", script, "x1") //nolint:gosec // G204: the repository's own script
+			cmd.Dir = dir
+			logsEnv := "logs"
+			if tc.fromRoot {
+				cmd = exec.CommandContext(t.Context(), "sh", filepath.Join("scripts", "test-driver.sh"), "x1") //nolint:gosec // G204: the repository's own script
+				cmd.Dir = filepath.Dir(filepath.Dir(script))
+				logsEnv = logs
+			}
+			cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "STUB_DIR="+stub, "TEST_DRIVER_LOGS="+logsEnv, "CDPATH="+decoy, "LIVE=")
+			out, err := cmd.CombinedOutput()
+			exit := 0
+			if ee, ok := errors.AsType[*exec.ExitError](err); ok {
+				exit = ee.ExitCode()
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if exit != tc.exit {
+				t.Errorf("exit %d, want %d\n%s", exit, tc.exit, out)
+			}
+			for _, w := range tc.want {
+				if !strings.Contains(string(out), w) {
+					t.Errorf("output lacks %q\n%s", w, out)
+				}
+			}
+			for _, r := range tc.reject {
+				if strings.Contains(string(out), r) {
+					t.Errorf("output holds %q\n%s", r, out)
+				}
+			}
+			if _, err := os.Stat(filepath.Join(logs, "e2e.log")); !os.IsNotExist(err) {
+				t.Errorf("an earlier run's e2e.log is still in the logs: %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(logs, "registration.log")); err != nil {
+				t.Errorf("the relative log directory has no registration.log: %v", err)
+			}
+		})
+	}
+	t.Run("no directory for the logs", func(t *testing.T) {
+		cmd := exec.CommandContext(t.Context(), "sh", script, "x1") //nolint:gosec // G204: the repository's own script
+		cmd.Env = append(os.Environ(), "TEST_DRIVER_LOGS=", "TMPDIR="+filepath.Join(t.TempDir(), "missing"))
+		out, err := cmd.CombinedOutput()
+		if ee, ok := errors.AsType[*exec.ExitError](err); !ok || ee.ExitCode() != 2 || !strings.Contains(string(out), "no directory for the logs") {
+			t.Errorf("with no directory for the logs: %v\n%s; want exit 2, saying so", err, out)
+		}
+	})
+}

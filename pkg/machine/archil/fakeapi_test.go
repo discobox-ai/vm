@@ -1339,15 +1339,36 @@ events | logs) cat "$f.$2" 2>/dev/null || : ;;
 *) echo "fake archil-client: services $2" >&2; exit 2 ;;
 esac`
 
+// fakeClient is fakeServicesClient as an executable, written once by
+// TestMain before any test starts a process. Written for each call, it
+// could not be run while another test's fork held the file open for
+// writing: "Text file busy" (ETXTBSY), as CI saw on Dec 12, 2026.
+var fakeClient string
+
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "disco-vm-fake-archil-")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	fakeClient = filepath.Join(dir, "archil-client")
+	if err := os.WriteFile(fakeClient, []byte(fakeServicesClient), 0o700); err != nil { //nolint:gosec // G306: the fake's client, an executable
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	code := m.Run()
+	_ = os.RemoveAll(dir)
+	os.Exit(code)
+}
+
 // fakeSupervisor runs supervisorScript itself, as the guest's sh would, with
 // fakeServicesClient in place of Archil's client, so the fake proves the
 // script's bound and exit status, not only the driver's line.
 func fakeSupervisor(ctx context.Context, root string, argv []string, stdout, stderr io.Writer) (int, error) {
-	client := filepath.Join(os.TempDir(), "disco-vm-fake-archil-client-"+rand.Text())
-	if err := os.WriteFile(client, []byte(fakeServicesClient), 0o700); err != nil { //nolint:gosec // G306: the fake's client, an executable
-		return 0, err
+	client := fakeClient
+	if client == "" {
+		return 0, errors.New("fakeSupervisor: no fake client; TestMain writes it")
 	}
-	defer func() { _ = os.Remove(client) }()
 	if argv[4] != archilClient {
 		return 0, fmt.Errorf("supervisorScript given client %q, want %q", argv[4], archilClient)
 	}
