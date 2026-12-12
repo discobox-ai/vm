@@ -1031,7 +1031,7 @@ func TestURL(t *testing.T) {
 	default:
 		if tg.remote {
 			if !strings.HasPrefix(url, "https://") {
-				t.Fatalf("url svc = %q, want a provider's https URL", url)
+				t.Fatalf("url svc = %q, want a provider's https URL", shown)
 			}
 			if tg.lastingURL && !inURL && url != stopped[machine.URLIngress] {
 				t.Fatalf("url svc = %q running, and %q stopped", url, stopped[machine.URLIngress])
