@@ -59,7 +59,10 @@ on the account.
 the provider was seen to answer in step 2, including its lag (a start read
 `starting` once, a listing that lags a create), its paging (two per page),
 and its refusals. Guests are local processes or containers, as in the
-reference driver.
+reference driver. A guest that is a process on this host shares its
+network, so `TestConformanceFakeAPI` sets `machinetest.Config.HostGuest`
+to say so, and the suite skips the checks that look at the network from
+inside the guest.
 
 Check: the fake reproduces every surprise from step 2.
 
