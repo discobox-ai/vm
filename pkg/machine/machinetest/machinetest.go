@@ -747,10 +747,15 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 		}
 		t.Cleanup(func() { _ = m.Kill(context.Background()) })
 		reachable(t, m)
+		// sameFence is one fence: the same list, and the same CloseDNS where
+		// there is a list (an empty list closes DNS either way).
+		sameFence := func(a, b machine.Egress) bool {
+			return slices.Equal(a.Allow, b.Allow) && (len(a.Allow) == 0 || a.CloseDNS == b.CloseDNS)
+		}
 		reads := func(e machine.Egress, when string) {
 			t.Helper()
 			got, err := driver.Instance(ctx, inst.Name)
-			if err != nil || got.Egress == nil || !slices.Equal(got.Egress.Allow, e.Allow) {
+			if err != nil || got.Egress == nil || !sameFence(*got.Egress, e) {
 				t.Fatalf("an instance fenced in place to %q reports %+v %s: %v", e.Allow, got.Egress, when, err)
 			}
 			if got.ID != inst.ID {
@@ -773,7 +778,7 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 			if err != nil {
 				t.Fatalf("fence a running instance to %q: %v", e.Allow, err)
 			}
-			if !slices.Equal(got.Allow, e.Allow) || got.CloseDNS != e.CloseDNS {
+			if !sameFence(got, e) {
 				t.Fatalf("fence a running instance to %q: read back %+v", e.Allow, got)
 			}
 			reads(e, "while it runs")

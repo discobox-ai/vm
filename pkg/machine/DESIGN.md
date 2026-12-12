@@ -360,8 +360,10 @@ read-back is the instance's record, which Boot reads to attach no NIC.
 `Instance.Egress` is the fence the provider reports. `Driver.SetEgress`
 replaces an existing instance's fence in place and returns the verified
 provider read-back (ADR 26-12-08-374). It takes an explicit fence. Archil,
-boxd and daytona implement it, and other drivers return `ErrUnsupported`. A
-failed verification can follow an applied write.
+boxd and daytona implement it. A driver that holds a fence and refuses this
+fails `a-fence-set-in-place` unless `machinetest.Config.SkipSetEgress` says
+why (vz, libkrun: a network set at boot); it returns `ErrUnsupported` and
+changes nothing. A failed verification can follow an applied write.
 
 `URLs` at create asks for each of the service's URLs, by who reaches it,
 ingress (the driver's caller) and pool (the instance's peers), on or off,
