@@ -113,9 +113,10 @@ missed it, add the shared test too, and name it on the line.
   and have the fake default to the restrictive side. Enforced by
   `internal/e2e` TestURL, which reads a guest server at the URL.
 - `Service` refused a running VM on a driver with no URLs. A running VM's
-  service is answered (empty without URLs), and a stopped one's is
-  `ErrNotRunning`. Enforced by `machinetest` start-attach-and-stop
-  ("service of a running instance").
+  service is answered, empty without URLs (enforced by `machinetest`
+  start-attach-and-stop, "service of a running instance"); a stopped
+  one's is `ErrNotRunning` unless its URLs outlive a stop
+  (`Driver.Service`).
 - A stopped VM's report listed a guest init. A VM not running reports none.
   Enforced by `machinetest` start-attach-and-stop ("report of a stopped
   instance").
