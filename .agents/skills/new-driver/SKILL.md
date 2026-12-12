@@ -7,7 +7,8 @@ description: Write a disco-vm driver for a new remote sandbox provider from its 
 
 The goal is a driver that passes the shared suites, first against a fake of
 the provider's API and then against the provider itself. A driver is done
-when `go tool task test:driver DRIVER=<name>` passes, not when it compiles.
+when `go tool task test:driver DRIVER=<name>` passes, offline and live, and
+`go tool task ci` does too, not when it compiles.
 
 Work in this order. Each step ends with something you can check.
 
@@ -17,6 +18,10 @@ Work in this order. Each step ends with something you can check.
   docs (an OpenAPI spec if it has one), and an env file with a key
   (`~/.<name>.env`, `<NAME>_API_KEY=...`). Never print the key, log it,
   or put it in a file in the repo.
+- The key is for an account or project that holds nothing else. A new
+  driver's pool filter is untested until it runs live, and `internal/e2e`
+  removes every VM its pool lists at the end, so a wrong filter on a shared
+  account removes other people's sandboxes.
 - Read `pkg/machine/machine.go` (`Driver`, `Capabilities`, the sentinel
   errors), `docs/drivers/remote.md`, and one reference driver end to end:
   `pkg/machine/daytona`, a REST provider whose guest is reached through the
@@ -104,7 +109,7 @@ Check: the fake reproduces every surprise from step 2.
 ## 4. Write the driver
 
 - `<name>.go` registers it (`machine.Register` in `init`), `config.go` its
-  settings and its secret (where the key is sent: `SecretSends`), `api.go`
+  settings and its secret (where the key is sent: `SecretField.Sends`), `api.go`
   the HTTP client, `guest.go` exec and copy.
 - Everything goes through `Config.HTTPTransport()` / `Dialer()`; no
   `http.DefaultClient`, no `os.Getenv` outside config.
@@ -144,6 +149,17 @@ Fix the driver until they pass. Don't weaken a test to pass it.
 
 ## 6. Run the harness live
 
+Before the first live run, list a pool nothing has used and stop if
+anything comes back: a driver that lists outside its pool would let
+`internal/e2e`'s cleanup remove what isn't its own.
+
+```bash
+set -a && . ~/.<name>.env && set +a
+go run ./cmd/disco-vm --driver <name> --pool probe-$(date +%s) ls -a   # must list nothing
+```
+
+Then:
+
 ```bash
 set -a && . ~/.<name>.env && set +a
 LIVE=1 go tool task test:driver DRIVER=<name>
@@ -158,9 +174,10 @@ own in `internal/e2e` gets the generic one, which needs
 (`/srv`), with `DISCO_VM_E2E_LASTING_URL=1` if its URL answers while the VM
 is stopped and `DISCO_VM_E2E_NO_FROM=1` if a copy doesn't say what it was
 made from. It is held to the remote drivers' checks (the service file's
-`tcp:0.0.0.0:7302`, an https ingress URL, and with a lasting URL the same
-URLs running and stopped), but not to a driver's own: give it a case of its
-own when it needs one. A provider that relays its URL to the guest's
+`tcp:0.0.0.0:7302`, an https ingress URL, a pool URL that is the ingress URL
+unless the token is in the URL, and with a lasting URL the same URLs running
+and stopped), but not to a driver's own: give it a case of its own when it
+needs one, such as a provider with a separate URL for peers. A provider that relays its URL to the guest's
 loopback has `tcp:127.0.0.1:7302` in its service file, which the generic
 target, wanting `tcp:0.0.0.0:7302`, fails until the driver has its own
 case.
@@ -213,6 +230,9 @@ A failure is one of three things:
 
 - `go tool task test:driver DRIVER=<name>` passes offline, and with `LIVE=1`, with
   every skip a capability the driver doesn't declare.
+- `go tool task ci` passes: every test of the driver's own package (with
+  `-race`), any shared test added in step 6 against every other driver,
+  and the checks.
 - Nothing is left on the provider's account.
 - Every failure found on the way is a test now, in the driver's package or
   the shared suite.

@@ -24,11 +24,19 @@
 set -u
 [ $# -eq 1 ] || { echo "usage: $0 NAME" >&2; exit 2; }
 name=$1
+# Spelled out, not a-z0-9: a range follows the locale in some shells.
 case $name in
-'' | *[!a-z0-9]*) echo "$0: a driver name is lowercase letters and digits: $name" >&2; exit 2 ;;
+'' | *[!abcdefghijklmnopqrstuvwxyz0123456789]*) echo "$0: a driver name is lowercase letters and digits: $name" >&2; exit 2 ;;
 esac
+# Every path below is the repository's, wherever this is run from.
+cd "$(dirname "$0")/.." || exit 2
 logs=${TEST_DRIVER_LOGS:-$(mktemp -d "${TMPDIR:-/tmp}/test-driver-$name.XXXXXX")}
-mkdir -p "$logs"
+if [ -z "$logs" ] || ! mkdir -p "$logs"; then
+	echo "$0: no directory for the logs: ${logs:-mktemp failed}" >&2
+	exit 2
+fi
+# A stage this run doesn't reach must not leave an earlier run's log.
+rm -f "$logs"/registration.log "$logs"/refusals.log "$logs"/definition.log "$logs"/fake-api.log "$logs"/conformance.log "$logs"/e2e.log
 failed=0
 
 count() { grep -cE "^ *--- $1:" "$2"; }

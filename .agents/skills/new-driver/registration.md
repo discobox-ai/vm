@@ -1,5 +1,9 @@
 # Where a driver is registered
 
+Don't name a driver after a task that exists (`driver`, `agent`, `e2e` and
+the others under `test:` in `Taskfile.yml`): its `test:<name>` task would
+collide, and some checks below would pass on the other task's lines.
+
 Outside its own package, a new driver appears in these places. Those
 marked **checked** fail the harness (`go tool task test:driver`) when
 missing: the registration stage
@@ -52,6 +56,8 @@ the `pkg/machine` tables. The rest are on you and the reviewer.
   new cell, or the markdown table breaks. Add one to each row, ⬜ with why
   where it hasn't run.
 - `README.md` (**checked**: links `docs/drivers/<name>.md`; also add the
+  provider to the introduction's list of where Linux guests run, and the
   package to its package list) and `AGENTS.md` (**checked**: its commands
   list `test:<name>` followed by a space, as the others are; also add the
-  brief to its list of driver briefs).
+  provider to "Project Structure" and the brief to its list of driver
+  briefs).

@@ -13,8 +13,11 @@ import (
 
 // stubGo is a go command for scripts/test-driver.sh to run: it prints the
 // stage's canned output from $STUB_DIR/<stage> and exits with
-// $STUB_DIR/<stage>.code, the stage told from its -run pattern or package.
+// $STUB_DIR/<stage>.code, the stage told from its -run pattern or package;
+// like the real one, it fails outside the module's root.
 const stubGo = `#!/bin/sh
+# The real go finds ./pkg/... only from the module's root.
+[ -f go.mod ] || { echo "stub go: run outside the module" >&2; exit 1; }
 case "$*" in
 *TestEveryRemoteDriverIsRegisteredEverywhere*) s=registration ;;
 *TestEveryDriverRefusesWhatItDoesNotDeclare*) s=refusals ;;
@@ -32,6 +35,15 @@ exit "$(cat "$STUB_DIR/$s.code" 2>/dev/null || echo 0)"
 func TestTestDriverScript(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("scripts/test-driver.sh is a POSIX sh script")
+	}
+	script, err := filepath.Abs(filepath.Join(repoRoot, "scripts", "test-driver.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Read here so that go test's cache knows the script: sh opening it
+	// is invisible to the cache, and a cached pass would outlive an edit.
+	if _, err := os.ReadFile(script); err != nil {
+		t.Fatal(err)
 	}
 	pass := func(test string) string {
 		return "=== RUN   " + test + "\n--- PASS: " + strings.Split(test, "/")[0] + " (0.00s)\n    --- PASS: " + test + " (0.00s)\nPASS\n"
@@ -63,8 +75,8 @@ func TestTestDriverScript(t *testing.T) {
 		},
 		{
 			name: "not remote", stage: "registration",
-			output: "    --- SKIP: TestEveryRemoteDriverIsRegisteredEverywhere/x1 (0.00s)\n        registration_test.go:52: x1 sends its key nowhere: not a remote driver\nPASS\n",
-			want:   []string{"registration  skipped", "registration_test.go:52: x1 sends its key nowhere"}, exit: 1,
+			output: "    --- SKIP: TestEveryRemoteDriverIsRegisteredEverywhere/x1 (0.00s)\n        registration_test.go:62: not a remote driver: its secret declares no Sends\nPASS\n",
+			want:   []string{"registration  skipped", "registration_test.go:62: not a remote driver"}, exit: 1,
 		},
 		{
 			name: "a definition test missing", stage: "definition",
@@ -117,8 +129,18 @@ func TestTestDriverScript(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			cmd := exec.CommandContext(t.Context(), "sh", filepath.Join(repoRoot, "scripts", "test-driver.sh"), "x1") //nolint:gosec // G204: the repository's own script
-			cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "STUB_DIR="+stub, "TEST_DRIVER_LOGS="+filepath.Join(dir, "logs"), "LIVE=")
+			// An earlier live run's log, which this offline run must remove.
+			logs := filepath.Join(dir, "logs")
+			if err := os.Mkdir(logs, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(logs, "e2e.log"), []byte("--- PASS: TestOld (0.00s)\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			// Run from outside the repository: the script finds its own root.
+			cmd := exec.CommandContext(t.Context(), "sh", script, "x1") //nolint:gosec // G204: the repository's own script
+			cmd.Dir = dir
+			cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "STUB_DIR="+stub, "TEST_DRIVER_LOGS="+logs, "LIVE=")
 			out, err := cmd.CombinedOutput()
 			exit := 0
 			if ee, ok := errors.AsType[*exec.ExitError](err); ok {
@@ -139,6 +161,17 @@ func TestTestDriverScript(t *testing.T) {
 					t.Errorf("output holds %q\n%s", r, out)
 				}
 			}
+			if _, err := os.Stat(filepath.Join(logs, "e2e.log")); !os.IsNotExist(err) {
+				t.Errorf("an earlier run's e2e.log is still in the logs: %v", err)
+			}
 		})
 	}
+	t.Run("no directory for the logs", func(t *testing.T) {
+		cmd := exec.CommandContext(t.Context(), "sh", script, "x1") //nolint:gosec // G204: the repository's own script
+		cmd.Env = append(os.Environ(), "TEST_DRIVER_LOGS=", "TMPDIR="+filepath.Join(t.TempDir(), "missing"))
+		out, err := cmd.CombinedOutput()
+		if ee, ok := errors.AsType[*exec.ExitError](err); !ok || ee.ExitCode() != 2 || !strings.Contains(string(out), "no directory for the logs") {
+			t.Errorf("with no directory for the logs: %v\n%s; want exit 2, saying so", err, out)
+		}
+	})
 }
