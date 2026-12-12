@@ -40,7 +40,8 @@ step 2's probes decide what stays in it.
 - Note the provider's caps (machines, running), its regions, its idle
   timeouts and what it deletes on its own. `docs/drivers/remote.md` says
   every remote driver takes a region; a provider with none gets no region
-  field, and its `DESIGN.md` says so.
+  field, its `DESIGN.md` says so, and the same change corrects that
+  sentence in `remote.md`.
 - A provider with no stop, only run and pause: look for a pause that drops
   memory (a filesystem-only pause) to be stopped, and tell the two apart on
   a read by ID. The OpenAPI spec is where to find it, not the guides.
@@ -72,15 +73,18 @@ to say so, and the suite skips the checks that look at the network from
 inside the guest.
 
 A host-process guest runs as you, not root, so act out in Go what needs
-root, as daytona's fake does:
+root:
 
 - The core's copy over exec runs `machine.CopyInScript` and
   `CopyOutScript`, and the suite checks the files are root's. Answer those
-  two with `pkg/machine/copyin`'s `Unpack` and `Out`.
-- `machine.StepClock` runs `date -u -s`; answer it without setting the
-  host's clock.
-- Set `machinetest.Config.PauseHold` low (a second): the guest reads the
-  host's clock, and the default holds a pause 30 seconds.
+  two with `pkg/machine/copyin`'s `Unpack` and `Out`, as daytona's fake
+  does.
+- If your driver calls `machine.StepClock` (after a resume, say), the fake
+  sees its `date -u -s`; answer it without setting the host's clock.
+  Neither the core nor the suite calls it.
+- Set `machinetest.Config.PauseHold` low, as archil's `conformance_test.go`
+  does (`2 * time.Second`): the guest reads the host's clock, and the
+  default holds a pause 30 seconds.
 
 If the provider reaches each sandbox at a host of its own (such as
 `<port>-<id>.<domain>`), make the domain a config field, serve every host
@@ -107,8 +111,8 @@ Check: the fake reproduces every surprise from step 2.
 
 Then register it everywhere in [registration.md](registration.md).
 
-Check: `go build ./...`, `go vet`, and `go tool task check` (its last
-step, `check:shell`, needs `shellcheck` installed).
+Check: `go build ./...`, `go vet`, and `go tool task check` (one of its
+steps, `check:shell`, needs `shellcheck` installed).
 
 ## 5. Run the harness offline
 
