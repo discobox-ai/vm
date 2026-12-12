@@ -91,8 +91,8 @@ Check: `go build ./...`, `go vet`, and `go tool task check`.
 go tool task test:driver DRIVER=<name>
 ```
 
-With no key in the environment this runs the offline stages, each counting
-only this driver's own tests:
+Without `LIVE=1` this runs only the offline stages, whatever keys are in
+the environment. The first three count only this driver's own subtests:
 
 - registration: `TestEveryRemoteDriverIsRegisteredEverywhere/<name>`. Fails
   if the driver isn't registered (no blank import), or isn't remote (its
@@ -102,7 +102,7 @@ only this driver's own tests:
 - definition: the driver's subtests of `TestSecrets`, `TestSizes`,
   `TestPrivileged`, `TestBaseFormat` and
   `TestEveryDriverDecodesItsDefinition`.
-- fake-api: `TestConformanceFakeAPI`.
+- fake-api: `TestConformanceFakeAPI`, every test in it, which must pass.
 
 Fix the driver until they pass. Don't weaken a test to pass it.
 
@@ -129,7 +129,10 @@ own when it needs one.
 `TestConformance` removes what it made and fails if anything of its run
 is left. `internal/e2e` removes every VM in its pool at the end but doesn't
 fail if one stays. So after every live run, and after an interrupted one,
-list both pools (or `DISCO_VM_E2E_POOL`'s, if set) and remove what's left:
+list both pools (or `DISCO_VM_E2E_POOL`'s, if set) and remove what's left.
+The conformance suite also makes VMs in pools named `conformance-<run>`
+for its across-pools and members cases; an interrupted run can leave those
+too.
 
 ```bash
 disco-vm --driver <name> --pool conformance ls -a

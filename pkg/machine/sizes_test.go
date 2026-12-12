@@ -23,8 +23,12 @@ func TestSizes(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if def.Sizes != sizes[name] {
-				t.Errorf("%s: sizes a machine %t, want %t", name, def.Sizes, sizes[name])
+			w, ok := sizes[name]
+			if !ok {
+				t.Fatalf("%s is not in the list", name)
+			}
+			if def.Sizes != w {
+				t.Errorf("%s: sizes a machine %t, want %t", name, def.Sizes, w)
 			}
 		})
 	}
