@@ -730,7 +730,16 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 			t.Skip("the driver holds no fence")
 		}
 		inst := create(t, start)
-		m := boot(t, inst)
+		// Started, not booted: a machine Boot runs is this process's, which
+		// no Attach finds and State reads stopped on local drivers.
+		startCtx, cancel := context.WithTimeout(ctx, cfg.Timeout)
+		m, err := driver.Start(startCtx, inst, machine.BootOptions{})
+		cancel()
+		if err != nil {
+			t.Fatalf("start: %v", err)
+		}
+		t.Cleanup(func() { _ = m.Kill(context.Background()) })
+		reachable(t, m)
 		reads := func(e machine.Egress, when string) {
 			t.Helper()
 			got, err := driver.Instance(ctx, inst.Name)
