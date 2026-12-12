@@ -218,8 +218,9 @@ func targetFromEnv() target {
 // driver's default base), written in $DISCO_VM_E2E_DIR (/srv by default),
 // and what its URLs do said by $DISCO_VM_E2E_LASTING_URL and
 // $DISCO_VM_E2E_NO_FROM ("1" for true). It is held to the remote drivers'
-// checks: the service file's tcp:0.0.0.0:7302, an https ingress URL, and,
-// with a lasting URL, the same ingress and pool URL running and stopped.
+// checks: the service file's tcp:0.0.0.0:7302, an https ingress URL, a pool
+// URL that is the ingress URL (unless the token is in the URL), and, with a
+// lasting URL, the same ingress and pool URL running and stopped.
 // What it does not check is a driver's own (daytona's signed URLs, boxd's
 // networks): give the driver a case of its own once it needs one. The
 // driver's key is the command line's to find, as for any run.

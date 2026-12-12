@@ -118,7 +118,9 @@ func preconditions(task string) string {
 		indent := len(l) - len(strings.TrimLeft(l, " "))
 		var b strings.Builder
 		for _, m := range lines[i+1:] {
-			if strings.TrimSpace(m) != "" && len(m)-len(strings.TrimLeft(m, " ")) <= indent {
+			// YAML may write the list at the key's own indent.
+			mi := len(m) - len(strings.TrimLeft(m, " "))
+			if strings.TrimSpace(m) != "" && (mi < indent || mi == indent && !strings.HasPrefix(strings.TrimSpace(m), "- ")) {
 				break
 			}
 			b.WriteString(m + "\n")
