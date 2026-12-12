@@ -1083,8 +1083,8 @@ func TestURL(t *testing.T) {
 	if want == "" && tg.remote {
 		// A remote driver with no case of its own is held to all of its
 		// guest's addresses, as boxd, archil and daytona listen; one whose
-		// provider relays to the guest's loopback (boat: tcp:127.0.0.1:7302)
-		// needs a case of its own.
+		// provider relays its URL to the guest's loopback says
+		// tcp:127.0.0.1:7302, and needs a case of its own.
 		want = "tcp:0.0.0.0:7302"
 	}
 	if want != "" && address != want {
