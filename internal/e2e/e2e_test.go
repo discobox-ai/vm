@@ -976,6 +976,8 @@ func TestURL(t *testing.T) {
 			t.Fatalf("%s of a stopped instance on %s: exit %d, want its URL\n%s", strings.Join(args, " "), tg.driver, code, out)
 		case tg.lastingURL:
 			stopped[scope] = strings.TrimSpace(out)
+		case code == 0 && tg.remote && strings.HasPrefix(out, "https://"):
+			t.Fatalf("%s of a stopped instance on %s gave its URL, want it refused as not running: if its URL is the same across a stop, set DISCO_VM_E2E_LASTING_URL=1", strings.Join(args, " "), tg.driver)
 		case code == 0 || !strings.Contains(out, "not running"):
 			t.Fatalf("%s of a stopped instance: exit %d\n%s", strings.Join(args, " "), code, out)
 		}

@@ -23,6 +23,18 @@ missed it, add the shared test too, and name it on the line.
 - The provider deletes or pauses idle sandboxes (Daytona: 300 s by
   default). Set the lifecycle on every create and fork, and renew it at
   start and attach. (`daytona/REVIEW.md`)
+- A stop kept the machine warm, so a start a moment later found the
+  processes and `/tmp` from before it (Boat, Dec 13, 2026). Compare the boot
+  ID over a quick stop and start, and reboot a guest that kept it. No shared
+  test catches this; have the fake keep its processes over a stop.
+- A guest powered itself off, and the provider read it as running and failed
+  its stop (Boat, Dec 13, 2026). The VM must read stopped, start again, and
+  be removed. No shared test does this.
+- A provider cleans up later than it says: snapshots of Vercel's deleted
+  sandboxes stayed for seconds to 26 minutes, in no listing of VMs (Dec 13,
+  2026). `machinetest`'s leftover check reads the driver's own listing, so
+  it can't see one. List everything the provider bills, and wait before
+  calling it a leak.
 
 ## Calls that fail halfway
 
@@ -31,6 +43,12 @@ missed it, add the shared test too, and name it on the line.
   `daytona/REVIEW.md`)
 - 502, 503 and 504 are `ErrUnavailable`; 500 and 429 are not.
   (`archil/DESIGN.md`, `boxd/DESIGN.md`)
+- The provider did what a call asked, and its answer never came: one of
+  Vercel's calls was held for the driver's whole 5 minute limit after the
+  sandbox had stopped (Dec 13, 2026). Read the state beside a long call,
+  give a call that is safe to repeat seconds rather than minutes, and ask
+  again. No shared test catches this: the suite passed, 5 minutes late. Have
+  the fake do a request and not answer it.
 - A guest command's connection dropped before the provider said how it
   ended, and it read as the command failing. The outcome is unknown: return
   `ErrUnavailable`, and run again only what is safe to run twice, even while
@@ -61,6 +79,9 @@ missed it, add the shared test too, and name it on the line.
   its ID first, and have the fake miss a sandbox once. No shared test
   catches this: `machinetest`'s leftover check reads the same listing, so
   only the fake's miss tests it.
+- Two creates of one name each read a listing that missed the other's, and
+  both won. Merge two listings to pick the winner too, not only for a
+  lookup. Have the fake run two creates at once.
 - A short page looks like the whole list. Page to the end, treat a repeated
   cursor as an error, and have the fake page two at a time.
   (`archil/REVIEW.md`, `daytona/REVIEW.md`)
@@ -72,6 +93,9 @@ missed it, add the shared test too, and name it on the line.
   (`daytona/REVIEW.md`)
 - A copy kept the old URL token. A fork gets its own token or host; the old
   one opens nothing. (`daytona/REVIEW.md`)
+- A base shipped no `/etc/machine-id`, so systemd's first boot waited at a
+  prompt for good (Vercel's Arch image, Dec 13, 2026), and a copy has its
+  source's. Write a new one at every create. No shared test checks it.
 - A fork came back unfenced. A fork keeps the VM's fence; only an enforced
   read-back counts. (`daytona/DESIGN.md`)
 
@@ -115,6 +139,21 @@ missed it, add the shared test too, and name it on the line.
   (`daytona/REVIEW.md`, `archil/REVIEW.md`, vm#327)
 - HTTP/2 output streams starve one another. Speak HTTP/1.1 to the guest.
   (`daytona/REVIEW.md`)
+- The provider cut a command's output stream after minutes, with no error,
+  while the command ran on (Vercel, 341 s, Dec 13, 2026). The end of a
+  stream is not an exit: pick it up again, and ask for the exit code. Have
+  the fake cut a stream.
+- The provider's kill reached the `sudo` it wraps a command in, and not the
+  command (Vercel, Dec 13, 2026). After a kill, look in the guest for the
+  process, a background child and an orphaned grandchild.
+- A command exits on the last of its stdin, and the write's answer is then a
+  404 or a 504. That chunk arrived: don't fail the process for it.
+- A command API that answers output as JSON text loses bytes that aren't
+  UTF-8. Send every byte value through it before relying on it.
+- Over SSH, sshd may ignore `signal`, closing a session kills nothing, the
+  exit comes before the output ends, a child can hold the session open, and
+  a connection's eleventh session is refused. Kill by a token in the
+  environment, bound the wait after the exit, and have the fake do all five.
 - `Machine.Done` closed on a pause that keeps memory, so a paused machine
   read as stopped. Done closes on a stop only. Enforced by `machinetest`
   pause-and-resume ("a paused machine reads as stopped").
@@ -147,3 +186,10 @@ missed it, add the shared test too, and name it on the line.
   list. Enforced by `refusals_test.go`.
 - A region was added and listings silently narrowed. Make it required.
   (`pkg/machine/REVIEW.md`)
+- A driver with an image of its own declared no `Definition.Base`, so its
+  help said it refuses a fresh VM, and the refusals stage skipped its fresh
+  creates (Boat, Dec 13, 2026). Declare a base wherever `Create` takes no
+  `From`. Enforced by `refusals_test.go`.
+- A key lacked one action a capability needs (Boat's `host`). Call each
+  action where it is needed and nowhere before, so a key without it fails
+  that alone and not every create, and report the live tests it fails.

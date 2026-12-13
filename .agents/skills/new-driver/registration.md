@@ -62,3 +62,9 @@ the `pkg/machine` tables. The rest are on you and the reviewer.
   list `test:<name>` followed by a space, as the others are; also add the
   provider to "Project Structure" and the brief to its list of driver
   briefs).
+- Files that name drivers in a sentence, where it applies to this one:
+  `internal/cli/instances.go` (what `url` prints), and for a driver with a
+  region, `pkg/engine/DESIGN.md` and `pkg/machine/REVIEW.md`.
+- `pkg/machine/DESIGN.md` is at repocheck's 600 lines: add the column and
+  the link without adding a line, and put the rest in the driver's own
+  `DESIGN.md`.

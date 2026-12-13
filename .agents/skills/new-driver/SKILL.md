@@ -52,6 +52,21 @@ step 2's probes decide what stays in it.
   every remote driver takes a region; a provider with none gets no region
   field, its `DESIGN.md` says so, and the same change corrects that
   sentence in `remote.md`.
+- Every Linux guest runs systemd, and every guest operation enters its
+  namespaces (ADR 26-11-20-447). Where the provider's own init is PID 1,
+  the driver starts systemd in namespaces of its own, as `daytona` and
+  `archil` do. Say what happens on a base without it.
+- Declare `Definition.Base` wherever `Create` makes a VM with no `From`,
+  even if the provider has one image: a driver that declares none refuses a
+  fresh VM, and its help says so. Give the base `Format: OCIImage` only if
+  the provider pulls any public image; one that pulls from its own registry
+  alone leaves the format out.
+- A provider with one public URL for both scopes (`ingress` and `pool`)
+  declares both optional, and refuses a request that has one strictly on
+  and the other strictly off.
+- Don't declare half a capability. `AcrossPools` is a copy from another
+  pool and a forward to one; a provider that can do only the copy leaves it
+  out, and `DESIGN.md` says which half is missing.
 - A provider with no stop, only run and pause: look for a pause that drops
   memory (a filesystem-only pause) to be stopped, and tell the two apart on
   a read by ID. The OpenAPI spec is where to find it, not the guides.
@@ -66,6 +81,20 @@ from the env file) for: create, read, list, start, stop, delete, a fork or
 snapshot, exec, and a file copy. Write down in `DESIGN.md` what you saw:
 status codes, how long a create takes, whether a read right after a start
 says running, whether a list shows a new sandbox at once, how errors look.
+Then the calls that went wrong for other drivers:
+
+- create a name that is taken, and list which actions the key is allowed;
+- kill a command with a child of its own, and look in the guest for both;
+- run a command for ten minutes with its output stream open;
+- send every byte value through a command's stdin and its output;
+- `poweroff` from inside the guest, then read, start and delete the VM;
+- stop and start at once, and compare `/proc/sys/kernel/random/boot_id`;
+- read `/etc/machine-id` in a VM and in a copy of it.
+
+Use only the key you were given. A credential the provider leaves in a
+guest is not yours to try: if `Bare` can't be shown without it, don't
+declare it, and put it under "Not checked".
+
 Remove everything you made.
 
 Check: each surprise is in `DESIGN.md` with the date, and nothing is left
@@ -81,6 +110,11 @@ reference driver. A guest that is a process on this host shares its
 network, so `TestConformanceFakeAPI` sets `machinetest.Config.HostGuest`
 to say so, and the suite skips the checks that look at the network from
 inside the guest.
+
+A fake whose ingress URL needs no credential also sets `UnreachedIngress`,
+or the suite dials the provider's real domain. Code that only builds on
+Linux, such as process groups, goes in a `_linux_test.go` file:
+`check:vet` vets every OS.
 
 Other `machinetest.Config` hooks skip whole subtests when left nil, without
 failing, so set each one the driver's capabilities call for, in the fake
@@ -139,7 +173,10 @@ Then register it everywhere in [registration.md](registration.md).
 Check: `go build ./...` and `go tool task check` (vet on every OS,
 golangci-lint, repocheck, and two tools outside `go tool` it needs
 installed: `shellcheck` for `check:shell` and `actionlint` for
-`check:actions`).
+`check:actions`). `check` and `ci` stop at the first tool that's missing,
+before the tests: without those two, run the rest by name
+(`go tool task verify check:vet check:go check:repo check:ubuntu test`),
+and say in the PR which checks didn't run.
 
 ## 5. Run the harness offline
 
@@ -194,6 +231,12 @@ set -a && . ~/.<name>.env && set +a
 LIVE=1 go tool task test:driver DRIVER=<name>
 ```
 
+Set every variable the run needs in that shell first: the region and
+`DISCO_VM_BASE`, and `DISCO_VM_E2E_LASTING_URL=1` if the VM's URL is the
+same while it is stopped (`TestURL` fails without it, with an answer where
+it wants a refusal). A full run makes about 30 VMs in 25 to 45 minutes, so
+check the plan's hourly and monthly caps against that.
+
 With `LIVE=1` it also runs `TestConformance` and `internal/e2e` against the
 provider, in pools `conformance` and `e2e`. A driver with no case of its
 own in `internal/e2e` gets the generic one, which needs
@@ -239,6 +282,23 @@ build/disco-vm --driver <name> --pool e2e ls -a
 build/disco-vm --driver <name> --pool $p-a ls -a   # the probe's, if it stopped early
 build/disco-vm --driver <name> --pool <pool> rm -f <vm>
 ```
+
+Those listings are the driver's own, so they can't show what the driver
+misses. List the account through the provider's API too: VMs, and whatever
+else it keeps or bills, such as snapshots, disks and images. A provider may
+clean up late (Vercel's snapshots took up to 26 minutes), so look again
+before calling one a leak.
+
+Not every method has a shared live test: none runs a command as another user
+or reads `PoolResources`, and `SetEgress` has one only once vm#340 merges.
+Try each on the provider by hand, or in a live test of the driver's own, and
+say which in `DESIGN.md`.
+
+Read the times as well as the counts. A test that took far longer than the
+others may have waited out a call the provider never answered, and passed.
+
+If you change the driver after a live run, run the harness again: the
+results that count are the final code's.
 
 A failure is one of three things:
 
