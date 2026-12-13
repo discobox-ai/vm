@@ -31,6 +31,13 @@ missed it, add the shared test too, and name it on the line.
   `daytona/REVIEW.md`)
 - 502, 503 and 504 are `ErrUnavailable`; 500 and 429 are not.
   (`archil/DESIGN.md`, `boxd/DESIGN.md`)
+- A guest command's connection dropped before the provider said how it
+  ended, and it read as the command failing. The outcome is unknown: return
+  `ErrUnavailable`, and run again only what is safe to run twice, even while
+  the first still runs. Never rerun a request's own command. The core's
+  staged copy retries what wraps `ErrUnavailable`. Have the fake drop a
+  connection before the exit; no shared test does.
+  (`pkg/machine/REVIEW.md`, `archil/REVIEW.md`, vm#345)
 - Every wait has a bound, even when the caller passes
   `context.Background()`. A 409 on stop isn't success. (`archil/REVIEW.md`)
 - No fixed sleeps. A sleep in the code almost always hides a bug: wait on
