@@ -252,9 +252,39 @@ A failure is one of three things:
 
 ## 7. Record what ran
 
-Fill in what step 4 made:
+Fill in what step 4 made. Three documents, in detail: facts someone needs,
+not length. `docs/drivers/boxd.md`, `docs/drivers/archil.md` and
+`pkg/machine/daytona` show the depth.
 
-- `docs/drivers/<name>.md`: what to set, what it supports, what it doesn't.
+- `docs/drivers/<name>.md`, for someone using the driver:
+  - what the provider is, and what isolates one VM from another;
+  - getting an account and a key, step by step;
+  - every variable and flag, in a table: required or not, its default, and
+    where it is sent;
+  - a worked example, with the output: create, exec, copy, stop, start,
+    commit, a fence, the URL, remove (each the driver has);
+  - what it supports and what it doesn't, with the error each refusal gives;
+  - the plan's limits and what happens at each, what costs money, and how to
+    find and remove what is left;
+  - troubleshooting: each error a run really gave, its cause and its fix.
+- `pkg/machine/<name>/DESIGN.md`, for someone changing it:
+  - how a VM, its pool, its name and "stopped" are kept on the provider;
+  - every `Driver` method, the calls it makes, and what it does when one
+    fails;
+  - every capability, declared or left out, and why;
+  - the guest channel, fences, URLs, and where each secret goes;
+  - the states, the waits and their bounds, with the times measured;
+  - "Seen on <provider>", dated, and "Not checked".
+- `pkg/machine/<name>/REVIEW.md`, for a reviewer: the rules a change must
+  not break, each with the failure behind it and the test that holds it.
+
+Every claim in them was seen on the account, with the date, or is called
+the provider's own claim. Run a command before writing it down as an
+example, and put no key, token or signed URL in one. Repocheck fails a
+`DESIGN.md` over 600 lines.
+
+Then:
+
 - The driver's column in the root `DESIGN.md` proof table: what passed,
   where, and the date. What didn't run stays ⬜, with why.
 - In the PR: the harness's summary for the offline and the live run.
@@ -267,6 +297,8 @@ Fill in what step 4 made:
   `machinetest.Config` hook the fake can't act out); or a test of
   `internal/e2e`'s that only the fake driver runs. Any other skip, such as
   a nil hook the driver could set, is work left.
+- The three documents of step 7 cover all it lists, and the worked example
+  in `docs/drivers/<name>.md` runs as written from a clean shell.
 - `go tool task ci` passes: every test of the driver's own package (with
   `-race`), any shared test added in step 6 against every other driver,
   and the checks.
