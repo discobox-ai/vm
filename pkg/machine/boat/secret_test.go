@@ -70,10 +70,16 @@ func TestTheKeyGoesWhereTheDefinitionSays(t *testing.T) {
 	if err := d.Check(t.Context()); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := d.api.network(t.Context(), "sb"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.api.setNetwork(t.Context(), "sb", networkPolicy{Mode: netDeny}); err != nil {
+		t.Fatal(err)
+	}
 	mu.Lock()
 	defer mu.Unlock()
-	if len(calls) != 2 {
-		t.Fatalf("calls %q, want the listing and the limits", calls)
+	if len(calls) != 4 {
+		t.Fatalf("calls %q, want the listing, the limits, and a policy read and written", calls)
 	}
 	for _, c := range calls {
 		host, rest, _ := strings.Cut(c, " ")

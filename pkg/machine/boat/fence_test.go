@@ -838,6 +838,7 @@ func beside(ctx context.Context, t *testing.T, d *Driver, inst machine.Instance)
 	if err != nil {
 		t.Fatal(err)
 	}
+	sb.Labels[labelForkOf] = inst.ID
 	id, err := d.api.fork(ctx, inst.ID, forkSandbox{Labels: sb.Labels}, "beside")
 	if err != nil {
 		t.Fatal(err)
@@ -901,6 +902,7 @@ func TestSetEgressBesideACommitsSandbox(t *testing.T) {
 			s.state = stateError
 		}
 	}
+	f.refusePut = fork
 	f.mu.Unlock()
 	if _, err := d.SetEgress(ctx, inst, machine.Egress{Allow: []string{"example.com"}}); err != nil {
 		t.Fatalf("SetEgress beside a failed sandbox: %v", err)
@@ -968,5 +970,110 @@ func TestAPolicyUnservedForAMomentFailsNothing(t *testing.T) {
 	})
 	if _, err := d.Instance(ctx, "vm"); err != nil {
 		t.Fatalf("a lookup with one read unserved: %v", err)
+	}
+}
+
+// A commit never leaves the VM a fork that holds another fence: another
+// commit's, older than its own, or one beside a policy of an unknown mode.
+func TestACommitChecksTheForkThatBecomesTheVM(t *testing.T) {
+	if testing.Short() {
+		t.Skip("boots the fake's guests")
+	}
+	limit := sameFenceLimit
+	sameFenceLimit = 100 * time.Millisecond
+	t.Cleanup(func() { sameFenceLimit = limit })
+	t.Cleanup(func() { commitStep = func(_, _ string) {} })
+	for _, c := range []struct {
+		name string
+		step func(f *fakeAPI, old, other string)
+	}{
+		{"another commit's fork", func(f *fakeAPI, _, other string) { f.setOwnPolicy(other, networkPolicy{Mode: netOpen}) }},
+		{"a mode unknown", func(f *fakeAPI, old, other string) {
+			f.setOwnPolicy(old, networkPolicy{Mode: "quarantine"})
+			f.setOwnPolicy(other, networkPolicy{Mode: netOpen})
+		}},
+	} {
+		f, d := fencedDriver(t)
+		ctx := context.Background()
+		inst, err := d.Create(ctx, machine.InstanceSpec{Name: "vm", Egress: &machine.Egress{}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		commitStep = func(_, id string) {
+			other := beside(ctx, t, d, inst)
+			f.mu.Lock()
+			var made time.Time
+			for _, s := range f.sandboxes {
+				if s.id == id {
+					made = s.created
+				}
+			}
+			for _, s := range f.sandboxes {
+				if s.id == other {
+					s.created = made.Add(-time.Millisecond)
+				}
+				if s.id == inst.ID {
+					s.created = made.Add(-time.Hour)
+				}
+			}
+			f.mu.Unlock()
+			c.step(f, inst.ID, other)
+		}
+		if _, err := d.Commit(ctx, inst); err == nil {
+			t.Fatalf("%s: a commit that would leave the VM open succeeded", c.name)
+		}
+		f.mu.Lock()
+		for _, s := range f.sandboxes {
+			if s.id == inst.ID && !s.deleted.IsZero() {
+				t.Errorf("%s: the VM's sandbox was deleted", c.name)
+			}
+		}
+		f.mu.Unlock()
+	}
+}
+
+// A VM made since under the same name isn't given the fence asked of the
+// one before it.
+func TestSetEgressLeavesANewVMOfTheNameAlone(t *testing.T) {
+	if testing.Short() {
+		t.Skip("boots the fake's guests")
+	}
+	f, d := fencedDriver(t)
+	ctx := context.Background()
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "vm"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := beside(ctx, t, d, inst)
+	f.mu.Lock()
+	for _, s := range f.sandboxes {
+		if s.id == other {
+			delete(s.labels, labelForkOf)
+		}
+	}
+	f.mu.Unlock()
+	if _, err := d.SetEgress(ctx, inst, machine.Egress{}); err != nil {
+		t.Fatal(err)
+	}
+	if n := f.netOf(other); n.own {
+		t.Fatalf("a sandbox that is no fork of the VM was given %+v", n)
+	}
+}
+
+// A VM stopping is let stop before its fence is written.
+func TestSetEgressWaitsOutAStop(t *testing.T) {
+	f, d := fencedDriver(t)
+	ctx := context.Background()
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "vm"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	for _, s := range f.sandboxes {
+		s.state, s.next = stateArchiving, stateArchived
+	}
+	f.mu.Unlock()
+	if _, err := d.SetEgress(ctx, inst, machine.Egress{}); err != nil {
+		t.Fatalf("SetEgress of a VM stopping: %v", err)
 	}
 }

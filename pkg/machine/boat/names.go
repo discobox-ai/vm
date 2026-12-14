@@ -30,6 +30,10 @@ const (
 	labelInstance = "ai.discobox.vm.instance"
 	labelFrom     = "ai.discobox.vm.from"
 	labelMadeBy   = "ai.discobox.vm.made-by"
+	// labelForkOf is, on a commit's fork, the sandbox it was forked from,
+	// so a fence set on the VM reaches its forks and no VM made since
+	// (fenceForks).
+	labelForkOf = "ai.discobox.vm.fork-of"
 )
 
 // labels are the labels of the sandbox of a VM spec makes.
