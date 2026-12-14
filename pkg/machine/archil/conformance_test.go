@@ -44,15 +44,14 @@ func TestConformance(t *testing.T) {
 		exerciseDataDiskVM(t, d.(*Driver))
 	})
 	machinetest.Run(t, d, machinetest.Config{
-		CPUs:        2,
-		Memory:      2 << 30,
-		Size:        d.(*Driver).size,
-		Timeout:     5 * time.Minute,
-		ScratchDir:  "/var/lib",
-		Credentials: d.(*Driver).honoredTokens,
-		Pause:       d.(*Driver).pause,
-		// The archil DESIGN.md says such a VM halts; no run has shown it.
-		PowerOff: []string{"systemctl", "poweroff"},
+		CPUs:         2,
+		Memory:       2 << 30,
+		Size:         d.(*Driver).size,
+		Timeout:      5 * time.Minute,
+		ScratchDir:   "/var/lib",
+		Credentials:  d.(*Driver).honoredTokens,
+		Pause:        d.(*Driver).pause,
+		SkipPowerOff: "Archil goes on reporting a guest that powered itself off as running",
 		Members: func(pool string, host machine.PoolHost) (machine.Driver, error) {
 			return machine.New("archil", machine.Config{Pool: pool, Base: image, Keys: machine.KeyFromEnv("archil"), DriverConfig: config, Host: &host})
 		},

@@ -89,31 +89,37 @@ export DECLARED_ENV
 
 # secrets is awk for the environment's secrets: secret[i] is a value no line
 # printed here holds, and no log should, longest first as one may hold
-# another, and from[i] its variable. Those are the declared ones, and any named for a secret but not for where one is
-# kept or sent (BOXD_TOKEN_URL). A value is looked for as the driver sends
+# another, and from[i] its variable. Those are the declared ones, and any
+# named for a secret but not for where one is kept or sent (BOXD_TOKEN_URL). A value is looked for as the driver sends
 # it, without the space around it, and one of several lines (a PEM key) by
 # line, as a log has it. One too short would be found in lines that hold no
 # secret: under 6 characters, or under 12 where only its variable's name, or
-# one line of it, says it is one. Each is looked for percent-encoded too, as
-# a URL in an error holds it.
+# one line of it, says it is one. find[i] is what matches it, with each
+# character but a letter or digit as it is or percent-encoded: a URL in an
+# error holds some encoded and some not, by the part of it they are in.
 secrets='
-function encoded(v,   i, c, at, out) {
+function pattern(v,   i, c, hex, out) {
 	for (i = 1; i <= length(v); i++) {
 		c = substr(v, i, 1)
-		at = index("%+/=:@&?#,;$ ", c)
-		out = out (at ? "%" substr("252B2F3D3A40263F232C3B2420", 2 * at - 1, 2) : c)
+		if (!(c in code)) { out = out c; continue }
+		hex = sprintf("%02X", code[c])
+		if (hex ~ /[A-F]$/) hex = substr(hex, 1, 1) "[" substr(hex, 2) tolower(substr(hex, 2)) "]"
+		out = out "(" (c ~ /[\\^]/ ? "\\" c : "[" c "]") (c == " " ? "|[+]" : "") "|%" hex ")"
 	}
 	return out
 }
 function keep(v, k,   i) {
 	for (i = ++secrets; i > 1 && length(secret[i - 1]) < length(v); i--) {
 		secret[i] = secret[i - 1]
+		find[i] = find[i - 1]
 		from[i] = from[i - 1]
 	}
 	secret[i] = v
+	find[i] = pattern(v)
 	from[i] = k
 }
 BEGIN {
+	for (i = 32; i < 127; i++) if (sprintf("%c", i) !~ /[A-Za-z0-9]/) code[sprintf("%c", i)] = i
 	split(ENVIRON["DECLARED_ENV"], vars, " ")
 	for (i in vars) declared[vars[i]] = 1
 	for (k in ENVIRON) {
@@ -130,7 +136,6 @@ BEGIN {
 			gsub(/^[[:space:]]+|[[:space:]]+$/, "", v)
 			if (length(v) < least) continue
 			keep(v, k)
-			if (encoded(v) != v) keep(encoded(v), k)
 		}
 	}
 }'
@@ -141,9 +146,9 @@ redact() {
 	{
 		for (n = 1; n <= secrets; n++) {
 			line = ""
-			while (i = index($0, secret[n])) {
-				line = line substr($0, 1, i - 1) "[" from[n] "]"
-				$0 = substr($0, i + length(secret[n]))
+			while (match($0, find[n])) {
+				line = line substr($0, 1, RSTART - 1) "[" from[n] "]"
+				$0 = substr($0, RSTART + RLENGTH)
 			}
 			$0 = line $0
 		}
@@ -200,7 +205,7 @@ leaks() {
 		log=$logs/$log.log
 		[ -e "$log" ] || continue
 		if ! hits=$(awk "$secrets"'
-		{ for (n = 1; n <= secrets; n++) if (index($0, secret[n])) hit[from[n]] = 1 }
+		{ for (n = 1; n <= secrets; n++) if ($0 ~ find[n]) hit[from[n]] = 1 }
 		END { for (k in hit) print "              " k " is in " FILENAME }' "$log"); then
 			echo "secrets       FAILED       can't read $log to look for a key"
 			failed=1

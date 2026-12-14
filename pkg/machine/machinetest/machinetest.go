@@ -2103,7 +2103,8 @@ func startMarked(t *testing.T, g machine.Guest) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mark := strconv.FormatUint(1_000_000_000+n, 10)
+	// macOS's sleep takes no more than an int32's seconds.
+	mark := strconv.FormatUint(1_000_000_000+n%1_000_000_000, 10)
 	guestOutput(t, g, []string{"/bin/sh", "-c", `run=nohup; command -v setsid >/dev/null 2>&1 && run=setsid
 $run sleep "$1" </dev/null >/dev/null 2>&1 &
 pid=$!

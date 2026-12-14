@@ -303,6 +303,10 @@ func TestTestDriverScript(t *testing.T) {
 			{[]string{"X1_API_KEY=key-0123456789-tail", "X1_OLD_KEY=key-0123456789"}, "key-0123456789-tail", "-tail"},
 			{[]string{"X1_API_KEY=abcdef12\n"}, "abcdef12", "abcdef12"},
 			{[]string{"X1_API_KEY=abc+def/ghijkl=="}, "https://x1.test/?k=abc%2Bdef%2Fghijkl%3D%3D", "ghijkl"},
+			// Encoded in part, as url.PathEscape does, and as url.QueryEscape.
+			{[]string{"X1_API_KEY=abc+def/ghijkl=="}, "https://x1.test/v1/abc+def%2Fghijkl==/x", "ghijkl"},
+			{[]string{"X1_API_KEY=a b(c)*!d[e]f^g\\h.ijkl"}, "https://x1.test/?k=a+b%28c%29%2A%21d%5be%5Df%5Eg%5Ch.ijkl", "ijkl"},
+			{[]string{"X1_API_KEY=a b(c)*!d[e]f^g\\h.ijkl"}, "a b(c)*!d[e]f^g\\h.ijkl", "ijkl"},
 		} {
 			out, exit := live(t, "panic: sent "+v.logged+"\nFAIL\n", v.env...)
 			if exit != 1 || strings.Contains(out, v.not) || !strings.Contains(out, "X1_API_KEY is in ") {
