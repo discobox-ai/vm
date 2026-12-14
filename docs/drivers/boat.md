@@ -167,21 +167,30 @@ What the policy does, as seen on Boat on Dec 9, 2026:
 These facts are from Boat's documents and from Boat itself, read and seen on
 2026-12-08 and 2026-12-09.
 
-**What ran against Boat** (a $500 plan, fences on by default). On Dec 9,
-2026, at "fix(boat): a VM's own open policy is no fence":
-`TestConformance` passed every fence subtest, with two failures only from
-a key without the `host` action. Its fenced copies are fenced by their
-spec, from unfenced committed VMs. On Dec 10, 2026, `TestFencesOnBoat`, at
-"boat: check a fenced VM's commit and copies on Boat", passed: fenced
-creates and `SetEgress` in place; a fenced VM's commit, whose fork read
-back the fence as the VM's own (`sandbox`); a copy of it asked no fence,
-which read open (`default`) and reached a host the fence had kept out; a
-copy of it asked another fence, which held that one; and an unfenced VM's
-commit and copy, both open (`default`), so copying an unfenced VM needs no
-`network.write`. **Not run against Boat:** an account whose environment
+**What ran against Boat** (a $500 plan, fences on by default). On Dec 14,
+2026, at "test(boat): fail a fence's first answer past it, and make the
+docs say what the code does". That was before this PR moved onto #368,
+whose copies go as tar over the driver's own exec; copies went through the
+core then, and have not run on Boat since:
+
+- `TestConformance` passed every fence subtest. It failed two others,
+  `credentialed-url` and `start-attach-and-stop`, both because the key
+  lacks the `host` action. Its fenced copies are fenced by their spec,
+  from unfenced committed VMs.
+- `TestFencesOnBoat` passed: fenced creates and `SetEgress` in place, a
+  host newly kept out refused at the first request after it; a fenced VM's
+  commit, whose fork read back the fence as the VM's own (`sandbox`); a
+  copy of it asked no fence, which read open (`default`) and reached a host
+  the fence had kept out; a copy of it asked another fence, which held that
+  one; and an unfenced VM's commit and copy, both open (`default`), so
+  copying an unfenced VM needs no `network.write`.
+
+**Not run against Boat:** an account whose environment
 sets a policy, a VM whose own policy is open, and a fork that loses its
-fence (the commit's check of it); the account had none of these, and only
-the fake checks them.
+fence (the commit's check of it); the account had none of these. Nor were
+two commits of a VM at once, a `SetEgress` during a commit, a command from a
+handle held over a restart, or a plan without network controls. Only the
+fake checks them.
 
 ## Not done
 
