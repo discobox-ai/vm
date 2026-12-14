@@ -1,6 +1,7 @@
 package machinetest
 
 import (
+	"errors"
 	"maps"
 	"net"
 	"net/http"
@@ -261,6 +262,25 @@ func TestJudgeFence(t *testing.T) {
 		if (err == nil) != (c.want == "") || err != nil && !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: %v, want %q", c.name, err, c.want)
 		}
+	}
+}
+
+// TestJudgeFenceKeepsALeakPastAFailedAsk: an ask that fails hides no leak an
+// earlier one saw.
+func TestJudgeFenceKeepsALeakPastAFailedAsk(t *testing.T) {
+	const github = "https://github.com/"
+	reached := map[string]fenceAnswer{github: {verdict: fenceAnswered, status: "200", saw: "HTTP/2 200"}}
+	broke := errors.New("the guest went")
+	n := 0
+	ask := func() (map[string]fenceAnswer, error) {
+		if n++; n > 1 {
+			return nil, broke
+		}
+		return reached, nil
+	}
+	err := judgeFence(ask, reached, nil, time.Minute, t.Logf)
+	if !errors.Is(err, broke) || !strings.Contains(err.Error(), "reached "+github) {
+		t.Fatalf("%v, want both the failed ask and the leak before it", err)
 	}
 }
 

@@ -2505,10 +2505,9 @@ exit $open
 // probeResolves are curl --resolve entries, HOST:PORT:ADDR, for each URL's
 // host as this process resolves it (an IPv4 address), for a member that
 // resolves no name. A URL whose host is an address needs none. A host that
-// does not resolve here, or to no IPv4 address, fails the case: its probe
-// would fail on the member's missing resolver and pass, proving nothing.
-func probeResolves(ctx context.Context, t *testing.T, urls ...string) []string {
-	t.Helper()
+// does not resolve here, or to no IPv4 address, is an error: its probe would
+// fail on the member's missing resolver and pass, proving nothing.
+func probeResolves(ctx context.Context, urls ...string) ([]string, error) {
 	var entries []string
 	for _, raw := range urls {
 		if raw == "" {
@@ -2516,7 +2515,7 @@ func probeResolves(ctx context.Context, t *testing.T, urls ...string) []string {
 		}
 		u, err := url.Parse(raw)
 		if err != nil {
-			t.Fatalf("a member's probe of %q: %v", raw, err)
+			return nil, fmt.Errorf("a probe of %q: %w", raw, err)
 		}
 		if net.ParseIP(u.Hostname()) != nil {
 			continue
@@ -2527,15 +2526,15 @@ func probeResolves(ctx context.Context, t *testing.T, urls ...string) []string {
 		}
 		addrs, err := net.DefaultResolver.LookupHost(ctx, u.Hostname())
 		if err != nil {
-			t.Fatalf("resolve %s, which a member that resolves nothing is probed at: %v", u.Hostname(), err)
+			return nil, fmt.Errorf("resolve %s, to probe it at: %w", u.Hostname(), err)
 		}
 		i := slices.IndexFunc(addrs, func(a string) bool { ip := net.ParseIP(a); return ip != nil && ip.To4() != nil })
 		if i < 0 {
-			t.Fatalf("%s, which a member that resolves nothing is probed at, has no IPv4 address: %v", u.Hostname(), addrs)
+			return nil, fmt.Errorf("%s, to be probed at, has no IPv4 address: %v", u.Hostname(), addrs)
 		}
 		entries = append(entries, u.Hostname()+":"+port+":"+addrs[i])
 	}
-	return entries
+	return entries, nil
 }
 
 // removed is c as it judges a URL with its token removed.
