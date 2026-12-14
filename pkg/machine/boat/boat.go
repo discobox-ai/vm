@@ -283,7 +283,7 @@ func (d *Driver) create(ctx context.Context, spec machine.InstanceSpec, size str
 		// must be: it needs network.write and Boat's plan.
 		body.Network = policyOf(spec.Egress)
 		if body.Network == nil {
-			srcNet, err := d.api.network(ctx, src.ID)
+			srcNet, err := d.policy(ctx, src.ID)
 			if err != nil {
 				return machine.Instance{}, fmt.Errorf("boat: the fence of %s: %w", spec.From.Name, err)
 			}
@@ -1014,9 +1014,9 @@ var sameFenceLimit = 10 * time.Second
 // not take a fence for it.
 //
 // Another commit may delete old meanwhile, having checked the fork it left.
-// Then own is held to last, the fence old was last read with, or to the heir's;
-// one that holds neither passes only where Commit removes it, the heir being
-// whole.
+// Then own is held to last, the fence old was last read with. One that holds
+// another passes where Commit removes it, the heir being whole, and where it
+// is the VM and holds a fence still.
 func (d *Driver) heirsFence(ctx context.Context, name, old, own string, last *machine.Egress) (*machine.Egress, error) {
 	deadline := time.Now().Add(sameFenceLimit)
 	for {
@@ -1043,14 +1043,23 @@ func (d *Driver) heirsFence(ctx context.Context, name, old, own string, last *ma
 		default:
 			last = fenceOf(n)
 		}
+		if heir.ID != own && heir.State == stateError {
+			return nil, fmt.Errorf("another commit's fork %s failed, and would be the VM", heir.ID)
+		}
 		err = d.holdsFence(ctx, own, last)
+		if err != nil && gone && heir.ID == own && last != nil {
+			// A SetEgress may have changed the fence since last was read,
+			// and the other commit checked this fork against that one. An
+			// open fork is no such change.
+			if n, nerr := d.policy(ctx, own); nerr == nil && fenceOf(n) != nil {
+				return fenceOf(n), nil
+			}
+		}
 		switch {
 		case err == nil && (gone || heir.ID == own):
 			return last, nil
 		case gone && heir.ID != own && heir.State == stateArchived:
 			return last, nil
-		case err == nil && heir.State == stateError:
-			return nil, fmt.Errorf("another commit's fork %s failed, and would be the VM", heir.ID)
 		case err == nil:
 			err = d.holdsFence(ctx, heir.ID, last)
 			if err == nil {

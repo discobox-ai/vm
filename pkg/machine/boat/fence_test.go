@@ -1243,3 +1243,62 @@ func TestACommandWaitsForTheFence(t *testing.T) {
 		t.Fatalf("a command ran with the fence not enforced: %+v", n)
 	}
 }
+
+// A sandbox that begins to stop between its read and its fence's write is
+// waited for and written again, and one that keeps refusing its fence isn't
+// reported fenced.
+func TestSetEgressWritesAgainAfterAConflict(t *testing.T) {
+	f, d := fencedDriver(t)
+	ctx := context.Background()
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "vm"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	f.conflictPuts = 2
+	f.mu.Unlock()
+	if _, err := d.SetEgress(ctx, inst, machine.Egress{}); err != nil {
+		t.Fatalf("SetEgress after two conflicts: %v", err)
+	}
+	if n := f.netOf(inst.ID); n.mode != netDeny {
+		t.Fatalf("the VM holds %+v, want deny", n)
+	}
+	f.mu.Lock()
+	f.refusePut = inst.ID
+	for _, s := range f.sandboxes {
+		s.state = stateError
+	}
+	f.mu.Unlock()
+	if _, err := d.SetEgress(ctx, inst, machine.Egress{Allow: []string{"example.com"}}); err == nil {
+		t.Fatal("a failed VM that took no fence reads as fenced")
+	}
+}
+
+// A commit whose fork another commit left the VM, its fence changed since it
+// was read, finishes with the fence the fork has.
+func TestACommitFinishedByAnotherKeepsAFenceSetMeanwhile(t *testing.T) {
+	if testing.Short() {
+		t.Skip("boots the fake's guests")
+	}
+	f, d := fencedDriver(t)
+	ctx := context.Background()
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "vm", Egress: &machine.Egress{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { commitStep = func(_, _ string) {} })
+	commitStep = func(_, own string) {
+		f.setOwnPolicy(own, networkPolicy{Mode: netAllow, Allow: []string{"example.org"}})
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		for _, s := range f.sandboxes {
+			if s.id == inst.ID {
+				s.deleted = time.Now()
+			}
+		}
+	}
+	got, err := d.Commit(ctx, inst)
+	if err != nil || got.Egress == nil || !slices.Equal(got.Egress.Allow, []string{"example.org"}) {
+		t.Fatalf("the commit gave %+v, %v; want its fork with the fence set meanwhile", got, err)
+	}
+}

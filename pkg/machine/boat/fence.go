@@ -264,7 +264,7 @@ func (d *Driver) SetEgress(ctx context.Context, inst machine.Instance, egress ma
 	// by its state then, and a commit that deletes its sandbox leaves a VM
 	// of another ID, as a stale handle's.
 	var n sandboxNetwork
-	_, err = d.api.setNetwork(ctx, sb.ID, *policyOf(&egress))
+	err = d.putFence(ctx, sb, egress)
 	if err == nil {
 		err = d.fenceForks(ctx, sb, egress)
 	}
@@ -278,6 +278,36 @@ func (d *Driver) SetEgress(ctx context.Context, inst machine.Instance, egress ma
 		return machine.Egress{}, fmt.Errorf("boat: fence %s: %w", inst.Name, err)
 	}
 	return *egressOf(n), nil
+}
+
+// putFence saves the fence on sandbox sb once it is neither starting nor
+// stopping, again where it began to since it was read (409). One that failed
+// may not take it, which is no error: a commit never leaves one the VM
+// (heirsFence), and a start of the VM itself holds it to what Boat has saved.
+func (d *Driver) putFence(ctx context.Context, sb sandbox, egress machine.Egress) error {
+	deadline := time.Now().Add(fenceLimit)
+	for {
+		now, err := d.steady(ctx, sb)
+		failed := now.State == stateError || now.State == stateCancelled
+		if err != nil && !failed {
+			return err
+		}
+		_, err = d.api.setNetwork(ctx, sb.ID, *policyOf(&egress))
+		switch {
+		case failed && isConflict(err):
+			return nil
+		case !isConflict(err) || time.Now().After(deadline):
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(d.poll):
+		}
+		if sb, err = d.api.sandbox(ctx, sb.ID); err != nil {
+			return err
+		}
+	}
 }
 
 // fenceForks saves the fence on every fork a commit made of the VM vm
@@ -295,15 +325,8 @@ func (d *Driver) fenceForks(ctx context.Context, vm sandbox, egress machine.Egre
 		if sb.ID == vm.ID || sb.Labels[labelPool] != d.pool || sb.Labels[labelInstance] != name || sb.Labels[labelForkOf] != vm.ID {
 			continue
 		}
-		now, err := d.steady(ctx, sb)
-		failed := now.State == stateError || now.State == stateCancelled
-		if err == nil || failed {
-			_, err = d.api.setNetwork(ctx, sb.ID, *policyOf(&egress))
-		}
-		// One deleted since the listing can't become the VM. One that
-		// failed may not take the fence, and then a commit that would
-		// leave it the VM is refused (Commit).
-		if err != nil && !isNotFound(err) && (!failed || !refused(err)) {
+		// One deleted since the listing can't become the VM.
+		if err := d.putFence(ctx, sb, egress); err != nil && !isNotFound(err) {
 			return fmt.Errorf("its fence is set, but not on sandbox %s, which a commit made: %w", sb.ID, err)
 		}
 	}
