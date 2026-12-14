@@ -24,8 +24,9 @@
 // attached to from another call, its service has an ingress URL this process
 // connects to where the driver gives one, and a pool URL that is an HTTP URL
 // or the ingress one where it has one, and it is found stopped once its
-// guest powers off, asked by the driver or by itself; nothing that ran
-// before a stop runs after the start that follows it at once; a
+// guest powers off, asked by the driver, or by itself where
+// Config.PowerOff is set; nothing that ran before a stop runs after the
+// start that follows it at once; a
 // guest's agent port is dialed through an attached machine and no port but
 // the agent's and the service's is, and a guest reaches a peer's agent port
 // through a forward and no other of its ports, or the driver refuses both; a
@@ -1476,9 +1477,6 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 		inst := create(t, start)
 		m := startNow(t, inst)
 		mark := startMarked(t, m)
-		if !markedRuns(t, m, mark) {
-			t.Fatal("a process just started isn't found, so this can't tell whether a stop ends one")
-		}
 		shutdown(t, m)
 		m = startNow(t, inst)
 		if markedRuns(t, m, mark) {
@@ -2064,8 +2062,9 @@ echo $pid`}
 }
 
 // startMarked starts a process in the guest that outlives the exec that
-// started it, and returns the argument that tells it from any other. A PID
-// wouldn't: a guest just booted may give the same one to another process.
+// started it, and returns the argument that tells it from any other, once
+// it runs. A PID wouldn't tell: a guest just booted may give the same one to
+// another process.
 func startMarked(t *testing.T, g machine.Guest) string {
 	t.Helper()
 	n, err := strconv.ParseUint(randomHex(4), 16, 32)
@@ -2074,8 +2073,12 @@ func startMarked(t *testing.T, g machine.Guest) string {
 	}
 	mark := strconv.FormatUint(1_000_000_000+n, 10)
 	guestOutput(t, g, []string{"/bin/sh", "-c", `run=nohup; command -v setsid >/dev/null 2>&1 && run=setsid
-$run sleep "$1" </dev/null >/dev/null 2>&1 &
-sleep 1`, "sh", mark})
+$run sleep "$1" </dev/null >/dev/null 2>&1 &`, "sh", mark})
+	for deadline := time.Now().Add(30 * time.Second); !markedRuns(t, g, mark); time.Sleep(100 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("a process just started isn't found, so this can't tell whether a stop ends one")
+		}
+	}
 	return mark
 }
 

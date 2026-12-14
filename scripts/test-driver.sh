@@ -59,7 +59,6 @@ if [ -z "$logs" ] || ! mkdir -p "$logs"; then
 	echo "$0: no directory for the logs: ${logs:-mktemp failed}" >&2
 	exit 2
 fi
-# A stage this run doesn't reach must not leave an earlier run's log.
 if [ "${LIVE:-}" = 1 ] && [ -n "${TEST_DRIVER_ENV:-}" ]; then
 	if [ ! -r "$TEST_DRIVER_ENV" ]; then
 		echo "$0: can't read TEST_DRIVER_ENV: $TEST_DRIVER_ENV" >&2
@@ -70,6 +69,7 @@ if [ "${LIVE:-}" = 1 ] && [ -n "${TEST_DRIVER_ENV:-}" ]; then
 	. "$TEST_DRIVER_ENV"
 	set +a
 fi
+# A stage this run doesn't reach must not leave an earlier run's log.
 rm -f "$logs"/registration.log "$logs"/refusals.log "$logs"/definition.log "$logs"/fake-api.log "$logs"/conformance.log "$logs"/e2e.log
 failed=0
 

@@ -185,8 +185,12 @@ missed it, add the shared test too, and name it on the line.
   with numbered lines before you resume a stream on one; where output is
   lost, a cut stream is `ErrUnavailable`.
 - The provider's kill reached one process and left its children (E2B, Dec 14,
-  2026). Start the command under `setsid`, which keeps its PID, and kill the
-  group with a second command. dash takes `kill -KILL -PID`, and not
+  2026). Give the command a session of its own and kill that group with a
+  second command. `setsid` keeps the PID only where its caller leads no
+  process group: a provider that starts each command in its own group gets a
+  fork, a PID that exits at once and a kill that reaches nothing. Compare the
+  provider's PID with `setsid --wait sh -c 'echo $$'` first; where they
+  differ, kill the group by the PID the command itself reports. dash takes `kill -KILL -PID`, and not
   `kill -KILL -- -PID`.
 
 ## Reports and failures
