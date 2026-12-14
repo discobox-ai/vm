@@ -113,7 +113,8 @@ func TestConformance(t *testing.T) {
 			return fake.Size(ctx, server, inst)
 		},
 		// The server's fake pauses it, as a provider would.
-		Pause: func(ctx context.Context, inst machine.Instance) error { return fake.Pause(ctx, server, inst) },
+		Pause:     func(ctx context.Context, inst machine.Instance) error { return fake.Pause(ctx, server, inst) },
+		HostGuest: "a fake guest is a process on this host, on its network and its mounts",
 		// A fake guest is a host process, on the host's clock.
 		PauseHold: 2 * time.Second,
 	})

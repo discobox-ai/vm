@@ -198,6 +198,7 @@ func TestConformanceFakeAPI(t *testing.T) {
 				Timeout:    30 * time.Second,
 				ScratchDir: "/scratch",
 				Pause:      d.pause,
+				HostGuest:  "the stand-in's guest is a process on this host, on its network and its mounts",
 				// The stand-in's guest is a host process, on the host's clock.
 				PauseHold: 2 * time.Second,
 				// The stand-in's proxies are at names under boxd.test.

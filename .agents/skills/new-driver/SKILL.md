@@ -126,7 +126,11 @@ Other `machinetest.Config` hooks skip whole subtests when left nil, without
 failing, so set each one the driver's capabilities call for, in the fake
 run and the live one: `Pause` (the paused-instance subtest), `Members`
 (the `pool` subtest, for a driver whose `Capabilities.Members` is set),
-`Pool` (`AcrossPools`) and `Keyed` (`Keys` that issue). Read the comment on
+`Pool` (`AcrossPools`) and `Keyed` (`Keys` that issue). In the
+live run alone, set `PowerOff` (`systemctl poweroff`, say): it powers the
+guest off from inside, and a fake's guest is this host. If the provider
+can't tell that a guest is off, and neither can the driver, leave it nil and
+say so in `docs/drivers/<name>.md`, as boxd's does. Read the comment on
 each field in `pkg/machine/machinetest/machinetest.go`; archil's
 `conformance_test.go` sets `Pause` and `Members`.
 
@@ -245,11 +249,11 @@ any live run.
 Then:
 
 ```bash
-set -a && . ~/.<name>.env && set +a
-LIVE=1 go tool task test:driver DRIVER=<name>
+TEST_DRIVER_ENV=~/.<name>.env LIVE=1 go tool task test:driver DRIVER=<name>
 ```
 
-Set every variable the run needs in that shell first: the region and
+The harness reads that file itself, and fails if a log holds the key. Put
+every variable the run needs in it: the region and
 `DISCO_VM_BASE`, and `DISCO_VM_E2E_LASTING_URL=1` if the VM's URL is the
 same while it is stopped (`TestURL` fails without it, with an answer where
 it wants a refusal). A full run makes about 30 VMs in 25 to 45 minutes, so
@@ -313,8 +317,8 @@ Not every method has a shared live test: none runs a command as another user,
 reads `PoolResources`, or calls `SetEgress`. Try each on the provider by
 hand, or in a live test of the driver's own, and say which in `DESIGN.md`.
 
-Read the times as well as the counts. A test that took far longer than the
-others may have waited out a call the provider never answered, and passed.
+The harness names a test that took over five minutes as slow. It may have
+waited out a call the provider never answered, and passed: look in its log.
 
 If you change the driver after a live run, run the harness again: the
 results that count are the final code's.

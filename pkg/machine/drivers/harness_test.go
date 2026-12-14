@@ -187,6 +187,65 @@ func TestTestDriverScript(t *testing.T) {
 			}
 		})
 	}
+	// live runs the script with LIVE=1, each stage passing, and conformance
+	// printing what the key file's variable holds.
+	live := func(t *testing.T, conformance string, env ...string) (string, int) {
+		t.Helper()
+		dir := t.TempDir()
+		bin, stub := filepath.Join(dir, "bin"), filepath.Join(dir, "stub")
+		for _, d := range []string{bin, stub} {
+			if err := os.Mkdir(d, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(bin, "go"), []byte(stubGo), 0o755); err != nil { //nolint:gosec // G306: the stub must run
+			t.Fatal(err)
+		}
+		for stage, out := range good {
+			if err := os.WriteFile(filepath.Join(stub, stage), []byte(out), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(stub, "other"), []byte(conformance), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "x1.env"), []byte("X1_API_KEY=not-a-real-key-0123\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		// Traced, as the shell that printed a key was.
+		cmd := exec.CommandContext(t.Context(), "sh", "-x", script, "x1") //nolint:gosec // G204: the repository's own script
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "STUB_DIR="+stub, "TEST_DRIVER_LOGS=logs", "TEST_DRIVER_DIR=", "LIVE=1")
+		cmd.Env = append(cmd.Env, env...)
+		out, err := cmd.CombinedOutput()
+		if ee, ok := errors.AsType[*exec.ExitError](err); ok {
+			return string(out), ee.ExitCode()
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		return string(out), 0
+	}
+	t.Run("a key file, and a log that holds the key", func(t *testing.T) {
+		out, exit := live(t, pass("TestConformance/boot")+"sent not-a-real-key-0123\n", "TEST_DRIVER_ENV=x1.env")
+		if exit != 1 || !strings.Contains(out, "secrets       FAILED") || !strings.Contains(out, "X1_API_KEY is in ") || !strings.Contains(out, "conformance.log") {
+			t.Errorf("exit %d\n%s\nwant 1, naming X1_API_KEY and conformance.log", exit, out)
+		}
+		if strings.Contains(out, "not-a-real-key-0123") {
+			t.Errorf("the output holds the key:\n%s", out)
+		}
+	})
+	t.Run("a key file, and a slow test", func(t *testing.T) {
+		out, exit := live(t, "--- PASS: TestConformance (900.00s)\n    --- PASS: TestConformance/stuck (335.51s)\n    --- PASS: TestConformance/boot (40.00s)\nok\n", "TEST_DRIVER_ENV=x1.env")
+		if exit != 0 || !strings.Contains(out, "slow: TestConformance/stuck took 335s") || strings.Contains(out, "slow: TestConformance took") || strings.Contains(out, "slow: TestConformance/boot") {
+			t.Errorf("exit %d\n%s\nwant 0, naming only TestConformance/stuck as slow", exit, out)
+		}
+	})
+	t.Run("a key file that isn't there", func(t *testing.T) {
+		out, exit := live(t, pass("TestConformance/boot"), "TEST_DRIVER_ENV=missing.env")
+		if exit != 2 || !strings.Contains(out, "can't read TEST_DRIVER_ENV") {
+			t.Errorf("exit %d\n%s\nwant 2, saying so", exit, out)
+		}
+	})
 	t.Run("no directory for the logs", func(t *testing.T) {
 		cmd := exec.CommandContext(t.Context(), "sh", script, "x1") //nolint:gosec // G204: the repository's own script
 		cmd.Env = append(os.Environ(), "TEST_DRIVER_LOGS=", "TMPDIR="+filepath.Join(t.TempDir(), "missing"))

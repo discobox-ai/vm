@@ -19,8 +19,17 @@
 #                 pool conformance
 #   e2e           internal/e2e with DISCO_VM_DRIVER=NAME, in pool e2e
 #
+# With LIVE=1, TEST_DRIVER_ENV names a file of the driver's variables (its
+# key), which this reads itself, so whoever runs it needn't open the file.
+#
 # Each stage's full output is in TEST_DRIVER_LOGS (a temporary directory by
 # default). It exits non-zero if any stage failed; every stage runs anyway.
+# It also fails if a log holds the value of a variable whose name ends in KEY,
+# TOKEN, SECRET or PASSWORD, and names each test that took over five minutes,
+# which may have waited out a call that was never answered.
+#
+# Not under sh -x or -v: either would print the key as the file is read.
+set +xv
 set -u
 [ $# -eq 1 ] || { echo "usage: $0 NAME" >&2; exit 2; }
 name=$1
@@ -35,6 +44,10 @@ case ${TEST_DRIVER_LOGS:-} in
 '' | /*) ;;
 *) TEST_DRIVER_LOGS=${TEST_DRIVER_DIR:-$PWD}/$TEST_DRIVER_LOGS ;;
 esac
+case ${TEST_DRIVER_ENV:-} in
+'' | /*) ;;
+*) TEST_DRIVER_ENV=${TEST_DRIVER_DIR:-$PWD}/$TEST_DRIVER_ENV ;;
+esac
 # Every path below is the repository's, wherever this is run from. CDPATH
 # would send a relative cd elsewhere, and print where.
 if ! CDPATH='' cd -- "$(dirname -- "$0")/.." >/dev/null || [ ! -f go.mod ]; then
@@ -47,6 +60,16 @@ if [ -z "$logs" ] || ! mkdir -p "$logs"; then
 	exit 2
 fi
 # A stage this run doesn't reach must not leave an earlier run's log.
+if [ "${LIVE:-}" = 1 ] && [ -n "${TEST_DRIVER_ENV:-}" ]; then
+	if [ ! -r "$TEST_DRIVER_ENV" ]; then
+		echo "$0: can't read TEST_DRIVER_ENV: $TEST_DRIVER_ENV" >&2
+		exit 2
+	fi
+	set -a
+	# shellcheck disable=SC1090 # the caller's file
+	. "$TEST_DRIVER_ENV"
+	set +a
+fi
 rm -f "$logs"/registration.log "$logs"/refusals.log "$logs"/definition.log "$logs"/fake-api.log "$logs"/conformance.log "$logs"/e2e.log
 failed=0
 
@@ -81,6 +104,31 @@ why() {
 	fi
 }
 
+# slow names the tests that took over five minutes, passed or not.
+slow() {
+	awk '/^ *--- (PASS|FAIL): / && $3 != "TestConformance" && $3 != "TestConformanceFakeAPI" {
+		t = $4
+		gsub(/[()s]/, "", t)
+		if (t + 0 > 300) printf "              slow: %s took %ds: look in the log for a call that was never answered\n", $3, t
+	}' "$1"
+}
+
+# leaks fails the run if a log holds a secret of the environment, and names
+# the variable and the log, never the value.
+leaks() {
+	found=$(awk 'BEGIN {
+		for (k in ENVIRON)
+			if (k ~ /(KEY|TOKEN|SECRET|PASSWORD)$/ && length(ENVIRON[k]) >= 12) secret[k] = ENVIRON[k]
+	}
+	{ for (k in secret) if (index($0, secret[k])) hit[k " is in " FILENAME] = 1 }
+	END { for (h in hit) print "              " h }' "$logs"/*.log)
+	if [ -n "$found" ]; then
+		echo "secrets       FAILED       a log holds a key: delete the log, replace the key, and fix what printed it"
+		echo "$found" | sort
+		failed=1
+	fi
+}
+
 # stage runs a whole test package or test, and counts every test in it.
 stage() {
 	label=$1
@@ -99,6 +147,7 @@ stage() {
 	fi
 	report "$label" "$verdict" "$pass" "$skip" "$fail" "$log"
 	why "$verdict" "$fail" "$log"
+	slow "$log"
 }
 
 # substage runs tests that each have a subtest per registered driver, and
@@ -146,4 +195,5 @@ if [ "${LIVE:-}" = 1 ]; then
 else
 	echo "live stages not run: set LIVE=1 and the driver's key to run them"
 fi
+leaks
 exit $failed

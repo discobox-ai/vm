@@ -24,7 +24,8 @@
 // attached to from another call, its service has an ingress URL this process
 // connects to where the driver gives one, and a pool URL that is an HTTP URL
 // or the ingress one where it has one, and it is found stopped once its
-// guest powers off; a
+// guest powers off, asked by the driver or by itself; nothing that ran
+// before a stop runs after the start that follows it at once; a
 // guest's agent port is dialed through an attached machine and no port but
 // the agent's and the service's is, and a guest reaches a peer's agent port
 // through a forward and no other of its ports, or the driver refuses both; a
@@ -121,7 +122,8 @@ type Config struct {
 	// stand-in whose guest is this host's process, on its network and its
 	// mounts. The suite then looks from inside it for nothing only a machine
 	// of its own shows: no resolver answering a guest whose fence closes DNS
-	// (Egress.CloseDNS). The fence is still checked as the driver reports it.
+	// (Egress.CloseDNS), and no process ended by a stop. The fence is still
+	// checked as the driver reports it.
 	HostGuest string
 	// GuestAgent is where the disco-vm agent is in the guest, which the
 	// suite runs as `dial-host` to reach a peer through a forward. Empty
@@ -153,6 +155,14 @@ type Config struct {
 	// ProviderAPI is a URL of the provider's API, which a pool's member
 	// must not reach (the pool subtest).
 	ProviderAPI string
+	// PowerOff is the command that powers the guest off from inside it, such
+	// as systemctl poweroff: the suite runs it with no word to the driver,
+	// and wants the instance found stopped, and started again. Nil skips
+	// that subtest, so it is never run by default: a stand-in whose guest is
+	// this host's process (HostGuest) would power off this host, and the
+	// suite refuses the two together. A driver whose provider never tells
+	// that a guest is off (boxd) leaves it nil, and its docs say so.
+	PowerOff []string
 	// SkipMaxMachines, when set, says why the suite must not fill the
 	// provider's Capabilities.MaxMachines: a cap others share, such as an
 	// account's, would refuse their creates while the suite holds it.
@@ -324,6 +334,20 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 		m, err := driver.Boot(bootCtx, inst, machine.BootOptions{})
 		if err != nil {
 			t.Fatalf("boot %s: %v", inst.Name, err)
+		}
+		t.Cleanup(func() { _ = m.Kill(context.Background()) })
+		reachable(t, m)
+		return m
+	}
+	// startNow starts a stopped instance and returns it once its guest
+	// answers.
+	startNow := func(t *testing.T, inst machine.Instance) machine.Machine {
+		t.Helper()
+		startCtx, cancel := context.WithTimeout(ctx, cfg.Timeout)
+		defer cancel()
+		m, err := driver.Start(startCtx, inst, machine.BootOptions{})
+		if err != nil {
+			t.Fatalf("start %s: %v", inst.Name, err)
 		}
 		t.Cleanup(func() { _ = m.Kill(context.Background()) })
 		reachable(t, m)
@@ -1439,6 +1463,64 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 		}
 	})
 
+	// A start right after a stop is a new boot: nothing that ran before the
+	// stop runs after it. A provider may answer the stop before the guest is
+	// down, and take the start as calling the stop off (Boat, Dec 13, 2026).
+	t.Run("a-quick-restart-is-a-new-boot", func(t *testing.T) {
+		if guestOS == machine.Windows {
+			t.Skip("looks for the process through /proc or ps, which a Windows guest has neither of")
+		}
+		if cfg.HostGuest != "" {
+			t.Skip(cfg.HostGuest)
+		}
+		inst := create(t, start)
+		m := startNow(t, inst)
+		mark := startMarked(t, m)
+		if !markedRuns(t, m, mark) {
+			t.Fatal("a process just started isn't found, so this can't tell whether a stop ends one")
+		}
+		shutdown(t, m)
+		m = startNow(t, inst)
+		if markedRuns(t, m, mark) {
+			t.Fatal("a process from before the stop still runs after the start: the guest never went down")
+		}
+	})
+
+	// A guest that powers itself off, asked by nobody outside it, is found
+	// stopped, and starts again.
+	t.Run("a-guest-powers-itself-off", func(t *testing.T) {
+		if len(cfg.PowerOff) == 0 {
+			t.Skip("no Config.PowerOff: nothing powers the guest off from inside it")
+		}
+		if cfg.HostGuest != "" {
+			t.Fatalf("Config.PowerOff with Config.HostGuest (%s) would power off this host", cfg.HostGuest)
+		}
+		inst := create(t, start)
+		m := startNow(t, inst)
+		// The guest may go down before the command is answered, so neither
+		// its exit code nor its error says anything.
+		offCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		_, err := machine.Run(offCtx, m, machine.ExecRequest{Argv: cfg.PowerOff}, nil, io.Discard, io.Discard)
+		cancel()
+		t.Logf("%s: %v", cfg.PowerOff, err)
+		deadline := time.Now().Add(cfg.Timeout)
+		for {
+			state, err := driver.State(ctx, inst)
+			if err == nil && state == machine.StateStopped {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("a guest that powered itself off reads %q, %v; want %q", state, err, machine.StateStopped)
+			}
+			time.Sleep(time.Second)
+		}
+		m = startNow(t, inst)
+		if out := guestOutput(t, m, []string{"/bin/sh", "-c", "echo back"}); out != "back" {
+			t.Fatalf("a command after the guest powered itself off and was started printed %q", out)
+		}
+		shutdown(t, m)
+	})
+
 	// A create asked to start returns its VM running (ADR 26-11-23-458 §6):
 	// attached, its guest running a command once reachable, stopped in
 	// order, and then stopped; fresh, where the driver has a base, and a
@@ -1979,6 +2061,36 @@ echo $pid`}
 		t.Fatalf("start a process: %q is not a PID", out)
 	}
 	return out
+}
+
+// startMarked starts a process in the guest that outlives the exec that
+// started it, and returns the argument that tells it from any other. A PID
+// wouldn't: a guest just booted may give the same one to another process.
+func startMarked(t *testing.T, g machine.Guest) string {
+	t.Helper()
+	n, err := strconv.ParseUint(randomHex(4), 16, 32)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mark := strconv.FormatUint(1_000_000_000+n, 10)
+	guestOutput(t, g, []string{"/bin/sh", "-c", `run=nohup; command -v setsid >/dev/null 2>&1 && run=setsid
+$run sleep "$1" </dev/null >/dev/null 2>&1 &
+sleep 1`, "sh", mark})
+	return mark
+}
+
+// markedRuns reports whether startMarked's process runs in the guest. It
+// reads /proc where the guest has one, and else asks ps.
+func markedRuns(t *testing.T, g machine.Guest, mark string) bool {
+	t.Helper()
+	out := guestOutput(t, g, []string{"/bin/sh", "-c", `if [ -r /proc/self/cmdline ]; then
+	for f in /proc/[0-9]*/cmdline; do tr '\0' ' ' <"$f" 2>/dev/null; echo; done
+else
+	ps -Ao args
+fi | while read -r cmd; do
+	case $cmd in "sleep $1"*) echo runs ;; esac
+done`, "sh", mark})
+	return out != ""
 }
 
 // sleeperRuns reports whether the guest's process pid runs.

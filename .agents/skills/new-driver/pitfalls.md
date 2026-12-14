@@ -24,12 +24,14 @@ missed it, add the shared test too, and name it on the line.
   default). Set the lifecycle on every create and fork, and renew it at
   start and attach. (`daytona/REVIEW.md`)
 - A stop kept the machine warm, so a start a moment later found the
-  processes and `/tmp` from before it (Boat, Dec 13, 2026). Compare the boot
-  ID over a quick stop and start, and reboot a guest that kept it. No shared
-  test catches this; have the fake keep its processes over a stop.
+  processes and `/tmp` from before it (Boat, Dec 13, 2026). Reboot a
+  guest that kept its boot ID. (`machinetest`'s `a-quick-restart-is-a-new-boot`,
+  which only a live run makes; have the fake keep its processes over a stop.)
 - A guest powered itself off, and the provider read it as running and failed
   its stop (Boat, Dec 13, 2026). The VM must read stopped, start again, and
-  be removed. No shared test does this. Daytona also read a guest whose
+  be removed. (`machinetest`'s `a-guest-powers-itself-off`, where
+  `Config.PowerOff` is set. It failed on the Vercel driver, Dec 14, 2026: the
+  VM still read running after 5 minutes.) Daytona also read a guest whose
   kernel had powered off as running, for minutes (seen Dec 13, 2026). Try
   both `systemctl poweroff` and `poweroff -ff`, and say in
   `docs/drivers/<name>.md` what each does.
@@ -56,8 +58,8 @@ missed it, add the shared test too, and name it on the line.
   Vercel's calls was held for the driver's whole 5 minute limit after the
   sandbox had stopped (Dec 13, 2026). Read the state beside a long call,
   give a call that is safe to repeat seconds rather than minutes, and ask
-  again. No shared test catches this: the suite passed, 5 minutes late. Have
-  the fake do a request and not answer it.
+  again. The suite passes, 5 minutes late, and the harness only names the
+  test as slow. Have the fake do a request and not answer it.
 - A guest command's connection dropped before the provider said how it
   ended, and it read as the command failing. The outcome is unknown: return
   `ErrUnavailable`, and run again only what is safe to run twice, even while
