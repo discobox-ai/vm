@@ -353,14 +353,15 @@ func (d *Driver) create(ctx context.Context, spec machine.InstanceSpec, size str
 	// asked, before the guest is reached and before Create returns, or the
 	// environment's policy where none is asked. A sandbox that holds another
 	// is removed (Create).
-	if _, err := d.enforced(ctx, sb.ID, spec.Egress); err != nil {
+	policy, err := d.enforced(ctx, sb.ID, spec.Egress)
+	if err != nil {
 		return machine.Instance{}, err
 	}
 	if spec.Start == nil {
 		if err := d.stopAndWait(ctx, sb.ID, false); err != nil {
 			return machine.Instance{}, err
 		}
-		return d.read(ctx, sb.ID, spec.Name)
+		return d.read(ctx, sb.ID, spec.Name, policy)
 	}
 	m := newMachine(d, sb, spec.Name)
 	if err := m.ready(ctx); err != nil {
@@ -369,7 +370,7 @@ func (d *Driver) create(ctx context.Context, spec machine.InstanceSpec, size str
 	if spec.Start.Console != nil {
 		fmt.Fprintf(spec.Start.Console, "boat: %s (%s) is running\n", spec.Name, name)
 	}
-	return d.read(ctx, sb.ID, spec.Name)
+	return d.read(ctx, sb.ID, spec.Name, policy)
 }
 
 // made finds the sandbox a create or fork of a VM made whose call failed
@@ -405,13 +406,41 @@ func (d *Driver) made(ctx context.Context, name, token string, cause error) (str
 	}
 }
 
-// read is the VM of a sandbox, as Boat has it now.
-func (d *Driver) read(ctx context.Context, id, name string) (machine.Instance, error) {
+// viewed is the VM called name, listed as sandbox sb, with its fence, and
+// false where it went since. A commit may have deleted the sandbox and left
+// its fork the VM, so one not found is looked for again by name. A policy
+// alone not found, of a sandbox Boat still lists, is an error: a VM is never
+// left out on that.
+func (d *Driver) viewed(ctx context.Context, name string, sb sandbox) (machine.Instance, bool, error) {
+	for {
+		inst, err := d.fenced(ctx, d.instance(name, sb))
+		if !isNotFound(err) {
+			return inst, err == nil, err
+		}
+		all, lerr := d.listed(ctx, d.poolLabels(name))
+		if lerr != nil {
+			return inst, false, lerr
+		}
+		now, ok := d.vms(all)[name]
+		if !ok {
+			return inst, false, nil
+		}
+		if now.ID == sb.ID {
+			return inst, false, err
+		}
+		sb = now
+	}
+}
+
+// read is the VM of a sandbox, as Boat has it now, that holds the policy n.
+func (d *Driver) read(ctx context.Context, id, name string, n sandboxNetwork) (machine.Instance, error) {
 	sb, err := d.api.sandbox(ctx, id)
 	if err != nil {
 		return machine.Instance{}, err
 	}
-	return d.fenced(ctx, d.instance(name, sb))
+	inst := d.instance(name, sb)
+	inst.Egress = fenceOf(n)
+	return inst, nil
 }
 
 // instance is a VM as its sandbox reports it.
@@ -445,20 +474,13 @@ func (d *Driver) instances(ctx context.Context, name string) ([]machine.Instance
 	}
 	var out []machine.Instance
 	for n, sb := range d.vms(all) {
-		inst, err := d.fenced(ctx, d.instance(n, sb))
-		if isNotFound(err) {
-			// Deleted since the listing, so no longer a VM, where Boat no
-			// longer has the sandbox either: a policy alone not found is a
-			// listing that failed.
-			now, rerr := d.api.sandbox(ctx, sb.ID)
-			if isNotFound(rerr) || rerr == nil && !live(now) {
-				continue
-			}
-		}
+		inst, ok, err := d.viewed(ctx, n, sb)
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, inst)
+		if ok {
+			out = append(out, inst)
+		}
 	}
 	slices.SortFunc(out, func(a, b machine.Instance) int {
 		if c := a.Created.Compare(b.Created); c != 0 {
@@ -962,30 +984,48 @@ func (d *Driver) Commit(ctx context.Context, inst machine.Instance) (machine.Ins
 			return machine.Instance{}, fmt.Errorf("boat: commit %s: remove its fork %s, which another commit's fork outlived: %w", inst.Name, id, err)
 		}
 	}
-	// The commit is done, so a fence that can't be read fails nothing: it
-	// is the one read before the old sandbox went.
+	// The commit is done, so a fence Boat can't serve now fails nothing: its
+	// own fork holds the one read before the old sandbox went.
 	committed, err := d.fenced(ctx, d.instance(inst.Name, vm))
+	if err != nil && !refused(err) && !errors.Is(err, errMode) && vm.ID == id {
+		committed.Egress, err = fence, nil
+	}
 	if err != nil {
-		committed.Egress = fence
+		return machine.Instance{}, fmt.Errorf("boat: commit %s: it is committed, as sandbox %s: %w", inst.Name, vm.ID, err)
 	}
 	return committed, nil
 }
 
+// sameFenceLimit bounds sameFence's wait for two sandboxes to hold one fence.
+var sameFenceLimit = 10 * time.Second
+
 // sameFence is the fence sandbox a holds, as Boat reports it, or an error
-// where sandbox b does not hold the same.
+// where sandbox b does not hold the same. A SetEgress writes one and then the
+// other (fenceForks), so two that differ are read again for a moment.
 func (d *Driver) sameFence(ctx context.Context, a, b string) (*machine.Egress, error) {
-	na, err := d.api.network(ctx, a)
-	if err != nil {
-		return nil, fmt.Errorf("the fence of sandbox %s: %w", a, err)
+	deadline := time.Now().Add(sameFenceLimit)
+	for {
+		na, err := d.policy(ctx, a)
+		if err != nil {
+			return nil, fmt.Errorf("the fence of sandbox %s: %w", a, err)
+		}
+		nb, err := d.policy(ctx, b)
+		if err != nil {
+			return nil, fmt.Errorf("the fence of sandbox %s: %w", b, err)
+		}
+		if holds(nb, fenceOf(na)) {
+			return fenceOf(na), nil
+		}
+		err = fmt.Errorf("its fork %s holds the policy %s %v (%s), not the VM's %s %v (%s)", b, nb.Mode, nb.Allow, nb.Source, na.Mode, na.Allow, na.Source)
+		if time.Now().After(deadline) {
+			return nil, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, err
+		case <-time.After(d.poll):
+		}
 	}
-	nb, err := d.api.network(ctx, b)
-	if err != nil {
-		return nil, fmt.Errorf("the fence of sandbox %s: %w", b, err)
-	}
-	if !holds(nb, fenceOf(na)) {
-		return nil, fmt.Errorf("its fork %s holds the policy %s %v (%s), not the VM's %s %v (%s)", b, nb.Mode, nb.Allow, nb.Source, na.Mode, na.Allow, na.Source)
-	}
-	return fenceOf(na), nil
 }
 
 // commitStep is called at a step of a commit with its fork's ID; a test

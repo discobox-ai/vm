@@ -592,6 +592,9 @@ func TestACommitRefusesAForkThatLostTheFence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	limit := sameFenceLimit
+	sameFenceLimit = 100 * time.Millisecond
+	t.Cleanup(func() { sameFenceLimit = limit })
 	f.mu.Lock()
 	f.forkDropsPolicy = true
 	f.mu.Unlock()
@@ -824,5 +827,146 @@ func TestAnUnfencedCreateWaitsForItsEnvironmentsPolicy(t *testing.T) {
 	}
 	if n := f.netOf(inst.ID); n.stale || reads < 2 {
 		t.Fatalf("the create returned after %d reads with the policy %+v, want it enforced", reads, n)
+	}
+}
+
+// beside gives the VM another sandbox as a commit's fork is, stopped, and
+// returns its ID.
+func beside(ctx context.Context, t *testing.T, d *Driver, inst machine.Instance) string {
+	t.Helper()
+	sb, err := d.api.sandbox(ctx, inst.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := d.api.fork(ctx, inst.ID, forkSandbox{Labels: sb.Labels}, "beside")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := waitFor(ctx, d.api, id, d.poll, up); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.stopAndWait(ctx, id, true); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+// A VM whose sandbox a commit deletes as its fence is read is the fork, not
+// a VM gone.
+func TestAVMCommittedUnderALookupIsItsFork(t *testing.T) {
+	if testing.Short() {
+		t.Skip("boots the fake's guests")
+	}
+	f, d := fencedDriver(t)
+	ctx := context.Background()
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "vm"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fork := beside(ctx, t, d, inst)
+	f.onRead(func(s *fakeSandbox) int {
+		if s.id == inst.ID {
+			s.deleted = time.Now()
+			return http.StatusNotFound
+		}
+		return 0
+	})
+	if got, err := d.Instance(ctx, "vm"); err != nil || got.ID != fork {
+		t.Fatalf("the VM reads %+v, %v; want its fork %s", got, err, fork)
+	}
+}
+
+// A failed sandbox a commit left beside a VM doesn't keep the VM's own
+// fence from being set, and a sandbox gone meanwhile is ErrNotFound.
+func TestSetEgressBesideACommitsSandbox(t *testing.T) {
+	if testing.Short() {
+		t.Skip("boots the fake's guests")
+	}
+	f, d := fencedDriver(t)
+	ctx := context.Background()
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "vm"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fork := beside(ctx, t, d, inst)
+	if _, err := d.SetEgress(ctx, inst, machine.Egress{}); err != nil {
+		t.Fatal(err)
+	}
+	if n := f.netOf(fork); n.mode != netDeny {
+		t.Errorf("the fork holds %+v, want deny", n)
+	}
+	f.mu.Lock()
+	for _, s := range f.sandboxes {
+		if s.id == fork {
+			s.state = stateError
+		}
+	}
+	f.mu.Unlock()
+	if _, err := d.SetEgress(ctx, inst, machine.Egress{Allow: []string{"example.com"}}); err != nil {
+		t.Fatalf("SetEgress beside a failed sandbox: %v", err)
+	}
+	if n := f.netOf(inst.ID); n.mode != netAllow {
+		t.Errorf("the VM holds %+v, want allow", n)
+	}
+	f.onRead(func(s *fakeSandbox) int {
+		s.deleted = time.Now()
+		return http.StatusNotFound
+	})
+	if _, err := d.SetEgress(ctx, inst, machine.Egress{}); !errors.Is(err, machine.ErrNotFound) {
+		t.Fatalf("SetEgress of a sandbox deleted under it: %v, want ErrNotFound", err)
+	}
+}
+
+// A commit that reads its fork and the VM between a SetEgress's two writes
+// waits for the second.
+func TestACommitWaitsOutASetEgressPartWay(t *testing.T) {
+	if testing.Short() {
+		t.Skip("boots the fake's guests")
+	}
+	f, d := fencedDriver(t)
+	ctx := context.Background()
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "vm", Egress: &machine.Egress{Allow: []string{"example.com"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reads := 0
+	f.onRead(func(s *fakeSandbox) int {
+		// The VM's own is written before the commit's first read of it, and
+		// the fork's before its third read.
+		if reads++; reads == 1 || reads == 4 {
+			s.net.set(&networkPolicy{Mode: netDeny}, false)
+		}
+		return 0
+	})
+	got, err := d.Commit(ctx, inst)
+	if err != nil || got.Egress == nil || len(got.Egress.Allow) != 0 {
+		t.Fatalf("the commit gave %+v, %v; want the new, empty fence", got, err)
+	}
+}
+
+// A policy Boat can't serve for a moment fails no lookup, and no create
+// whose fence was already read enforced.
+func TestAPolicyUnservedForAMomentFailsNothing(t *testing.T) {
+	f, d := fencedDriver(t)
+	ctx := context.Background()
+	reads := 0
+	f.onRead(func(*fakeSandbox) int {
+		if reads++; reads > 1 {
+			return http.StatusServiceUnavailable
+		}
+		return 0
+	})
+	if _, err := d.Create(ctx, machine.InstanceSpec{Name: "vm"}); err != nil {
+		t.Fatalf("a create whose policy was read once: %v", err)
+	}
+	reads = 0
+	f.onRead(func(*fakeSandbox) int {
+		if reads++; reads == 1 {
+			return http.StatusServiceUnavailable
+		}
+		return 0
+	})
+	if _, err := d.Instance(ctx, "vm"); err != nil {
+		t.Fatalf("a lookup with one read unserved: %v", err)
 	}
 }
