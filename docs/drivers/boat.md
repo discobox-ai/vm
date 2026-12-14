@@ -105,8 +105,8 @@ a pool makes, not the default. An empty fence is `deny`, and a list is
 `allow` with up to 100 domains, wildcards (`*.example.com` also covers
 `example.com`), or public addresses and ranges. Boat refuses a private
 address. The key needs `network.write`, and the account Boat's $500/month
-plan or higher: below it every policy is refused with 403
-`plan_required`, and `Check` fails, saying so (with `account.read`). On
+plan or higher: below it a policy that limits anything is refused with
+403 `plan_required`, and `Check` fails, saying so (with `account.read`). On
 such a plan set `networkControls` to `false`; the driver then holds no
 fence and sends no policy. A VM that never had a fence commits and copies
 on any plan either way: no policy is written where none is needed.
@@ -148,7 +148,9 @@ What the policy does, as seen on Boat on Dec 9, 2026:
   no policy, so the committed VM keeps the VM's fence: a commit cut short
   that leaves the fork the VM leaves it fenced. A VM made from a committed
   VM is sent its own spec's fence, or, where it has none and the
-  committed VM holds one, its environment's (open).
+  committed VM holds a policy of its own (a fence, or an open one set on
+  Boat), `environment`: its environment's policy, which is open unless the
+  account limits it.
 - Only Boat's `enforced` counts for a policy that limits anything, and
   its `none` for an open one; any other status, or a mode the driver
   doesn't know, is refused. A VM with no fence follows its environment's
@@ -163,7 +165,7 @@ What the policy does, as seen on Boat on Dec 9, 2026:
   between the listing and that read is left out.
 
 These facts are from Boat's documents and from Boat itself, read and seen on
-2026-12-08.
+2026-12-08 and 2026-12-09.
 
 **What ran against Boat** (a $500 plan, fences on by default). On Dec 9,
 2026, at "fix(boat): a VM's own open policy is no fence":

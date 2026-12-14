@@ -139,7 +139,9 @@ copy-of-a-copy ones included, and nothing left behind.
   first, but the guest's own boot would run in that window. A copy sent
   no policy keeps its source's, which is expected to be enforced from the
   start; a copy whose spec loosens or changes the fence would have the
-  window. Neither is measured on Boat. A read of a VM's fence is one more
+  window. So might a commit's fork of a fenced VM, which boots its disk
+  once, and a start after a fence was set on a stopped VM. None is
+  measured on Boat. A read of a VM's fence is one more
   call per VM (`GET .../network`), eight at a time; a listing leaves out a
   VM deleted before that read, and fails where one can't be read, with
   `networkControls` off too, since Boat keeps a fence set before.

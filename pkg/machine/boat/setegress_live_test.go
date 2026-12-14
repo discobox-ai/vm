@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -28,7 +29,9 @@ import (
 // shorter than its 30, and a test timed out skips its cleanup, leaving VMs
 // on a paid account.
 func TestFencesOnBoat(t *testing.T) {
-	if os.Getenv(APIKeyEnv) == "" || os.Getenv(NetworkControlsEnv) == "false" {
+	// Off as the driver reads it: 0 and FALSE too.
+	on, err := strconv.ParseBool(os.Getenv(NetworkControlsEnv))
+	if os.Getenv(APIKeyEnv) == "" || err == nil && !on {
 		t.Skipf("set %s, and %s not false, to check fences against Boat", APIKeyEnv, NetworkControlsEnv)
 	}
 	config, err := machine.ConfigFromValues("boat", machine.ConfigFromEnv("boat"))
@@ -90,8 +93,9 @@ func TestFencesOnBoat(t *testing.T) {
 	}
 	want := func(inst machine.Instance, url string, reached bool) {
 		t.Helper()
-		// A change is enforced before SetEgress returns; a connection a
-		// former policy opened may take a moment to close.
+		// A fence is enforced before SetEgress or a create returns, so the
+		// first answer past it fails, and only a host it allows is asked
+		// again.
 		deadline := time.Now().Add(30 * time.Second)
 		for {
 			got := reaches(inst, url)
@@ -106,7 +110,8 @@ func TestFencesOnBoat(t *testing.T) {
 				t.Logf("%s: %s", url, got)
 				return
 			}
-			if time.Now().After(deadline) {
+			past := ok && !reached && code != "none" && code != ""
+			if past || time.Now().After(deadline) {
 				t.Fatalf("%s answers %s, want reached %v", url, got, reached)
 			}
 			time.Sleep(3 * time.Second)
