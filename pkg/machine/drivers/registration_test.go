@@ -61,6 +61,8 @@ func TestEveryRemoteDriverIsRegisteredEverywhere(t *testing.T) {
 			if !ok {
 				t.Skip("not a remote driver: its secret declares no Sends")
 			}
+			// scripts/test-driver.sh reads this line, to look for them in its logs.
+			t.Logf("its secret is read from: %s", strings.Join(env, " "))
 			if _, err := os.Stat(filepath.Join(repoRoot, "docs/drivers", name+".md")); err != nil {
 				t.Errorf("no brief: docs/drivers/%s.md", name)
 			}

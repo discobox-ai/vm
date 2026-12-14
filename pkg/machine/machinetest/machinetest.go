@@ -167,6 +167,11 @@ type Config struct {
 	// a provider that never tells that one is off (boxd), or a driver it has
 	// not been run on yet.
 	SkipPowerOff string
+	// SharedKernel, when set, says why the guest's boot ID
+	// (/proc/sys/kernel/random/boot_id) outlives its stop: it is no machine
+	// with a kernel of its own (docker's, a container on its host's). Without
+	// it a start after a stop must give a Linux guest another boot ID.
+	SharedKernel string
 	// SkipMaxMachines, when set, says why the suite must not fill the
 	// provider's Capabilities.MaxMachines: a cap others share, such as an
 	// account's, would refuse their creates while the suite holds it.
@@ -1468,8 +1473,11 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 	})
 
 	// A start right after a stop is a new boot: nothing that ran before the
-	// stop runs after it. A provider may answer the stop before the guest is
-	// down, and take the start as calling the stop off (Boat, Dec 13, 2026).
+	// stop runs after it, and its kernel is another boot's. A provider may
+	// answer the stop before the guest is down, and take the start as calling
+	// the stop off (Boat, Dec 13, 2026). A driver that runs the guest's init
+	// itself and ends it at a stop (daytona, archil) leaves no process either
+	// way, and only the boot ID tells.
 	t.Run("a-quick-restart-is-a-new-boot", func(t *testing.T) {
 		if guestOS == machine.Windows {
 			t.Skip("looks for the process through /proc or ps, which a Windows guest has neither of")
@@ -1480,10 +1488,19 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 		inst := create(t, start)
 		m := startNow(t, inst)
 		mark := startMarked(t, m)
+		before := bootID(t, m)
 		shutdown(t, m)
 		m = startNow(t, inst)
 		if markedRuns(t, m, mark) {
 			t.Fatal("a process from before the stop still runs after the start: the guest never went down")
+		}
+		switch after := bootID(t, m); {
+		case before == "":
+			t.Log("the guest has no /proc/sys/kernel/random/boot_id to compare")
+		case cfg.SharedKernel != "":
+			t.Logf("the guest's boot ID is not compared: %s", cfg.SharedKernel)
+		case after == before:
+			t.Fatalf("the boot ID is %s before the stop and after the start: the guest's kernel never went down", before)
 		}
 	})
 
@@ -2069,10 +2086,16 @@ echo $pid`}
 	return out
 }
 
+// bootID is the guest's kernel's boot ID, empty where it has none to read.
+func bootID(t *testing.T, g machine.Guest) string {
+	t.Helper()
+	return strings.TrimSpace(guestOutput(t, g, []string{"/bin/sh", "-c", "cat /proc/sys/kernel/random/boot_id 2>/dev/null || true"}))
+}
+
 // startMarked starts a process in the guest that outlives the exec that
 // started it, and returns the argument that tells it from any other, once
-// it runs: past setsid(2), as startSleeper. A PID wouldn't tell: a guest just booted may give the same one to
-// another process.
+// it runs: past setsid(2), as startSleeper. A PID wouldn't tell: a guest
+// just booted may give the same one to another process.
 func startMarked(t *testing.T, g machine.Guest) string {
 	t.Helper()
 	n, err := strconv.ParseUint(randomHex(4), 16, 32)

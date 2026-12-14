@@ -24,9 +24,11 @@
 #
 # Each stage's full output is in TEST_DRIVER_LOGS (a temporary directory by
 # default). It exits non-zero if any stage failed; every stage runs anyway.
-# It also fails, interrupted or not, if a log holds the value of a variable whose name ends in KEY,
-# TOKEN, SECRET or PASSWORD, and names each test that took over five minutes,
-# which may have waited out a call that was never answered.
+# It also fails, interrupted or not, if a log holds a secret of the
+# environment: the value of a variable the driver's definition reads its
+# secret from, or of one named for a key, a token, a secret, a password, a
+# PAT or a credential. It names each test that took over five minutes, which
+# may have waited out a call that was never answered.
 #
 # Not under sh -x or -v: either would print the key as the file is read.
 set +xv
@@ -80,11 +82,21 @@ fi
 rm -f "$logs"/registration.log "$logs"/refusals.log "$logs"/definition.log "$logs"/fake-api.log "$logs"/conformance.log "$logs"/e2e.log
 failed=0
 
+# SECRET_VARS are the variables the driver's definition reads its secret
+# from, which the registration stage logs.
+SECRET_VARS=
+export SECRET_VARS
+
 # secrets is awk for the environment's secrets, by variable: the values no
-# line printed here holds, and no log should.
+# line printed here holds, and no log should. A value under 6 characters, or
+# 12 where only its variable's name says it is one, would be found in lines
+# that hold no secret.
 secrets='BEGIN {
+	split(ENVIRON["SECRET_VARS"], vars, " ")
+	for (i in vars) declared[vars[i]] = 1
 	for (k in ENVIRON)
-		if (k ~ /(KEY|TOKEN|SECRET|PASSWORD)$/ && length(ENVIRON[k]) >= 12) secret[k] = ENVIRON[k]
+		if (k in declared && length(ENVIRON[k]) >= 6 ||
+		    k ~ /(KEY|TOKEN|SECRET|PASSWORD)$|(^|_)(KEY|TOKEN|SECRET|PASSWORD|PASSWD|PASS|PAT|CREDENTIALS?)(_|$)/ && length(ENVIRON[k]) >= 12) secret[k] = ENVIRON[k]
 }'
 
 # redact passes lines of a log on, with each secret's variable in its place.
@@ -140,7 +152,7 @@ slow() {
 		t = $4
 		gsub(/[()s]/, "", t)
 		if (t + 0 > 300) printf "              slow: %s took %ds: look in the log for a call that was never answered\n", $3, t
-	}' "$1"
+	}' "$1" | redact
 }
 
 # leaks fails the run if a log holds a secret of the environment, and names
@@ -233,7 +245,12 @@ substage refusals 1 go test -count=1 -v -run "^TestEveryDriverRefusesWhatItDoesN
 substage definition 5 go test -count=1 -v -run "^(TestSecrets|TestSizes|TestPrivileged|TestBaseFormat|TestEveryDriverDecodesItsDefinition)\$/^$name\$" ./pkg/machine
 stage fake-api go test -count=1 -v -run '^TestConformanceFakeAPI$' "./pkg/machine/$name"
 
+SECRET_VARS=$(sed -n 's/^.*: its secret is read from: //p' "$logs/registration.log" | tr -cd 'A-Za-z0-9_ \n' | tr '\n' ' ')
+
 if [ "${LIVE:-}" = 1 ]; then
+	if [ -z "$(awk "$secrets"'BEGIN { for (k in secret) { print "y"; exit } }')" ]; then
+		echo "secrets       not checked  no variable here holds a key to look for in the logs"
+	fi
 	stage conformance go test -count=1 -timeout 90m -v -run '^TestConformance$' "./pkg/machine/$name"
 	stage e2e env DISCO_VM_DRIVER="$name" DISCO_VM_E2E_REMOTE=1 go test -count=1 -timeout 90m -v ./internal/e2e
 else

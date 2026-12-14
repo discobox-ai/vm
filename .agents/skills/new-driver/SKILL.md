@@ -259,7 +259,9 @@ Then:
 TEST_DRIVER_ENV=~/.<name>.env LIVE=1 go tool task test:driver DRIVER=<name>
 ```
 
-The harness reads that file itself, and fails if a log holds the key. Put
+The harness reads that file itself, and fails if a log holds the key:
+the variables your definition's secret is read from, and any named like one
+(`_TOKEN`, `_SECRET`). Put
 every variable the run needs in it: the region and
 `DISCO_VM_BASE`, and `DISCO_VM_E2E_LASTING_URL=1` if the VM's URL is the
 same while it is stopped (`TestURL` fails without it, with an answer where

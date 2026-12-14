@@ -55,7 +55,7 @@ func TestTestDriverScript(t *testing.T) {
 		definition += pass(test + "/x1")
 	}
 	good := map[string]string{
-		"registration": pass("TestEveryRemoteDriverIsRegisteredEverywhere/x1"),
+		"registration": "    registration_test.go:64: its secret is read from: X1_API_KEY X1_LOGIN\n" + pass("TestEveryRemoteDriverIsRegisteredEverywhere/x1"),
 		"refusals":     pass("TestEveryDriverRefusesWhatItDoesNotDeclare/x1"),
 		"definition":   definition,
 		"fake-api":     "--- PASS: TestConformanceFakeAPI (1.00s)\n    --- PASS: TestConformanceFakeAPI/boot (0.10s)\n    --- SKIP: TestConformanceFakeAPI/sizes (0.00s)\nok\n",
@@ -252,6 +252,29 @@ func TestTestDriverScript(t *testing.T) {
 			if exit != 1 || strings.Contains(out, "not-a-real-key-0123") || !strings.Contains(out, "[X1_API_KEY]") || !strings.Contains(out, "secrets       FAILED") {
 				t.Errorf("exit %d\n%s\nwant 1, the key's variable in its place", exit, out)
 			}
+		}
+	})
+	t.Run("a slow test whose name holds the key", func(t *testing.T) {
+		out, exit := live(t, "    --- PASS: TestConformance/not-a-real-key-0123 (400.00s)\nok\n", "TEST_DRIVER_ENV=x1.env")
+		if exit != 1 || strings.Contains(out, "not-a-real-key-0123") || !strings.Contains(out, "slow: TestConformance/[X1_API_KEY] took 400s") {
+			t.Errorf("exit %d\n%s\nwant 1, the key's variable in its place", exit, out)
+		}
+	})
+	t.Run("secrets by another name", func(t *testing.T) {
+		for _, v := range []struct{ name, value string }{
+			// Named as a secret is.
+			{"X1_CREDENTIALS", "super-secret-value"}, {"X1_PAT", "super-secret-value"}, {"X1_ACCESS_KEY_ID", "super-secret-value"},
+			// Declared by the driver (registration's log), whatever its name
+			// and however short.
+			{"X1_LOGIN", "short1"},
+		} {
+			out, exit := live(t, pass("TestConformance/boot")+"sent "+v.value+"\n", v.name+"="+v.value)
+			if exit != 1 || !strings.Contains(out, v.name+" is in ") || strings.Contains(out, v.value) {
+				t.Errorf("%s: exit %d\n%s\nwant 1, naming the variable", v.name, exit, out)
+			}
+		}
+		if out, _ := live(t, pass("TestConformance/boot"), "X1_REGION=somewhere-in-the-us"); strings.Contains(out, "X1_REGION") {
+			t.Errorf("a variable that is no secret is named:\n%s", out)
 		}
 	})
 	t.Run("a key file with a space after the equals sign", func(t *testing.T) {

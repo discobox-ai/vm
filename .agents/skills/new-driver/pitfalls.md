@@ -25,7 +25,8 @@ missed it, add the shared test too, and name it on the line.
   start and attach. (`daytona/REVIEW.md`)
 - A stop kept the machine warm, so a start a moment later found the
   processes and `/tmp` from before it (Boat, Dec 13, 2026). Reboot a
-  guest that kept its boot ID. (`machinetest`'s `a-quick-restart-is-a-new-boot`,
+  guest that kept its boot ID: a driver that ends the guest's init at a stop
+  leaves no process either way. (`machinetest`'s `a-quick-restart-is-a-new-boot`,
   which only a live run makes; have the fake keep its processes over a stop.)
 - A guest powered itself off, and the provider read it as running and failed
   its stop (Boat, Dec 13, 2026). The VM must read stopped, start again, and
