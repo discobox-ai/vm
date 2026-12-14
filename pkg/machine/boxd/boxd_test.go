@@ -201,6 +201,7 @@ func TestConformanceFakeAPI(t *testing.T) {
 				PauseHold: 2 * time.Second,
 				// The stand-in's proxies are at names under boxd.test.
 				UnreachedIngress: true,
+				HostGuest:        "the fake boxd's guest is a process on this host, on its network and its mounts",
 				Keyed: func(keys machine.KeySource) machine.Driver {
 					return fakeIn(t, home, region, machine.DefaultPool, keys)
 				},

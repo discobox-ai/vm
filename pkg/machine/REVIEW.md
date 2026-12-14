@@ -163,6 +163,13 @@
   on the port first, or a refused connection passes whether or not the
   provider lets them peer. Reviews caught a probe of an empty port twice,
   in a boxd check and in a later pool check.
+- **A fence is asked on more than the web's ports, and told by what only the
+  target could send.** Daytona's proxy accepts every connection, answers 403
+  with a certificate the guest trusts, and refuses an address on 443 that its
+  policy lets through on every other port (Dec 14, 2026). So `machinetest`'s
+  `fenceScript` reads what the fence answers at an unrouted address first,
+  asks 853 and 22 too, and holds a fence only to what an unfenced guest
+  reached.
 - **`machinetest` never drops a removal's error.** Every VM, cache, and key
   it makes is removed through `remove`, `deleteCache`, or `revoke`, which
   fail the case on an error, and its last cleanup fails on, and removes,
