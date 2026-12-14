@@ -96,7 +96,8 @@ export DECLARED_ENV
 # secret: under 6 characters, or under 12 where only its variable's name, or
 # one line of it, says it is one. find[i] is what matches it, with each
 # character but a letter or digit as it is or percent-encoded: a URL in an
-# error holds some encoded and some not, by the part of it they are in.
+# error holds some encoded and some not, by the part of it they are in. That
+# is slow, so only a line with a % or a + is held to it.
 secrets='
 function pattern(v,   i, c, hex, out) {
 	for (i = 1; i <= length(v); i++) {
@@ -146,7 +147,13 @@ redact() {
 	{
 		for (n = 1; n <= secrets; n++) {
 			line = ""
-			while (match($0, find[n])) {
+			while (i = index($0, secret[n])) {
+				line = line substr($0, 1, i - 1) "[" from[n] "]"
+				$0 = substr($0, i + length(secret[n]))
+			}
+			$0 = line $0
+			line = ""
+			while (/[%+]/ && match($0, find[n])) {
 				line = line substr($0, 1, RSTART - 1) "[" from[n] "]"
 				$0 = substr($0, RSTART + RLENGTH)
 			}
@@ -205,7 +212,7 @@ leaks() {
 		log=$logs/$log.log
 		[ -e "$log" ] || continue
 		if ! hits=$(awk "$secrets"'
-		{ for (n = 1; n <= secrets; n++) if ($0 ~ find[n]) hit[from[n]] = 1 }
+		{ for (n = 1; n <= secrets; n++) if (index($0, secret[n]) || /[%+]/ && $0 ~ find[n]) hit[from[n]] = 1 }
 		END { for (k in hit) print "              " k " is in " FILENAME }' "$log"); then
 			echo "secrets       FAILED       can't read $log to look for a key"
 			failed=1
