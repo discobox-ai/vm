@@ -83,10 +83,10 @@ func TestFencesOnBoat(t *testing.T) {
 		return strings.TrimSpace(out.String())
 	}
 	// reaches is the HTTP status the guest gets from url, 000 where it
-	// reaches nothing, with curl's exit code: a status curl didn't print (a
+	// reaches nothing, its body's size, and curl's exit code: a status curl didn't print (a
 	// curl killed, or its output lost) is no answer either way.
 	reaches := func(inst machine.Instance, url string) string {
-		return sh(inst, "code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 '"+url+"'); echo \"${code:-none} rc=$?\"")
+		return sh(inst, "code=$(curl -s -o /dev/null -w '%{http_code} size=%{size_download}' --max-time 10 '"+url+"'); echo \"${code:-none} rc=$?\"")
 	}
 	want := func(inst machine.Instance, url string, reached bool) {
 		t.Helper()
@@ -97,8 +97,9 @@ func TestFencesOnBoat(t *testing.T) {
 			got := reaches(inst, url)
 			code, _, _ := strings.Cut(got, " ")
 			// An HTTP 403 with no body is Boat's own answer to a host the
-			// policy does not allow (seen Dec 9, 2026), not the host's.
-			ok := code != "000" && code != "403"
+			// policy does not allow (seen Dec 9, 2026). One with a body is
+			// the host's, past the fence.
+			ok := code != "000" && !strings.HasPrefix(got, "403 size=0 ")
 			// An empty answer, seen now and then on Dec 9, 2026 with exit 0
 			// (not with a plain echo), is no answer: ask again.
 			if code != "none" && code != "" && ok == reached {

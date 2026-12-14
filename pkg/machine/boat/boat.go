@@ -20,6 +20,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/discobox-ai/vm/internal/fsutil"
@@ -467,21 +468,47 @@ func (d *Driver) source(ctx context.Context, from machine.Instance) (sandbox, er
 	return sb, nil
 }
 
-// instances reads the pool's VMs, a name's alone when name is not empty.
+// viewsAtOnce is how many VMs' fences a listing reads at a time.
+const viewsAtOnce = 8
+
+// instances reads the pool's VMs, a name's alone when name is not empty. A VM
+// whose fence can't be read fails it, with networkControls off too, as Boat
+// keeps a fence set before: left out it would read as gone, and listed as
+// unfenced.
 func (d *Driver) instances(ctx context.Context, name string) ([]machine.Instance, error) {
 	all, err := d.listed(ctx, d.poolLabels(name))
 	if err != nil {
 		return nil, fmt.Errorf("boat: list sandboxes: %w", err)
 	}
-	var out []machine.Instance
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var (
+		out    []machine.Instance
+		failed error
+		mu     sync.Mutex
+		wg     sync.WaitGroup
+	)
+	slots := make(chan struct{}, viewsAtOnce)
 	for n, sb := range d.vms(all) {
-		inst, ok, err := d.viewed(ctx, n, sb)
-		if err != nil {
-			return nil, err
-		}
-		if ok {
-			out = append(out, inst)
-		}
+		wg.Go(func() {
+			slots <- struct{}{}
+			defer func() { <-slots }()
+			inst, ok, err := d.viewed(ctx, n, sb)
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case err != nil && failed == nil:
+				// The others end too, and their errors are this one's.
+				failed = err
+				cancel()
+			case ok:
+				out = append(out, inst)
+			}
+		})
+	}
+	wg.Wait()
+	if failed != nil {
+		return nil, failed
 	}
 	slices.SortFunc(out, func(a, b machine.Instance) int {
 		if c := a.Created.Compare(b.Created); c != 0 {
@@ -1057,7 +1084,7 @@ func (d *Driver) heirsFence(ctx context.Context, name, old, own string, last *ma
 			return nil, fmt.Errorf("another commit's fork %s failed, and would be the VM", heir.ID)
 		}
 		err = d.holdsFence(ctx, own, last)
-		if err != nil && gone && heir.ID == own && last != nil {
+		if err != nil && gone && heir.ID == own {
 			// A SetEgress may have changed the fence since last was read,
 			// and the other commit checked this fork against that one. An
 			// open fork is no such change.
@@ -1178,7 +1205,8 @@ func (*Driver) Listen(context.Context, machine.Instance) (string, error) {
 // sandbox: a destroy deletes it, and a commit deletes it for a fork with
 // URLs of its own (ADR 26-12-08-916). Boat hosts a port of a running
 // sandbox alone, so a stopped VM's is ErrNotRunning. The URL is a secret,
-// so no error holds it.
+// so no error holds it, and none is given before the VM's fence is enforced,
+// as another process may still be starting it (awaitFence).
 func (d *Driver) Service(ctx context.Context, inst machine.Instance) (machine.Service, error) {
 	sb, err := d.sandboxOf(ctx, inst)
 	if err != nil {
@@ -1189,6 +1217,9 @@ func (d *Driver) Service(ctx context.Context, inst machine.Instance) (machine.Se
 	}
 	if !up(sb.State) {
 		return machine.Service{}, fmt.Errorf("boat: %s's service: the VM is %s: %w", inst.Name, sb.State, machine.ErrNotRunning)
+	}
+	if err := d.enforcedAsSaved(ctx, sb.ID); err != nil {
+		return machine.Service{}, fmt.Errorf("boat: %s's service: %w", inst.Name, err)
 	}
 	h, err := d.api.host(ctx, sb.ID, guest.ServicePort)
 	switch {

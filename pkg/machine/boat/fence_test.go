@@ -2,6 +2,8 @@ package boat
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/crypto/ssh"
 
 	"github.com/discobox-ai/vm/pkg/machine"
 )
@@ -1255,10 +1259,10 @@ func TestSetEgressWritesAgainAfterAConflict(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.mu.Lock()
-	f.conflictPuts = 2
+	f.failPuts = []int{http.StatusConflict, http.StatusServiceUnavailable, http.StatusConflict}
 	f.mu.Unlock()
 	if _, err := d.SetEgress(ctx, inst, machine.Egress{}); err != nil {
-		t.Fatalf("SetEgress after two conflicts: %v", err)
+		t.Fatalf("SetEgress after two conflicts and a gateway error: %v", err)
 	}
 	if n := f.netOf(inst.ID); n.mode != netDeny {
 		t.Fatalf("the VM holds %+v, want deny", n)
@@ -1282,23 +1286,107 @@ func TestACommitFinishedByAnotherKeepsAFenceSetMeanwhile(t *testing.T) {
 	}
 	f, d := fencedDriver(t)
 	ctx := context.Background()
-	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "vm", Egress: &machine.Egress{}})
+	t.Cleanup(func() { commitStep = func(_, _ string) {} })
+	for name, was := range map[string]*machine.Egress{"fenced": {}, "open": nil} {
+		inst, err := d.Create(ctx, machine.InstanceSpec{Name: name, Egress: was})
+		if err != nil {
+			t.Fatal(err)
+		}
+		commitStep = func(_, own string) {
+			f.setOwnPolicy(own, networkPolicy{Mode: netAllow, Allow: []string{"example.org"}})
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			for _, s := range f.sandboxes {
+				if s.id == inst.ID {
+					s.deleted = time.Now()
+				}
+			}
+		}
+		got, err := d.Commit(ctx, inst)
+		if err != nil || got.Egress == nil || !slices.Equal(got.Egress.Allow, []string{"example.org"}) {
+			t.Fatalf("the commit of a VM %s before gave %+v, %v; want its fork with the fence set meanwhile", name, got, err)
+		}
+	}
+}
+
+// A failed sandbox a commit left beside a VM, which takes no policy, fails no
+// fence of the VM's, whatever Boat refuses it with.
+func TestAFailedForkFailsNoFence(t *testing.T) {
+	f, d := fencedDriver(t)
+	ctx := context.Background()
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "vm"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { commitStep = func(_, _ string) {} })
-	commitStep = func(_, own string) {
-		f.setOwnPolicy(own, networkPolicy{Mode: netAllow, Allow: []string{"example.org"}})
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		for _, s := range f.sandboxes {
-			if s.id == inst.ID {
-				s.deleted = time.Now()
-			}
+	fork := beside(ctx, t, d, inst)
+	f.mu.Lock()
+	for _, s := range f.sandboxes {
+		if s.id == fork {
+			s.state = stateError
 		}
 	}
-	got, err := d.Commit(ctx, inst)
-	if err != nil || got.Egress == nil || !slices.Equal(got.Egress.Allow, []string{"example.org"}) {
-		t.Fatalf("the commit gave %+v, %v; want its fork with the fence set meanwhile", got, err)
+	f.mu.Unlock()
+	sb, err := d.api.sandbox(ctx, fork)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, status := range []int{http.StatusBadRequest, http.StatusConflict} {
+		f.mu.Lock()
+		f.failPuts = []int{status}
+		f.mu.Unlock()
+		if err := d.putFence(ctx, sb, machine.Egress{}); err != nil {
+			t.Errorf("a failed fork that answers %d: %v", status, err)
+		}
+	}
+}
+
+// A service's URL is given once the VM's fence is enforced.
+func TestServiceWaitsForTheFence(t *testing.T) {
+	f, d := fencedDriver(t)
+	ctx := context.Background()
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "vm", Egress: &machine.Egress{}, Start: &machine.BootOptions{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	for _, s := range f.sandboxes {
+		s.net.stale, s.net.pendingReads = true, 2
+	}
+	f.mu.Unlock()
+	if _, err := d.Service(ctx, inst); err != nil {
+		t.Fatal(err)
+	}
+	if n := f.netOf(inst.ID); n.stale {
+		t.Fatalf("the URL was given with the fence not enforced: %+v", n)
+	}
+}
+
+// A command that began before the handle knew any boot, and reached the guest
+// after another command knew an earlier one, waits for the new boot's fence.
+func TestACommandBegunBeforeARestartWaitsForTheFence(t *testing.T) {
+	key := func() ssh.PublicKey {
+		_, private, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		signer, err := ssh.NewSignerFromKey(private)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return signer.PublicKey()
+	}
+	_, d := fencedDriver(t)
+	m := newMachine(d, sandbox{ID: "sb"}, "vm")
+	defer m.stop()
+	earlier := sshTarget{host: key()}
+	m.reached(earlier)
+	m.fenced.Store(true)
+	m.reached(earlier)
+	if !m.fenced.Load() {
+		t.Error("the same boot reached again waits for its fence again")
+	}
+	m.reached(sshTarget{host: key()})
+	if m.fenced.Load() {
+		t.Error("a new boot's fence counts as enforced by the earlier one's")
 	}
 }

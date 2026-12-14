@@ -95,9 +95,9 @@ type fakeAPI struct {
 	// refusePut is a sandbox, by ID, that takes no policy (409), as does
 	// one stopping; the driver doesn't rely on Boat taking either.
 	refusePut string
-	// conflictPuts is how many more policies are refused (409), as by a
-	// sandbox that began to stop since it was read.
-	conflictPuts int
+	// failPuts are the statuses the next policies are answered, one each:
+	// 409 is a sandbox's that began to stop since it was read.
+	failPuts []int
 	// ignoreNetwork takes a policy on create, fork and PUT and keeps the
 	// sandbox's as it was, as a Boat that dropped the field would.
 	ignoreNetwork bool
@@ -307,9 +307,10 @@ func (f *fakeAPI) putNetwork(w http.ResponseWriter, r *http.Request) {
 	if s == nil {
 		return
 	}
-	if f.conflictPuts > 0 {
-		f.conflictPuts--
-		fail(w, http.StatusConflict, "conflict", "The sandbox is stopping.")
+	if len(f.failPuts) > 0 {
+		status := f.failPuts[0]
+		f.failPuts = f.failPuts[1:]
+		fail(w, status, "refused", "The policy is not taken.")
 		return
 	}
 	if s.id == f.refusePut || s.state == stateArchiving {
