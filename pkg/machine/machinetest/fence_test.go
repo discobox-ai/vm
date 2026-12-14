@@ -1,6 +1,7 @@
 package machinetest
 
 import (
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -160,31 +161,33 @@ func TestFenceProbe(t *testing.T) {
 		{"forbids", nil, fenceTargets, nil},
 	} {
 		reached, missed := fenceBreaks(control, ask(c.network, controlResolve(control, c.allowed)), c.allowed)
-		for _, k := range []struct {
-			what      string
-			got, want []string
-		}{{"reached", reached, c.reached}, {"missed", missed, c.missed}} {
-			ok := len(k.got) == len(k.want)
-			for i := range k.got {
-				ok = ok && strings.Contains(k.got[i], k.want[i]+",")
-			}
-			if !ok {
-				t.Errorf("network %s, allowed %v: %s %q, want %v", c.network, c.allowed, k.what, k.got, k.want)
-			}
+		if got, want := slices.Sorted(maps.Keys(reached)), slices.Sorted(slices.Values(c.reached)); !slices.Equal(got, want) {
+			t.Errorf("network %s, allowed %v: reached %q, want %v", c.network, c.allowed, reached, want)
 		}
+		if len(missed) != len(c.missed) || len(missed) > 0 && !strings.Contains(missed[0], c.missed[0]+",") {
+			t.Errorf("network %s, allowed %v: missed %q, want %v", c.network, c.allowed, missed, c.missed)
+		}
+	}
+	// A handshake with the fence's own certificate shows no refusal.
+	if a := ask("shakes", nil)[dot8]; a.verdict != fenceUndecided {
+		t.Errorf("a fence's bare handshake reads %s, want %s", a, fenceUndecided)
+	}
+	// The allowed host's error is no status to hold a fenced guest to.
+	if missing := unreachedByControl(ask("forbids", nil)); len(missing) != 1 || !strings.Contains(missing[0], fenceAllowed) {
+		t.Errorf("a control whose allowed host answers 403 is missing %v, want that host", missing)
 	}
 	// A control that reaches nothing shows nothing about a fence.
 	if missing := unreachedByControl(ask("none", nil)); len(missing) != len(fenceTargets)-len(fenceOptional) {
 		t.Errorf("a network that reaches nothing is missing %v, want every target but the optional ones", missing)
 	}
 	// One that closes the other ports to every guest is still a control, and
-	// a fenced guest is not held to them.
+	// a fenced guest that reaches one of them still leaks.
 	webOnly := ask("webonly", nil)
 	if missing := unreachedByControl(webOnly); len(missing) > 0 {
 		t.Errorf("a network of the web's ports alone is missing %v", missing)
 	}
-	if reached, missed := fenceBreaks(webOnly, ask("otherports", nil), allowed); len(reached)+len(missed) > 0 {
-		t.Errorf("held to targets the control did not reach: %v %v", reached, missed)
+	if reached, _ := fenceBreaks(webOnly, ask("otherports", nil), allowed); reached[dot8] == "" {
+		t.Errorf("a leak the control did not reach is not told: %v", reached)
 	}
 }
 
