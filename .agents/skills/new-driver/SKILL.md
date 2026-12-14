@@ -214,6 +214,12 @@ the environment. The first three count only this driver's own subtests:
 
 Fix the driver until they pass. Don't weaken a test to pass it.
 
+One pass isn't enough for the fake: run it 20 times, several at once
+(`go test -c`, then the binary with `-test.run '^TestConformanceFakeAPI$'`).
+A failure now and then is a race, in the driver or the fake, and either is
+work left. The E2B fake sent a command's output before its start event, and
+lost it in 4 of 140 runs (Dec 14, 2026).
+
 ## 6. Run the harness live
 
 Before the first live run, check that the driver lists only its own pool: a
