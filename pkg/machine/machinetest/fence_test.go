@@ -180,6 +180,9 @@ func TestFenceProbe(t *testing.T) {
 	if missing := unreachedByControl(ask("none", nil)); len(missing) != len(fenceTargets)-len(fenceOptional) {
 		t.Errorf("a network that reaches nothing is missing %v, want every target but the optional ones", missing)
 	}
+	if reachedByControl(fenceAllowed, fenceAnswer{verdict: fenceAnswered, status: "000"}) {
+		t.Error("a handshake with no response reads as the allowed host reached")
+	}
 	// One that closes the other ports to every guest is still a control, and
 	// a fenced guest that reaches one of them still leaks.
 	webOnly := ask("webonly", nil)

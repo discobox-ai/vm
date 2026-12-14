@@ -282,7 +282,7 @@ func fenceControl(ctx context.Context, t *testing.T, m machine.Machine, timeout 
 		}
 		missing := unreachedByControl(control)
 		all := !slices.ContainsFunc(fenceOptional, func(u string) bool { return control[u].verdict == fenceSilent })
-		if len(missing) == 0 && (all || asks == fenceAsks) {
+		if len(missing) == 0 && (all || asks >= fenceAsks) {
 			for _, u := range fenceTargets {
 				if a := control[u]; a.verdict != fenceAnswered {
 					t.Logf("a fenced guest's silence shows nothing at %s, which an unfenced guest does not reach: %s", u, a)
@@ -316,12 +316,11 @@ func holdsFence(ctx context.Context, t *testing.T, m machine.Machine, control ma
 		}
 		reached, missed := fenceBreaks(control, answers, allowed)
 		twice := false
+		clean++
 		for u := range reached {
 			seen[u]++
 			twice = twice || seen[u] > 1
-		}
-		if len(reached) == 0 {
-			clean++
+			clean = 0
 		}
 		// A reach seen once is dropped only after fenceAsks-1 asks without it.
 		if len(missed) == 0 && len(reached) == 0 && (len(seen) == 0 || clean >= fenceAsks-1) {
@@ -337,10 +336,10 @@ func holdsFence(ctx context.Context, t *testing.T, m machine.Machine, control ma
 }
 
 // reachedByControl is whether an unfenced guest's answer from u shows that u
-// is reached: the allowed host's with no error, as a fenced guest's is held
+// is reached: the allowed host's with a response that is no error, as a fenced guest's is held
 // to its status.
 func reachedByControl(u string, a fenceAnswer) bool {
-	return a.verdict == fenceAnswered && (u != fenceAllowed || a.status < "400")
+	return a.verdict == fenceAnswered && (u != fenceAllowed || a.status >= "200" && a.status < "400")
 }
 
 // unreachedByControl are the targets an unfenced guest must reach and did
