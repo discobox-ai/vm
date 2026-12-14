@@ -89,6 +89,9 @@ type fakeAPI struct {
 	// netStatus, set, is the status every read of a policy answers, as a
 	// Boat that reports one the driver must not take for enforced.
 	netStatus string
+	// onNetworkRead, set, is called before each read of a policy, and may
+	// change the sandbox; a status it returns, other than 0, fails the read.
+	onNetworkRead func(s *fakeSandbox) int
 	// ignoreNetwork takes a policy on create, fork and PUT and keeps the
 	// sandbox's as it was, as a Boat that dropped the field would.
 	ignoreNetwork bool
@@ -269,6 +272,12 @@ func (f *fakeAPI) getNetwork(w http.ResponseWriter, r *http.Request) {
 		s.deleted = time.Now()
 		fail(w, http.StatusNotFound, "not_found", "Sandbox not found.")
 		return
+	}
+	if f.onNetworkRead != nil {
+		if status := f.onNetworkRead(s); status != 0 {
+			fail(w, status, "refused", "The read is refused.")
+			return
+		}
 	}
 	view := s.net.view(f.envPolicy, up(s.state))
 	if f.netStatus != "" {
