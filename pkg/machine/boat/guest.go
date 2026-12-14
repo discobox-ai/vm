@@ -163,8 +163,8 @@ type guestMachine struct {
 	ctx      context.Context
 	stop     context.CancelFunc
 	killed   atomic.Bool
-	// fenced is set once the sandbox's fence was read enforced, which the
-	// first command run in the guest waits for.
+	// fenced is set once the sandbox's fence was read enforced since it
+	// booted, which the first command run in the guest waits for.
 	fenced atomic.Bool
 	// lost is why watch gave the sandbox up unread, where it did.
 	lost atomic.Pointer[error]
@@ -216,6 +216,11 @@ func (m *guestMachine) dialFor(ctx context.Context, evenStopped bool) (*ssh.Clie
 		return nil, "", err
 	}
 	m.mu.Lock()
+	if t != nil && !bytes.Equal(t.host.Marshal(), nt.host.Marshal()) {
+		// Boat makes a host key at each resume: this is another boot, whose
+		// fence may not be enforced yet.
+		m.fenced.Store(false)
+	}
 	m.target = &nt
 	m.mu.Unlock()
 	return client, nt.user, nil
@@ -334,11 +339,38 @@ func (m *guestMachine) ready(ctx context.Context) error {
 // Exec starts req in an SSH session on a connection of its own. The
 // process is not bound to ctx, which only bounds starting it.
 func (m *guestMachine) Exec(ctx context.Context, req machine.ExecRequest) (machine.Process, error) {
-	return m.start(ctx, req)
+	return m.start(ctx, req, true)
 }
 
-// start is Exec, as the session's own process.
-func (m *guestMachine) start(ctx context.Context, req machine.ExecRequest) (*sshProcess, error) {
+// ownCommands is the machine for the driver's own commands, which don't wait
+// for the guest's fence: a VM whose fence can't be read is still flushed
+// before a stop.
+type ownCommands struct{ *guestMachine }
+
+func (m ownCommands) Exec(ctx context.Context, req machine.ExecRequest) (machine.Process, error) {
+	return m.start(ctx, req, false)
+}
+
+// awaitFence waits, once for each boot, until the guest's fence is enforced:
+// Attach returns a VM another process may still be starting. One not
+// enforced in time is ErrUnreachable, as nothing ran.
+func (m *guestMachine) awaitFence(ctx context.Context) error {
+	if m.fenced.Load() {
+		return nil
+	}
+	err := m.d.enforcedAsSaved(ctx, m.id)
+	switch {
+	case err == nil:
+		m.fenced.Store(true)
+	case !refused(err) && !errors.Is(err, errMode):
+		err = fmt.Errorf("%w: %w", machine.ErrUnreachable, err)
+	}
+	return err
+}
+
+// start is Exec, as the session's own process, once the guest's fence is
+// enforced where fenced.
+func (m *guestMachine) start(ctx context.Context, req machine.ExecRequest, fenced bool) (*sshProcess, error) {
 	if len(req.Argv) == 0 {
 		return nil, errors.New("boat: exec of nothing")
 	}
@@ -347,17 +379,15 @@ func (m *guestMachine) start(ctx context.Context, req machine.ExecRequest) (*ssh
 		return nil, fmt.Errorf("boat: %s is stopped: %w", m.name, machine.ErrNotRunning)
 	default:
 	}
-	// Another process may still be starting the VM, its fence not enforced
-	// yet (Start waits for it, Attach doesn't, so a VM can be stopped).
-	if !m.fenced.Load() {
-		if err := m.d.enforcedAsSaved(ctx, m.id); err != nil {
-			return nil, err
-		}
-		m.fenced.Store(true)
-	}
 	client, user, err := m.dial(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if fenced {
+		if err := m.awaitFence(ctx); err != nil {
+			_ = client.Close()
+			return nil, err
+		}
 	}
 	// A session that fails to start is not tried again: its command may
 	// have reached the server.
@@ -423,7 +453,7 @@ func (m *guestMachine) Shutdown(ctx context.Context, reboot bool) error {
 	}
 	if err == nil && up(sb.State) {
 		var stderr bytes.Buffer
-		code, err := machine.Run(ctx, m, script(syncScript), nil, io.Discard, &stderr)
+		code, err := machine.Run(ctx, ownCommands{m}, script(syncScript), nil, io.Discard, &stderr)
 		if err == nil && code != 0 {
 			err = fmt.Errorf("exit %d: %s", code, bytes.TrimSpace(stderr.Bytes()))
 		}
