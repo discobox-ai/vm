@@ -151,13 +151,14 @@ func TestTestDriverScript(t *testing.T) {
 			// and the relative log directory stays the caller's.
 			cmd := exec.CommandContext(t.Context(), "sh", script, "x1") //nolint:gosec // G204: the repository's own script
 			cmd.Dir = dir
-			logsEnv := "logs"
+			logsDir := ""
 			if tc.fromRoot {
 				cmd = exec.CommandContext(t.Context(), "sh", filepath.Join("scripts", "test-driver.sh"), "x1") //nolint:gosec // G204: the repository's own script
 				cmd.Dir = filepath.Dir(filepath.Dir(script))
-				logsEnv = logs
+				// As Task runs it, naming the caller's directory.
+				logsDir = dir
 			}
-			cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "STUB_DIR="+stub, "TEST_DRIVER_LOGS="+logsEnv, "CDPATH="+decoy, "LIVE=")
+			cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "STUB_DIR="+stub, "TEST_DRIVER_LOGS=logs", "TEST_DRIVER_DIR="+logsDir, "CDPATH="+decoy, "LIVE=")
 			out, err := cmd.CombinedOutput()
 			exit := 0
 			if ee, ok := errors.AsType[*exec.ExitError](err); ok {

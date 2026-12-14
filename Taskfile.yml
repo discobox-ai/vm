@@ -482,7 +482,7 @@ tasks:
     requires:
       vars: [DRIVER]
     cmds:
-      - LIVE='{{.LIVE}}' scripts/test-driver.sh '{{.DRIVER}}'
+      - LIVE='{{.LIVE}}' TEST_DRIVER_DIR={{shellQuote .USER_WORKING_DIR}} scripts/test-driver.sh '{{.DRIVER}}'
 
   # The archil driver against its fake, each sandbox a Docker container of
   # UBUNTU_IMAGE (no systemd, its apt reading the mirror list) whose PID 1 is sh,

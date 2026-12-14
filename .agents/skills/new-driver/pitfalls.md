@@ -29,10 +29,10 @@ missed it, add the shared test too, and name it on the line.
   test catches this; have the fake keep its processes over a stop.
 - A guest powered itself off, and the provider read it as running and failed
   its stop (Boat, Dec 13, 2026). The VM must read stopped, start again, and
-  be removed. No shared test does this. Daytona also reads a guest whose
-  kernel powered off as running, for minutes (Dec 13, 2026): the driver's
-  halt script resets it through sysrq instead. `poweroff -ff` goes around
-  the script, so `docs/drivers/<name>.md` says to use `stop`.
+  be removed. No shared test does this. Daytona also read a guest whose
+  kernel had powered off as running, for minutes (seen Dec 13, 2026). Try
+  both `systemctl poweroff` and `poweroff -ff`, and say in
+  `docs/drivers/<name>.md` what each does.
 - A destroy failed because its wait took `deleting` for a broken sandbox
   (Daytona, Dec 13, 2026). The fake had gone straight to deleted. Wait every
   state on the way out, and have the fake show them.

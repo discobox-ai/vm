@@ -220,20 +220,27 @@ isn't its own. Make one VM in a pool, then list that pool and another:
 set -a && . ~/.<name>.env && set +a
 go build -o build/disco-vm ./cmd/disco-vm
 p=probe-$(date +%s)
-build/disco-vm --driver <name> --pool $p-a create p
+build/disco-vm --driver <name> --pool $p-a create $p
 build/disco-vm --driver <name> --pool $p-b ls -a   # the header only
-build/disco-vm --driver <name> --pool $p-a ls -a   # the header and p
-build/disco-vm --driver <name> --pool $p-a rm -f p
+build/disco-vm --driver <name> --pool $p-a ls -a   # the header and $p, with its ID
 ```
 
-If `$p-b` lists any row, the filter reaches outside the pool: remove `p`
-(the last line), never the rows `$p-b` showed, which may be someone
-else's, and fix the filter before any live run. If `$p-a` doesn't list
-`p`, the filter is too narrow, and `rm -f p` can't find it either: remove
-it through the provider's API or console, by the ID `create` made (a
-failed `create` names what it left), and fix the filter. Either way, run
-the probe again until it passes and lists nothing in `$p-a` after the
-`rm`.
+Only if both listings are right, remove it through the driver, and look
+again:
+
+```bash
+build/disco-vm --driver <name> --pool $p-a rm -f $p
+build/disco-vm --driver <name> --pool $p-a ls -a   # the header only
+```
+
+If `$p-b` lists any row, the filter reaches outside the pool, and if `$p-a`
+doesn't list `$p`, it is too narrow. Either way, don't remove anything
+through the driver: its `rm` looks the VM up with the filter that just
+failed, and could take someone else's. Remove the probe's VM through the
+provider's API or console, by its ID (find it there by the name `$p`; a
+failed `create` names what it left), and no other row `$p-b` showed. Fix the
+filter, and run the probe again, with a new `$p`, until it passes, before
+any live run.
 
 Then:
 
@@ -302,10 +309,9 @@ before calling one a leak. A listing can also leave things out on purpose:
 Daytona's image search shows unnamed images only with `anonymous=true`. Check
 it with something you know is there.
 
-Not every method has a shared live test: none runs a command as another user
-or reads `PoolResources`, and `SetEgress` has one only once vm#340 merges.
-Try each on the provider by hand, or in a live test of the driver's own, and
-say which in `DESIGN.md`.
+Not every method has a shared live test: none runs a command as another user,
+reads `PoolResources`, or calls `SetEgress`. Try each on the provider by
+hand, or in a live test of the driver's own, and say which in `DESIGN.md`.
 
 Read the times as well as the counts. A test that took far longer than the
 others may have waited out a call the provider never answered, and passed.

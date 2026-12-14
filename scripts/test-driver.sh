@@ -29,9 +29,11 @@ case $name in
 '' | *[!abcdefghijklmnopqrstuvwxyz0123456789]*) echo "$0: a driver name is lowercase letters and digits: $name" >&2; exit 2 ;;
 esac
 # A relative TEST_DRIVER_LOGS is the caller's, so it is made absolute first.
+# Task runs this from the Taskfile's directory, and passes the caller's as
+# TEST_DRIVER_DIR.
 case ${TEST_DRIVER_LOGS:-} in
 '' | /*) ;;
-*) TEST_DRIVER_LOGS=$PWD/$TEST_DRIVER_LOGS ;;
+*) TEST_DRIVER_LOGS=${TEST_DRIVER_DIR:-$PWD}/$TEST_DRIVER_LOGS ;;
 esac
 # Every path below is the repository's, wherever this is run from. CDPATH
 # would send a relative cd elsewhere, and print where.
