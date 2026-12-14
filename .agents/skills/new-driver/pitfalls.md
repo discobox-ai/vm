@@ -46,6 +46,16 @@ missed it, add the shared test too, and name it on the line.
   2026). `machinetest`'s leftover check reads the driver's own listing, so
   it can't see one. List everything the provider bills, and wait before
   calling it a leak.
+- A provider restores every sandbox of a template from one saved memory, so
+  each guest had one boot ID and one `/etc/machine-id`, a copy's too (E2B, Dec
+  14, 2026). What a guest takes for random at boot is another's as well. Make
+  the machine ID on the host, and hand over only a cold boot. No shared test
+  checks it; have the fake give every guest the same one.
+- A provider that snapshots only a running sandbox makes a commit boot the
+  VM. Tie the snapshot to the run it was taken in (E2B's `startedAt`), so a
+  VM started since is never copied from an old one, and compare times to the
+  millisecond: E2B cuts nanoseconds once it is paused
+  (Dec 14, 2026).
 
 ## Calls that fail halfway
 
@@ -170,6 +180,14 @@ missed it, add the shared test too, and name it on the line.
   pause-and-resume ("a paused machine reads as stopped").
 - A guest agent that starts deaf. Restart it once on a cold boot, never on
   a resume. (`daytona/DESIGN.md`)
+- A provider's reconnect to a running command gives only the output written
+  after it, with nothing to say some was lost (E2B, Dec 14, 2026). Check
+  with numbered lines before you resume a stream on one; where output is
+  lost, a cut stream is `ErrUnavailable`.
+- The provider's kill reached one process and left its children (E2B, Dec 14,
+  2026). Start the command under `setsid`, which keeps its PID, and kill the
+  group with a second command. dash takes `kill -KILL -PID`, and not
+  `kill -KILL -- -PID`.
 
 ## Reports and failures
 
