@@ -35,10 +35,11 @@ embeds `pkg/engine` as a library.
 > [docs/drivers/daytona.md](docs/drivers/daytona.md)).
 > The `boat` driver runs Linux VMs as Boat sandboxes, with egress fences
 > on by default (they need Boat's $500/month plan). It passed the
-> conformance suite against Boat itself on 2026-12-08 and 2026-12-09,
-> before its copies moved to tar over its exec and its URLs were added;
-> those pass against a fake of Boat's API, and its URLs were checked by
-> hand on Boat itself (see
+> conformance suite against Boat itself on 2026-12-08 and 2026-12-09, and
+> with its fences on 2026-12-14 but for the two cases that need a key with
+> the `host` action, all before its copies moved to tar over its exec.
+> Its copies pass against a fake of Boat's API, and its URLs pass there
+> and were checked by hand on Boat itself (see
 > [docs/drivers/boat.md](docs/drivers/boat.md)).
 
 List the drivers compiled into the current binary, then select one with the
