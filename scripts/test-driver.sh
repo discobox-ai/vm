@@ -26,9 +26,9 @@
 # default). It exits non-zero if any stage failed; every stage runs anyway.
 # It also fails, interrupted or not, if a log holds a secret of the
 # environment: the value of a variable the driver's definition reads its
-# secret from, or of one named for a key, a token, a secret, a password, a
-# PAT or a credential. It names each test that took over five minutes, which
-# may have waited out a call that was never answered.
+# secret from, or of one named for a secret (see secrets, below). It names
+# each test that took over five minutes, which may have waited out a call
+# that was never answered.
 #
 # Not under sh -x or -v: either would print the key as the file is read.
 set +xv
@@ -82,32 +82,46 @@ fi
 rm -f "$logs"/registration.log "$logs"/refusals.log "$logs"/definition.log "$logs"/fake-api.log "$logs"/conformance.log "$logs"/e2e.log
 failed=0
 
-# SECRET_VARS are the variables the driver's definition reads its secret
-# from, which the registration stage logs.
-SECRET_VARS=
-export SECRET_VARS
+# DECLARED_ENV is the variables the driver's definition reads its secret
+# from, which the registration stage logs, set as soon as it has run.
+DECLARED_ENV=
+export DECLARED_ENV
 
-# secrets is awk for the environment's secrets, by variable: the values no
-# line printed here holds, and no log should. A value under 6 characters, or
-# 12 where only its variable's name says it is one, would be found in lines
-# that hold no secret.
+# secrets is awk for the environment's secrets: secret[i] is a value no line
+# printed here holds, and no log should, and from[i] its variable. Those are
+# the declared ones, and any named for a secret but not for where one is
+# kept or sent (BOXD_TOKEN_URL). A value is looked for as the driver sends
+# it, without the space around it, and one of several lines (a PEM key) by
+# line, as a log has it. One too short would be found in lines that hold no
+# secret: under 6 characters, or under 12 where only its variable's name, or
+# one line of it, says it is one.
 secrets='BEGIN {
-	split(ENVIRON["SECRET_VARS"], vars, " ")
+	split(ENVIRON["DECLARED_ENV"], vars, " ")
 	for (i in vars) declared[vars[i]] = 1
-	for (k in ENVIRON)
-		if (k in declared && length(ENVIRON[k]) >= 6 ||
-		    k ~ /(KEY|TOKEN|SECRET|PASSWORD)$|(^|_)(KEY|TOKEN|SECRET|PASSWORD|PASSWD|PASS|PAT|CREDENTIALS?)(_|$)/ && length(ENVIRON[k]) >= 12) secret[k] = ENVIRON[k]
+	for (k in ENVIRON) {
+		if (k in declared) least = 6
+		else if (k ~ /(KEY|TOKEN|SECRET|PASSWORD)$|(^|_)(KEY|TOKEN|SECRET|PASSWORD|PASSWD|PASS|PAT|CREDENTIALS?)(_|$)/ &&
+		    k !~ /_(URL|FILE|PATH|DIR|NAME)$/) least = 12
+		else continue
+		lines = split(ENVIRON[k], line_of, "\n")
+		if (lines > 1) least = 12
+		for (i = 1; i <= lines; i++) {
+			v = line_of[i]
+			gsub(/^[[:space:]]+|[[:space:]]+$/, "", v)
+			if (length(v) >= least) { secret[++secrets] = v; from[secrets] = k }
+		}
+	}
 }'
 
 # redact passes lines of a log on, with each secret's variable in its place.
 redact() {
 	awk "$secrets"'
 	{
-		for (k in secret) {
+		for (n = 1; n <= secrets; n++) {
 			line = ""
-			while (i = index($0, secret[k])) {
-				line = line substr($0, 1, i - 1) "[" k "]"
-				$0 = substr($0, i + length(secret[k]))
+			while (i = index($0, secret[n])) {
+				line = line substr($0, 1, i - 1) "[" from[n] "]"
+				$0 = substr($0, i + length(secret[n]))
 			}
 			$0 = line $0
 		}
@@ -162,7 +176,7 @@ leaks() {
 	set -- "$logs"/*.log
 	[ -e "$1" ] || return 0
 	found=$(awk "$secrets"'
-	{ for (k in secret) if (index($0, secret[k])) hit[k " is in " FILENAME] = 1 }
+	{ for (n = 1; n <= secrets; n++) if (index($0, secret[n])) hit[from[n] " is in " FILENAME] = 1 }
 	END { for (h in hit) print "              " h }' "$@")
 	if [ -n "$found" ]; then
 		echo "secrets       FAILED       a log holds a key: delete the log, replace the key, and fix what printed it"
@@ -218,6 +232,7 @@ substage() {
 	log=$logs/$label.log
 	"$@" >"$log" 2>&1
 	code=$?
+	[ "$label" != registration ] || DECLARED_ENV=$(sed -n 's/^.*: its secret is read from: //p' "$log" | tr -cd 'A-Za-z0-9_ \n' | tr '\n' ' ')
 	pass=$(grep -cE "^ *--- PASS: Test[A-Za-z0-9]*/$name " "$log")
 	skip=$(grep -cE "^ *--- SKIP: Test[A-Za-z0-9]*/$name " "$log")
 	fail=$(count FAIL "$log")
@@ -245,11 +260,9 @@ substage refusals 1 go test -count=1 -v -run "^TestEveryDriverRefusesWhatItDoesN
 substage definition 5 go test -count=1 -v -run "^(TestSecrets|TestSizes|TestPrivileged|TestBaseFormat|TestEveryDriverDecodesItsDefinition)\$/^$name\$" ./pkg/machine
 stage fake-api go test -count=1 -v -run '^TestConformanceFakeAPI$' "./pkg/machine/$name"
 
-SECRET_VARS=$(sed -n 's/^.*: its secret is read from: //p' "$logs/registration.log" | tr -cd 'A-Za-z0-9_ \n' | tr '\n' ' ')
-
 if [ "${LIVE:-}" = 1 ]; then
-	if [ -z "$(awk "$secrets"'BEGIN { for (k in secret) { print "y"; exit } }')" ]; then
-		echo "secrets       not checked  no variable here holds a key to look for in the logs"
+	if [ -n "$DECLARED_ENV" ] && [ -z "$(awk "$secrets"'BEGIN { for (n in from) if (from[n] in declared) { print "y"; exit } }')" ]; then
+		echo "secrets       not checked  no key to look for in the logs: none is set in ${DECLARED_ENV% }"
 	fi
 	stage conformance go test -count=1 -timeout 90m -v -run '^TestConformance$' "./pkg/machine/$name"
 	stage e2e env DISCO_VM_DRIVER="$name" DISCO_VM_E2E_REMOTE=1 go test -count=1 -timeout 90m -v ./internal/e2e

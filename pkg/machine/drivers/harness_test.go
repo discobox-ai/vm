@@ -212,7 +212,8 @@ func TestTestDriverScript(t *testing.T) {
 			t.Fatal(err)
 		}
 		for name, vars := range map[string]string{
-			"x1.env": "X1_API_KEY=not-a-real-key-0123\n",
+			"x1.env":   "X1_API_KEY=not-a-real-key-0123\n",
+			"crlf.env": "X1_API_KEY=not-a-real-key-0123\r\n",
 			// The shell runs what follows the space as a command.
 			"space.env": "X1_API_KEY= not-a-real-key-0123\n",
 		} {
@@ -273,8 +274,33 @@ func TestTestDriverScript(t *testing.T) {
 				t.Errorf("%s: exit %d\n%s\nwant 1, naming the variable", v.name, exit, out)
 			}
 		}
-		if out, _ := live(t, pass("TestConformance/boot"), "X1_REGION=somewhere-in-the-us"); strings.Contains(out, "X1_REGION") {
-			t.Errorf("a variable that is no secret is named:\n%s", out)
+		// No secret: a setting, where a secret is sent or kept, and a
+		// log that names the variable itself.
+		for _, v := range []string{"X1_REGION=somewhere-in-the-us", "X1_TOKEN_URL=https://auth.x1.test/token", "X1_KEY_FILE=/somewhere/x1.key"} {
+			name, value, _ := strings.Cut(v, "=")
+			out, exit := live(t, pass("TestConformance/boot")+"sent "+value+", set X1_API_KEY and X1_LOGIN \n", v)
+			if exit != 0 || strings.Contains(out, name) || strings.Contains(out, "FAILED") || !strings.Contains(out, "secrets       not checked") {
+				t.Errorf("%s: exit %d\n%s\nwant 0, with no secret to check", name, exit, out)
+			}
+		}
+	})
+	t.Run("a secret of several lines, or with space around it", func(t *testing.T) {
+		for _, v := range []struct{ env, logged string }{
+			{"X1_CREDENTIALS=-----BEGIN X-----\nnot-a-real-line-0123\n-----END X-----\n", "not-a-real-line-0123"},
+			{"TEST_DRIVER_ENV=crlf.env", "not-a-real-key-0123"},
+		} {
+			out, exit := live(t, "panic: sent "+v.logged+" to x1\nFAIL\n", v.env)
+			if exit != 1 || strings.Contains(out, v.logged) || !strings.Contains(out, " is in ") {
+				t.Errorf("%q: exit %d\n%s\nwant 1, naming the variable and not its value", v.env, exit, out)
+			}
+		}
+	})
+	t.Run("a declared secret in an offline stage", func(t *testing.T) {
+		api := good["fake-api"]
+		good["fake-api"] = "panic: sent short1\nFAIL\n"
+		defer func() { good["fake-api"] = api }()
+		if out, exit := live(t, pass("TestConformance/boot"), "X1_LOGIN=short1"); exit != 1 || strings.Contains(out, "short1") || !strings.Contains(out, "X1_LOGIN is in ") {
+			t.Errorf("exit %d\n%s\nwant 1, naming the variable and not its value", exit, out)
 		}
 	})
 	t.Run("a key file with a space after the equals sign", func(t *testing.T) {
