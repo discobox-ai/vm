@@ -988,6 +988,15 @@ func TestACommitChecksTheForkThatBecomesTheVM(t *testing.T) {
 		name string
 		step func(f *fakeAPI, old, other string)
 	}{
+		{"another commit's failed fork", func(f *fakeAPI, _, other string) {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			for _, s := range f.sandboxes {
+				if s.id == other {
+					s.state = stateError
+				}
+			}
+		}},
 		{"another commit's fork", func(f *fakeAPI, _, other string) { f.setOwnPolicy(other, networkPolicy{Mode: netOpen}) }},
 		{"a mode unknown", func(f *fakeAPI, old, other string) {
 			f.setOwnPolicy(old, networkPolicy{Mode: "quarantine"})
@@ -1081,8 +1090,8 @@ func TestSetEgressWaitsOutAStop(t *testing.T) {
 
 // Of two commits of a VM at once, the one whose old sandbox the other deleted
 // finishes: with the other's fork the VM where that is the older, and else
-// with its own, checked against it. With no other fork left the VM may have
-// been destroyed, so it fails.
+// with its own, which holds the fence the VM was last read with, whether or not
+// the other's is left. One whose fence is neither is refused, and kept.
 func TestTheSlowerOfTwoCommits(t *testing.T) {
 	if testing.Short() {
 		t.Skip("boots the fake's guests")
@@ -1092,7 +1101,12 @@ func TestTheSlowerOfTwoCommits(t *testing.T) {
 		name string
 		// age is how much older the other commit's fork is, 0 for none.
 		age time.Duration
-	}{{"older", time.Millisecond}, {"newer", -time.Millisecond}, {"none", 0}} {
+		// open is this commit's fork without the VM's fence.
+		open bool
+	}{{"older", time.Millisecond, false}, {"newer", -time.Millisecond, false}, {"none", 0, false}, {"none, open", 0, true}, {"older, open", time.Millisecond, true}} {
+		limit := sameFenceLimit
+		sameFenceLimit = 100 * time.Millisecond
+		t.Cleanup(func() { sameFenceLimit = limit })
 		f, d := fencedDriver(t)
 		ctx := context.Background()
 		inst, err := d.Create(ctx, machine.InstanceSpec{Name: "vm", Egress: &machine.Egress{}})
@@ -1104,6 +1118,9 @@ func TestTheSlowerOfTwoCommits(t *testing.T) {
 			own = id
 			if c.age != 0 {
 				other = beside(ctx, t, d, inst)
+			}
+			if c.open {
+				f.setOwnPolicy(own, networkPolicy{Mode: netOpen})
 			}
 			f.mu.Lock()
 			defer f.mu.Unlock()
@@ -1123,7 +1140,7 @@ func TestTheSlowerOfTwoCommits(t *testing.T) {
 			}
 		}
 		got, err := d.Commit(ctx, inst)
-		want := map[string]string{"older": other, "newer": own}[c.name]
+		want := map[string]string{"older": other, "older, open": other, "newer": own, "none": own}[c.name]
 		if want == "" {
 			if err == nil || !strings.Contains(err.Error(), "is kept") {
 				t.Errorf("%s: %+v, %v; want an error that names the fork kept", c.name, got, err)
