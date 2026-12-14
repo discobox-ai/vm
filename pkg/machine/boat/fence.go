@@ -122,27 +122,50 @@ func holds(n sandboxNetwork, want *machine.Egress) bool {
 // enforced waits until a running sandbox's host enforces the fence want,
 // so a guest is never reached unfenced: Boat saves a policy at once and
 // its host applies it after. It fails closed: a policy other than want is
-// refused at once, and only Boat's enforced counts for a fence, and its
-// none for no fence; any other status is waited out, then refused.
+// refused at once, and only Boat's enforced counts for a fence; any other
+// status is waited out, then refused.
 func (d *Driver) enforced(ctx context.Context, id string, want *machine.Egress) (sandboxNetwork, error) {
+	return d.awaitPolicy(ctx, id, func(sandboxNetwork) *machine.Egress { return want }, false)
+}
+
+// enforcedAsSaved waits until a sandbox just started enforces the policy
+// Boat has saved for it, whatever it is: one saved while it was stopped
+// is applied as it starts. A SetEgress may replace it during the wait, so
+// each read is held to the policy that read has.
+func (d *Driver) enforcedAsSaved(ctx context.Context, id string) error {
+	_, err := d.awaitPolicy(ctx, id, fenceOf, false)
+	return err
+}
+
+// awaitPolicy reads the sandbox's policy until it is the fence want gives
+// for that read, and is enforced. With savedIsEnough, so is one Boat has
+// saved for a sandbox read stopped, which its next start applies. A read
+// Boat refuses (a sandbox gone, a key that may not) is an error at once,
+// and any other failed read is tried again.
+func (d *Driver) awaitPolicy(ctx context.Context, id string, want func(sandboxNetwork) *machine.Egress, savedIsEnough bool) (sandboxNetwork, error) {
 	ctx, cancel := context.WithTimeout(ctx, fenceLimit)
 	defer cancel()
 	for {
 		n, err := d.api.network(ctx, id)
-		if err == nil && !knownMode(n.Mode) {
+		switch {
+		case refused(err):
+			return n, fmt.Errorf("boat: the fence of sandbox %s: %w", id, err)
+		case err != nil:
+		case !knownMode(n.Mode):
 			return n, fmt.Errorf("boat: sandbox %s holds a policy of mode %q, which the driver doesn't know", id, n.Mode)
-		}
-		if err == nil && !holds(n, want) {
+		case !holds(n, want(n)):
 			return n, fmt.Errorf("boat: sandbox %s holds the policy %s %v (%s), not the fence asked", id, n.Mode, n.Allow, n.Source)
-		}
-		// A policy that limits anything counts once enforced; an open one,
-		// which Boat has nothing to enforce for, reads none.
-		ready := netEnforced
-		if n.Mode == netOpen {
-			ready = netNone
-		}
-		if err == nil && n.Status == ready {
+		case n.Status == netEnforced || n.Status == netNone && n.Mode == netOpen:
+			// An open policy limits nothing, so Boat's none counts for it too.
 			return n, nil
+		case savedIsEnough:
+			sb, serr := d.api.sandbox(ctx, id)
+			if refused(serr) {
+				return n, fmt.Errorf("boat: the fence of sandbox %s: %w", id, serr)
+			}
+			if serr == nil && (sb.State == stateArchived || sb.State == stateError) {
+				return n, nil
+			}
 		}
 		select {
 		case <-ctx.Done():
@@ -153,18 +176,6 @@ func (d *Driver) enforced(ctx context.Context, id string, want *machine.Egress) 
 		case <-time.After(d.poll):
 		}
 	}
-}
-
-// enforcedAsSaved waits until a sandbox just started enforces the policy
-// Boat has saved for it, whatever it is: one saved while it was stopped
-// is applied as it starts.
-func (d *Driver) enforcedAsSaved(ctx context.Context, id string) error {
-	n, err := d.api.network(ctx, id)
-	if err != nil {
-		return fmt.Errorf("boat: the fence of sandbox %s: %w", id, err)
-	}
-	_, err = d.enforced(ctx, id, fenceOf(n))
-	return err
 }
 
 // fenced is inst with the fence its sandbox holds, as Boat reports it. It
@@ -186,8 +197,8 @@ func (d *Driver) fenced(ctx context.Context, inst machine.Instance) (machine.Ins
 // SetEgress replaces the fence of a VM's sandbox in place, running or
 // stopped, and returns the fence Boat reports, once it is the one asked. A
 // running VM's is enforced before it returns, and one starting is let
-// start first; a stopped one's is applied before its next start, as Boat
-// does, and Start waits for it. inst must be this pool's VM as it is now:
+// start first; a stopped one's, or one's that stops meanwhile, is applied
+// before its next start, as Boat does, and Start waits for it. inst must be this pool's VM as it is now:
 // another pool's, or one whose sandbox has since changed, is ErrNotFound,
 // so a stale handle never fences another sandbox. Without
 // Config.NetworkControls it is ErrUnsupported.
@@ -214,17 +225,48 @@ func (d *Driver) SetEgress(ctx context.Context, inst machine.Instance, egress ma
 	case sb.ID != inst.ID:
 		return machine.Egress{}, fmt.Errorf("boat: VM %s is no longer sandbox %s: %w", inst.Name, inst.ID, machine.ErrNotFound)
 	}
-	n, err := d.api.setNetwork(ctx, sb.ID, *policyOf(&egress))
-	if err != nil {
+	if err := d.fenceEvery(ctx, sb, egress); err != nil {
 		return machine.Egress{}, fmt.Errorf("boat: fence %s: %w", inst.Name, err)
 	}
-	if up(sb.State) {
-		n, err = d.enforced(ctx, sb.ID, &egress)
-	} else if !holds(n, &egress) {
-		err = fmt.Errorf("boat: fence %s: Boat saved the policy %s %v, not the fence asked", inst.Name, n.Mode, n.Allow)
-	}
+	// The VM may have started or stopped since it was read.
+	n, err := d.awaitPolicy(ctx, sb.ID, func(sandboxNetwork) *machine.Egress { return &egress }, true)
 	if err != nil {
 		return machine.Egress{}, err
 	}
 	return *egressOf(n), nil
+}
+
+// fenceEvery saves the fence on every sandbox labeled for the VM, the VM's
+// own, vm, last: a commit's fork becomes the VM once the old sandbox goes,
+// and keeps the fence it was forked with. A fork made or listed meanwhile is
+// found by listing again after vm's own was written: a commit deletes the
+// old sandbox only once its fork is listed and has been read to hold the
+// same fence (sameFence), so one whose fork this misses is refused.
+func (d *Driver) fenceEvery(ctx context.Context, vm sandbox, egress machine.Egress) error {
+	policy := *policyOf(&egress)
+	written := map[string]bool{vm.ID: true}
+	forks := func() error {
+		all, err := d.listed(ctx, d.poolLabels(vm.Labels[labelInstance]))
+		if err != nil {
+			return err
+		}
+		for _, sb := range all {
+			if written[sb.ID] || sb.Labels[labelPool] != d.pool || sb.Labels[labelInstance] != vm.Labels[labelInstance] {
+				continue
+			}
+			// One deleted since the listing can't become the VM.
+			if _, err := d.api.setNetwork(ctx, sb.ID, policy); err != nil && !isNotFound(err) {
+				return fmt.Errorf("its sandbox %s, left by a commit: %w", sb.ID, err)
+			}
+			written[sb.ID] = true
+		}
+		return nil
+	}
+	if err := forks(); err != nil {
+		return err
+	}
+	if _, err := d.api.setNetwork(ctx, vm.ID, policy); err != nil {
+		return err
+	}
+	return forks()
 }
