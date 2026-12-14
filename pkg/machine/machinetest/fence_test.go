@@ -135,7 +135,7 @@ func TestFenceProbe(t *testing.T) {
 	if missing := unreachedByControl(control); len(missing) > 0 {
 		t.Fatalf("an open network is not reached: %v", missing)
 	}
-	allowed := []string{fenceAllowed}
+	allowed := []string{fenceAllowed, fenceAllowedPlain}
 	const web8, dot8, ssh = "https://8.8.8.8/", "https://8.8.8.8:853/", "ssh://github.com:22/"
 	var secure []string
 	for _, u := range fenceTargets {
@@ -155,15 +155,15 @@ func TestFenceProbe(t *testing.T) {
 		{"list", allowed, nil, nil},
 		{"proxy403", allowed, nil, nil},
 		{"proxy503", allowed, nil, nil},
-		{"list", nil, []string{fenceAllowed}, nil},
+		{"list", nil, allowed, nil},
 		{"leak", allowed, []string{web8, dot8}, nil},
 		{"proxyleak", allowed, []string{web8, dot8}, nil},
 		{"otherports", allowed, []string{dot8}, nil},
 		{"shakesleak", nil, secure, nil},
 		{"both403", allowed, []string{"https://1.1.1.1/", "http://1.1.1.1/", "https://1.1.1.1:853/"}, nil},
 		{"sshleak", nil, []string{ssh}, nil},
-		{"none", allowed, nil, allowed},
-		{"gateway", allowed, nil, allowed},
+		{"none", allowed, nil, allowed[:1]},
+		{"gateway", allowed, nil, allowed[:1]},
 		{"open", nil, fenceTargets, nil},
 		// A target's own 403 is an answer, not a fence's refusal.
 		{"forbids", nil, fenceTargets, nil},
@@ -185,8 +185,8 @@ func TestFenceProbe(t *testing.T) {
 		t.Errorf("a control whose allowed host answers 403 is missing %v, want that host", missing)
 	}
 	// A control that reaches nothing shows nothing about a fence.
-	if missing := unreachedByControl(ask("none", nil)); len(missing) != len(fenceTargets)-len(fenceOptional) {
-		t.Errorf("a network that reaches nothing is missing %v, want every target but the optional ones", missing)
+	if missing := unreachedByControl(ask("none", nil)); len(missing) != len(fenceTargets)-len(fenceOptional)-1 {
+		t.Errorf("a network that reaches nothing is missing %v, want every target but the optional ones and the allowed host by http", missing)
 	}
 	if reachedByControl(fenceAllowed, fenceAnswer{verdict: fenceAnswered, status: "000"}) {
 		t.Error("a handshake with no response reads as the allowed host reached")
@@ -285,7 +285,7 @@ func TestJudgeFenceKeepsALeakPastAFailedAsk(t *testing.T) {
 }
 
 // TestFenceProbeNoCurl: a guest with no curl is asked the http and ssh
-// targets still, and is found to miss an https one its fence allows.
+// targets still, the host its fence allows among them.
 func TestFenceProbeNoCurl(t *testing.T) {
 	linuxOnly(t)
 	bin := t.TempDir()
@@ -314,11 +314,15 @@ func TestFenceProbeNoCurl(t *testing.T) {
 	if a := control[fenceAllowed]; a.verdict != fenceUnasked {
 		t.Errorf("%s with no curl: %s, want %s", fenceAllowed, a, fenceUnasked)
 	}
-	if reached, _ := fenceBreaks(control, control, nil); len(reached) != 3 {
+	if reached, _ := fenceBreaks(control, control, nil); len(reached) != 4 {
 		t.Errorf("an open guest with no curl reached %q, want its http and ssh targets", reached)
 	}
-	if _, missed := fenceBreaks(control, ask("list"), []string{fenceAllowed}); len(missed) != 1 || !strings.Contains(missed[0], "no curl") {
-		t.Errorf("a list fence asked with no curl: %q, want a miss that says so", missed)
+	allowed := []string{fenceAllowed, fenceAllowedPlain}
+	if reached, missed := fenceBreaks(control, ask("list"), allowed); len(reached)+len(missed) > 0 {
+		t.Errorf("a list fence that holds, asked with no curl, reached %q and missed %q", reached, missed)
+	}
+	if _, missed := fenceBreaks(control, ask("none"), allowed); len(missed) != 1 || !strings.Contains(missed[0], fenceAllowedPlain) {
+		t.Errorf("a fence that keeps the allowed host out, asked with no curl, missed %q, want %s", missed, fenceAllowedPlain)
 	}
 }
 
