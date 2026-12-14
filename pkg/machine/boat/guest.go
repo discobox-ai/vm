@@ -362,7 +362,7 @@ func (m *guestMachine) awaitFence(ctx context.Context) error {
 	switch {
 	case err == nil:
 		m.fenced.Store(true)
-	case !refused(err) && !errors.Is(err, errMode):
+	case !lasting(err):
 		err = fmt.Errorf("%w: %w", machine.ErrUnreachable, err)
 	}
 	return err

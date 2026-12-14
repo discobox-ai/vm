@@ -899,6 +899,10 @@ func (d *Driver) Commit(ctx context.Context, inst machine.Instance) (machine.Ins
 	if err := d.clearLeftovers(ctx, inst.Name, old); err != nil {
 		return machine.Instance{}, fmt.Errorf("boat: commit %s: %w", inst.Name, err)
 	}
+	was, err := d.fenced(ctx, d.instance(inst.Name, old))
+	if err != nil {
+		return machine.Instance{}, fmt.Errorf("boat: commit %s: %w", inst.Name, err)
+	}
 	token := fsutil.RandomHex(16)
 	labels := maps.Clone(old.Labels)
 	labels[labelMadeBy] = token
@@ -940,7 +944,7 @@ func (d *Driver) Commit(ctx context.Context, inst machine.Instance) (machine.Ins
 	// its own spec's fence; one with none is sent environment only where
 	// the committed VM holds a fence of its own, and otherwise nothing
 	// (create). Before the old sandbox goes, the fork is read to hold the
-	// VM's fence (sameFence).
+	// VM's fence (heirsFence).
 	if err := d.waitListed(ctx, inst.Name, id, true); err != nil {
 		return undo(err)
 	}
@@ -956,7 +960,7 @@ func (d *Driver) Commit(ctx context.Context, inst machine.Instance) (machine.Ins
 	// The oldest fork becomes the VM once the old sandbox goes, so it must
 	// hold the VM's fence first, read last, and the old one is kept where
 	// they differ. It may be another commit's.
-	fence, err := d.heirsFence(ctx, inst.Name, old.ID, id)
+	fence, err := d.heirsFence(ctx, inst.Name, old.ID, id, was.Egress)
 	if err != nil {
 		return undo(err)
 	}
@@ -989,7 +993,7 @@ func (d *Driver) Commit(ctx context.Context, inst machine.Instance) (machine.Ins
 	// The commit is done, so a fence Boat can't serve now fails nothing: its
 	// own fork holds the one read before the old sandbox went.
 	committed, err := d.fenced(ctx, d.instance(inst.Name, vm))
-	if err != nil && !refused(err) && !errors.Is(err, errMode) && vm.ID == id {
+	if err != nil && !lasting(err) && vm.ID == id {
 		committed.Egress, err = fence, nil
 	}
 	if err != nil {
@@ -998,73 +1002,61 @@ func (d *Driver) Commit(ctx context.Context, inst machine.Instance) (machine.Ins
 	return committed, nil
 }
 
-// heirsFence is the fence of the VM called name, whose sandbox is old, where
-// the fork that becomes the VM once old goes holds it too (sameFence): own,
-// or another commit's older one, and own besides. Another commit may have
-// deleted old, having checked the fork it left. Then a fork that isn't the VM
-// needs no fence, as Commit removes it, and one that is the VM is held to the
-// other commit's fork. With no other sandbox left the VM may as well have
-// been destroyed, which is an error.
-func (d *Driver) heirsFence(ctx context.Context, name, old, own string) (*machine.Egress, error) {
-	all, err := d.listed(ctx, d.poolLabels(name))
-	if err != nil {
-		return nil, err
-	}
-	forks := slices.DeleteFunc(all, func(sb sandbox) bool { return sb.ID == old })
-	heir, ok := d.vms(forks)[name]
-	if !ok {
-		return nil, fmt.Errorf("its fork %s is no longer listed", own)
-	}
-	if heir.ID != own {
-		if _, err := d.sameFence(ctx, old, heir.ID); err != nil && !d.gone(ctx, old) {
-			return nil, fmt.Errorf("another commit's fork would be the VM: %w", err)
-		}
-	}
-	fence, err := d.sameFence(ctx, old, own)
-	if err == nil || !d.gone(ctx, old) {
-		return fence, err
-	}
-	if heir.ID != own {
-		return nil, nil
-	}
-	for _, sb := range forks {
-		if sb.ID != own {
-			return d.sameFence(ctx, sb.ID, own)
-		}
-	}
-	return nil, fmt.Errorf("the VM went while it was committed: %w", err)
-}
-
-// gone is whether Boat says it has no sandbox id.
-func (d *Driver) gone(ctx context.Context, id string) bool {
-	_, err := d.api.sandbox(ctx, id)
-	return isNotFound(err)
-}
-
-// sameFenceLimit bounds sameFence's wait for two sandboxes to hold one fence.
+// sameFenceLimit bounds heirsFence's wait for the VM and its forks to hold one
+// fence.
 var sameFenceLimit = 10 * time.Second
 
-// sameFence is the fence sandbox a holds, as Boat reports it, or an error
-// where sandbox b does not hold the same. A SetEgress writes one and then the
-// other (fenceForks), so two that differ are read again for a moment.
-func (d *Driver) sameFence(ctx context.Context, a, b string) (*machine.Egress, error) {
+// heirsFence is the fence of the VM called name, whose sandbox is old, once
+// its forks hold it too: own, and the one that becomes the VM when old goes
+// (the heir), which may be another commit's older one. The three are read
+// together, again for a moment where they differ, since a SetEgress writes
+// one after the other (fenceForks). A heir that failed is refused: Boat may
+// not take a fence for it.
+//
+// Another commit may delete old meanwhile, having checked the fork it left.
+// Then own is held to last, the fence old was last read with, or to the heir's;
+// one that holds neither passes only where Commit removes it, the heir being
+// whole.
+func (d *Driver) heirsFence(ctx context.Context, name, old, own string, last *machine.Egress) (*machine.Egress, error) {
 	deadline := time.Now().Add(sameFenceLimit)
 	for {
-		na, err := d.policy(ctx, a)
+		all, err := d.listed(ctx, d.poolLabels(name))
 		if err != nil {
-			return nil, fmt.Errorf("the fence of sandbox %s: %w", a, err)
+			return nil, err
 		}
-		nb, err := d.policy(ctx, b)
-		if err != nil {
-			return nil, fmt.Errorf("the fence of sandbox %s: %w", b, err)
+		forks := slices.DeleteFunc(all, func(sb sandbox) bool { return sb.ID == old })
+		heir, ok := d.vms(forks)[name]
+		if !ok || !slices.ContainsFunc(forks, func(sb sandbox) bool { return sb.ID == own }) {
+			return nil, fmt.Errorf("its fork %s is no longer listed", own)
 		}
-		if !knownMode(na.Mode) || !knownMode(nb.Mode) {
-			return nil, fmt.Errorf("sandbox %s or its fork %s holds a policy of %w: %q, %q", a, b, errMode, na.Mode, nb.Mode)
+		n, err := d.policy(ctx, old)
+		gone := isNotFound(err)
+		switch {
+		case gone:
+			if _, serr := d.api.sandbox(ctx, old); !isNotFound(serr) {
+				return nil, fmt.Errorf("the fence of sandbox %s: %w", old, err)
+			}
+		case err != nil:
+			return nil, fmt.Errorf("the fence of sandbox %s: %w", old, err)
+		case !knownMode(n.Mode):
+			return nil, fmt.Errorf("sandbox %s holds a policy of %w: %q", old, errMode, n.Mode)
+		default:
+			last = fenceOf(n)
 		}
-		if holds(nb, fenceOf(na)) {
-			return fenceOf(na), nil
+		err = d.holdsFence(ctx, own, last)
+		switch {
+		case err == nil && (gone || heir.ID == own):
+			return last, nil
+		case gone && heir.ID != own && heir.State == stateArchived:
+			return last, nil
+		case err == nil && heir.State == stateError:
+			return nil, fmt.Errorf("another commit's fork %s failed, and would be the VM", heir.ID)
+		case err == nil:
+			err = d.holdsFence(ctx, heir.ID, last)
+			if err == nil {
+				return last, nil
+			}
 		}
-		err = fmt.Errorf("its fork %s holds the policy %s %v (%s), not the VM's %s %v (%s)", b, nb.Mode, nb.Allow, nb.Source, na.Mode, na.Allow, na.Source)
 		if time.Now().After(deadline) {
 			return nil, err
 		}
@@ -1074,6 +1066,21 @@ func (d *Driver) sameFence(ctx context.Context, a, b string) (*machine.Egress, e
 		case <-time.After(d.poll):
 		}
 	}
+}
+
+// holdsFence is an error unless the sandbox holds the fence want, as Boat
+// reports it.
+func (d *Driver) holdsFence(ctx context.Context, id string, want *machine.Egress) error {
+	n, err := d.policy(ctx, id)
+	switch {
+	case err != nil:
+		return fmt.Errorf("the fence of its fork %s: %w", id, err)
+	case !knownMode(n.Mode):
+		return fmt.Errorf("its fork %s holds a policy of %w: %q", id, errMode, n.Mode)
+	case !holds(n, want):
+		return fmt.Errorf("its fork %s holds the policy %s %v (%s), not the VM's fence", id, n.Mode, n.Allow, n.Source)
+	}
+	return nil
 }
 
 // commitStep is called at a step of a commit with its fork's ID; a test

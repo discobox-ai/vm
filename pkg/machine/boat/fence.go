@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/netip"
 	"slices"
 	"strings"
@@ -82,6 +83,13 @@ func knownMode(m string) bool { return m == netOpen || m == netDeny || m == netA
 // errMode is a policy of a mode that isn't a knownMode.
 var errMode = errors.New("a mode the driver doesn't know")
 
+// lasting is an error of a read of a policy that another read gives too: one
+// Boat refuses, but for its request rate, and a mode the driver doesn't know.
+func lasting(err error) bool {
+	s, _ := statusOf(err)
+	return refused(err) && s != http.StatusTooManyRequests || errors.Is(err, errMode)
+}
+
 // canonical is a fence's entries as Boat keeps them, to compare what was
 // asked with what Boat reports: hosts lowercase without a final dot,
 // addresses and ranges in their canonical form, sorted, each once.
@@ -152,7 +160,7 @@ func (d *Driver) awaitPolicy(ctx context.Context, id string, want func(sandboxNe
 	for {
 		n, err := d.api.network(ctx, id)
 		switch {
-		case refused(err):
+		case lasting(err):
 			return n, fmt.Errorf("boat: the fence of sandbox %s: %w", id, err)
 		case err != nil:
 		case !knownMode(n.Mode):
@@ -196,7 +204,7 @@ func (d *Driver) policy(ctx context.Context, id string) (n sandboxNetwork, err e
 			case <-time.After(d.poll):
 			}
 		}
-		if n, err = d.api.network(ctx, id); err == nil || refused(err) {
+		if n, err = d.api.network(ctx, id); err == nil || lasting(err) {
 			break
 		}
 	}
@@ -276,7 +284,7 @@ func (d *Driver) SetEgress(ctx context.Context, inst machine.Instance, egress ma
 // (labelForkOf), whose own was just written: a commit's fork becomes the VM once the old
 // sandbox goes, and keeps the fence it was forked with. A commit deletes the
 // old sandbox only once its fork is listed and both are read to hold the same
-// fence (sameFence), so one whose fork this misses is refused.
+// fence (heirsFence), so one whose fork this misses is refused.
 func (d *Driver) fenceForks(ctx context.Context, vm sandbox, egress machine.Egress) error {
 	name := vm.Labels[labelInstance]
 	all, err := d.listed(ctx, d.poolLabels(name))
