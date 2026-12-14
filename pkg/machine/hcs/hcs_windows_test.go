@@ -69,7 +69,7 @@ func TestConformance(t *testing.T) {
 		CPUs:         4,
 		Memory:       4 << 30,
 		SkipSize:     "nothing outside Host Compute Service reads back the size an hcs VM was configured with yet",
-		SkipPowerOff: "not run on a Windows host yet",
+		SkipPowerOff: "the case runs /bin/sh after the restart, which a Windows guest has not",
 		Timeout:      10 * time.Minute,
 		ScratchDir:   `C:\disco-vm-conformance`,
 		Pool: func(pool string) machine.Driver {

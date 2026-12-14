@@ -193,7 +193,7 @@ slow() {
 
 # leaks fails the run if a log holds a secret of the environment, and names
 # the variable and the log, never the value.
-# shellcheck disable=SC2329 # run by finish
+# shellcheck disable=SC2317,SC2329 # run by finish
 leaks() {
 	found=
 	for log in registration refusals definition fake-api conformance e2e; do
@@ -216,7 +216,7 @@ leaks() {
 }
 
 # finish looks for leaks however the run ends, interrupted too.
-# shellcheck disable=SC2329 # run by the EXIT trap
+# shellcheck disable=SC2317,SC2329 # run by the EXIT trap
 finish() {
 	code=$?
 	trap - EXIT

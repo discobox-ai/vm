@@ -89,13 +89,13 @@ func TestConformance(t *testing.T) {
 func TestConformanceLinux(t *testing.T) {
 	driver := linuxDriver(t)
 	machinetest.Run(t, driver, machinetest.Config{
-		CPUs:         2,
-		Memory:       2 << 30,
-		SkipSize:     "nothing outside the framework reads back the size a vz VM was configured with yet",
-		SkipPowerOff: "not run on a Mac yet",
-		Timeout:      5 * time.Minute,
-		ScratchDir:   "/var/tmp",
-		GuestAgent:   "/run/disco-vm/disco-vm",
+		CPUs:       2,
+		Memory:     2 << 30,
+		SkipSize:   "nothing outside the framework reads back the size a vz VM was configured with yet",
+		PowerOff:   []string{"systemctl", "poweroff"},
+		Timeout:    5 * time.Minute,
+		ScratchDir: "/var/tmp",
+		GuestAgent: "/run/disco-vm/disco-vm",
 		Pool: func(pool string) machine.Driver {
 			d, err := driver.InPool(pool)
 			if err != nil {
