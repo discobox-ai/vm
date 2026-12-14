@@ -3,6 +3,7 @@ package machinetest
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -296,43 +297,76 @@ func fenceControl(ctx context.Context, t *testing.T, m machine.Machine, timeout 
 	}
 }
 
-// fenceAsks is how often an optional target is asked of the control, and the
-// most a target reached past a fence is.
+// fenceAsks is how often an optional target is asked of the control, and one
+// reached past a fence is before it is judged.
 const fenceAsks = 3
 
 // holdsFence fails t unless a fenced guest reaches the targets its fence
-// allows and no other. A target allowed and not reached is asked again for a
-// minute. One reached past the fence is asked again at once, as the fence's
-// own answer, which tells the two apart, may have been lost on the way: it
-// fails t once seen twice.
+// allows and no other (judgeFence).
 func holdsFence(ctx context.Context, t *testing.T, m machine.Machine, control map[string]fenceAnswer, allowed []string, timeout time.Duration) {
 	t.Helper()
-	seen := map[string]int{}
-	clean := 0
-	for deadline := time.Now().Add(time.Minute); ; {
-		answers, err := askFenceTargets(ctx, m, controlResolve(control, allowed), timeout)
+	ask := func() (map[string]fenceAnswer, error) {
+		return askFenceTargets(ctx, m, controlResolve(control, allowed), timeout)
+	}
+	if err := judgeFence(ask, control, allowed, time.Minute, t.Logf); err != nil {
+		t.Fatalf("a guest fenced to %q:\n%v", allowed, err)
+	}
+}
+
+// judgeFence asks a fenced guest, and is an error unless it reaches the
+// targets its fence allows and no other. A target allowed and not reached is
+// asked again for wait. One reached past the fence is an error, unless its
+// answer turns out to be the fence's own, whose probe may have been lost on
+// the way: a later ask that gets that answer from the fence says so. A
+// target that merely stops answering was reached, as past a fence that
+// takes effect late.
+func judgeFence(ask func() (map[string]fenceAnswer, error), control map[string]fenceAnswer, allowed []string, wait time.Duration, logf func(string, ...any)) error {
+	open := map[string]fenceAnswer{}
+	since := 0
+	for deadline := time.Now().Add(wait); ; {
+		answers, err := ask()
 		if err != nil {
-			t.Fatalf("a guest fenced to %q: %v", allowed, err)
+			return err
+		}
+		for u, a := range open {
+			if a.isFences(answers[u].fence) {
+				logf("a guest fenced to %q: %s: the answer taken for its own is the fence's: %s", allowed, u, a)
+				delete(open, u)
+			}
 		}
 		reached, missed := fenceBreaks(control, answers, allowed)
-		twice := false
-		clean++
+		if len(reached)+len(open) > 0 {
+			since++
+		} else {
+			since = 0
+		}
 		for u := range reached {
-			seen[u]++
-			twice = twice || seen[u] > 1
-			clean = 0
-		}
-		// A reach seen once is dropped only after fenceAsks-1 asks without it.
-		if len(missed) == 0 && len(reached) == 0 && (len(seen) == 0 || clean >= fenceAsks-1) {
-			for _, u := range fenceTargets {
-				t.Logf("a guest fenced to %q: %s: %s", allowed, u, answers[u])
+			if _, ok := open[u]; !ok {
+				open[u] = answers[u]
 			}
-			return
 		}
-		if twice || len(missed) > 0 && time.Now().After(deadline) {
-			t.Fatalf("a guest fenced to %q:\n%s", allowed, strings.Join(append(slices.Sorted(maps.Values(reached)), missed...), "\n"))
+		switch {
+		case len(open) > 0 && since >= fenceAsks:
+			for u, a := range open {
+				reached[u] = fmt.Sprintf("reached %s, which the fence does not allow: %s", u, a)
+			}
+			return errors.New(strings.Join(append(slices.Sorted(maps.Values(reached)), missed...), "\n"))
+		case len(open) > 0:
+		case len(missed) == 0:
+			for _, u := range fenceTargets {
+				logf("a guest fenced to %q: %s: %s", allowed, u, answers[u])
+			}
+			return nil
+		case time.Now().After(deadline):
+			return errors.New(strings.Join(missed, "\n"))
 		}
 	}
+}
+
+// isFences is whether what came back is one of the fence's own answers on
+// that port (a later ask's fence field).
+func (a fenceAnswer) isFences(fence string) bool {
+	return a.saw != "" && a.saw != "a TLS handshake alone, certificate of ?" && slices.Contains(strings.Split(fence, " | "), a.saw)
 }
 
 // reachedByControl is whether an unfenced guest's answer from u shows that u

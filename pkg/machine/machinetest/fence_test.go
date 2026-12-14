@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // stubNet is what a network sends for a probe of ADDR PORT SCHEME HOST: on
@@ -191,6 +192,56 @@ func TestFenceProbe(t *testing.T) {
 	}
 	if reached, _ := fenceBreaks(webOnly, ask("otherports", nil), allowed); reached[dot8] == "" {
 		t.Errorf("a leak the control did not reach is not told: %v", reached)
+	}
+}
+
+// TestJudgeFence: one lost probe of the fence's own answer fails no fence,
+// and a target reached once does, though the fence holds from then on.
+func TestJudgeFence(t *testing.T) {
+	const github, refusal, own = "https://github.com/", "HTTP/1.1 403, server unnamed, headers date, certificate of Fence CA", "HTTP/2 200, server github.com, headers date, certificate of Real CA"
+	all := func(a fenceAnswer) map[string]fenceAnswer {
+		m := map[string]fenceAnswer{}
+		for _, u := range fenceTargets {
+			m[u] = a
+		}
+		return m
+	}
+	control := all(fenceAnswer{verdict: fenceAnswered, status: "200", saw: own})
+	holds := all(fenceAnswer{verdict: fenceRefused, status: "403", saw: refusal, fence: refusal})
+	silent := all(fenceAnswer{verdict: fenceSilent, status: "000"})
+	with := func(m map[string]fenceAnswer, u string, a fenceAnswer) map[string]fenceAnswer {
+		m = maps.Clone(m)
+		m[u] = a
+		return m
+	}
+	lost := fenceAnswer{verdict: fenceAnswered, status: "403", saw: refusal}
+	reached := fenceAnswer{verdict: fenceAnswered, status: "200", saw: own}
+	listed := with(holds, fenceAllowed, reached)
+	for _, c := range []struct {
+		name    string
+		allowed []string
+		asks    []map[string]fenceAnswer
+		want    string
+	}{
+		{"holds", nil, []map[string]fenceAnswer{holds}, ""},
+		{"drops", nil, []map[string]fenceAnswer{silent}, ""},
+		{"the fence's own probe lost once", nil, []map[string]fenceAnswer{with(holds, github, lost), holds}, ""},
+		{"late to hold", nil, []map[string]fenceAnswer{with(holds, github, reached), holds}, "reached " + github},
+		{"late to drop", nil, []map[string]fenceAnswer{with(silent, github, reached), silent}, "reached " + github},
+		{"lets the allowed host through late", []string{fenceAllowed}, []map[string]fenceAnswer{holds, listed}, ""},
+		{"leaks as it lets it through", []string{fenceAllowed}, []map[string]fenceAnswer{holds, with(listed, github, reached), listed}, "reached " + github},
+		{"keeps the allowed host out", []string{fenceAllowed}, []map[string]fenceAnswer{holds}, "did not reach " + fenceAllowed},
+	} {
+		n := 0
+		ask := func() (map[string]fenceAnswer, error) {
+			a := c.asks[min(n, len(c.asks)-1)]
+			n++
+			return a, nil
+		}
+		err := judgeFence(ask, control, c.allowed, 50*time.Millisecond, t.Logf)
+		if (err == nil) != (c.want == "") || err != nil && !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v, want %q", c.name, err, c.want)
+		}
 	}
 }
 
