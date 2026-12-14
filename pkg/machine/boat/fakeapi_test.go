@@ -92,6 +92,9 @@ type fakeAPI struct {
 	// onNetworkRead, set, is called before each read of a policy, and may
 	// change the sandbox; a status it returns, other than 0, fails the read.
 	onNetworkRead func(s *fakeSandbox) int
+	// refusePut is a sandbox, by ID, that takes no policy (409), as does
+	// one stopping; the driver doesn't rely on Boat taking either.
+	refusePut string
 	// ignoreNetwork takes a policy on create, fork and PUT and keeps the
 	// sandbox's as it was, as a Boat that dropped the field would.
 	ignoreNetwork bool
@@ -299,6 +302,10 @@ func (f *fakeAPI) putNetwork(w http.ResponseWriter, r *http.Request) {
 	}
 	s := f.sandbox(w, r)
 	if s == nil {
+		return
+	}
+	if s.id == f.refusePut || s.state == stateArchiving {
+		fail(w, http.StatusConflict, "conflict", "The sandbox takes no policy now.")
 		return
 	}
 	f.netPuts++

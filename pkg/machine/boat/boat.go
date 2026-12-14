@@ -853,6 +853,15 @@ func (d *Driver) settled(ctx context.Context, sb sandbox) (sandbox, error) {
 	return waitFor(ctx, d.api, sb.ID, d.poll, func(s string) bool { return !starting[s] })
 }
 
+// steady is the sandbox once it is neither starting (settled) nor stopping.
+func (d *Driver) steady(ctx context.Context, sb sandbox) (sandbox, error) {
+	sb, err := d.settled(ctx, sb)
+	if err != nil || sb.State != stateArchiving {
+		return sb, err
+	}
+	return waitFor(ctx, d.api, sb.ID, d.poll, func(s string) bool { return s != stateArchiving })
+}
+
 // Attach is the running sandbox's machine, as Boat reads it: its SSH
 // server is reached at its first operation, with the driver's key
 // installed again, since the host key and the keys a sandbox holds may
@@ -901,6 +910,7 @@ func (d *Driver) Commit(ctx context.Context, inst machine.Instance) (machine.Ins
 	token := fsutil.RandomHex(16)
 	labels := maps.Clone(old.Labels)
 	labels[labelMadeBy] = token
+	labels[labelForkOf] = old.ID
 	var id string
 	// undo removes the fork, but only while the old sandbox is read still
 	// there: another commit of the VM may have deleted it, and then this
@@ -958,6 +968,18 @@ func (d *Driver) Commit(ctx context.Context, inst machine.Instance) (machine.Ins
 		}
 		return undo(fmt.Errorf("before deleting the old sandbox: %w", err))
 	}
+	// Another commit's fork may be the older one, and so the VM: it must
+	// hold the fence too.
+	others, err := d.listed(ctx, d.poolLabels(inst.Name))
+	if err != nil {
+		return undo(fmt.Errorf("before deleting the old sandbox: %w", err))
+	}
+	others = slices.DeleteFunc(others, func(sb sandbox) bool { return sb.ID == old.ID })
+	if next, ok := d.vms(others)[inst.Name]; ok && next.ID != id {
+		if _, err := d.sameFence(ctx, old.ID, next.ID); err != nil {
+			return undo(fmt.Errorf("another commit's fork would be the VM: %w", err))
+		}
+	}
 	if err := d.removeSandbox(ctx, old.ID); err != nil {
 		// A delete Boat took can't be taken back, and one whose answer was
 		// lost may still be taken after a read finds the old sandbox there,
@@ -1012,6 +1034,9 @@ func (d *Driver) sameFence(ctx context.Context, a, b string) (*machine.Egress, e
 		nb, err := d.policy(ctx, b)
 		if err != nil {
 			return nil, fmt.Errorf("the fence of sandbox %s: %w", b, err)
+		}
+		if !knownMode(na.Mode) || !knownMode(nb.Mode) {
+			return nil, fmt.Errorf("sandbox %s or its fork %s holds a policy of %w: %q, %q", a, b, errMode, na.Mode, nb.Mode)
 		}
 		if holds(nb, fenceOf(na)) {
 			return fenceOf(na), nil
