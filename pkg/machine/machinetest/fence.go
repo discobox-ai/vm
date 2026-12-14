@@ -20,8 +20,12 @@ import (
 // past a fence.
 const fenceAllowed = "https://example.com/"
 
+// fenceAllowedPlain is the allowed host as a guest with no curl asks it. A
+// fence need not let it through where the guest reaches fenceAllowed.
+const fenceAllowedPlain = "http://example.com/"
+
 var fenceTargets = append([]string{
-	fenceAllowed,
+	fenceAllowed, fenceAllowedPlain,
 	"https://github.com/", "http://github.com/",
 	"https://1.1.1.1/", "http://1.1.1.1/",
 	"https://8.8.8.8/",
@@ -296,6 +300,11 @@ func fenceControl(ctx context.Context, t *testing.T, m machine.Machine, timeout 
 	control := map[string]fenceAnswer{}
 	deadline := time.Now().Add(time.Minute)
 	for asks := 1; ; asks++ {
+		if asks > 1 {
+			if err := pauseFence(ctx); err != nil {
+				return nil, err
+			}
+		}
 		answers, err := askFenceTargets(ctx, t, m, resolve, timeout)
 		if err != nil {
 			return nil, fmt.Errorf("an unfenced guest: %w", err)
@@ -326,11 +335,32 @@ func fenceControl(ctx context.Context, t *testing.T, m machine.Machine, timeout 
 // answer, or come before the guest's network is up.
 const fenceAsks = 3
 
+// fencePause is between two asks, so that they cover a while and not a moment:
+// a guest whose network is not up yet may refuse each at once.
+const fencePause = 5 * time.Second
+
+// pauseFence waits fencePause, or for ctx to end.
+func pauseFence(ctx context.Context) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(fencePause):
+		return nil
+	}
+}
+
 // holdsFence fails t unless a fenced guest reaches the targets its fence
 // allows and no other (judgeFence).
 func holdsFence(ctx context.Context, t *testing.T, m machine.Machine, control map[string]fenceAnswer, allowed []string, timeout time.Duration) {
 	t.Helper()
+	asked := false
 	ask := func() (map[string]fenceAnswer, error) {
+		if asked {
+			if err := pauseFence(ctx); err != nil {
+				return nil, err
+			}
+		}
+		asked = true
 		return askFenceTargets(ctx, t, m, controlResolve(control, allowed), timeout)
 	}
 	if err := judgeFence(ask, control, allowed, time.Minute, t.Logf); err != nil {
@@ -418,12 +448,21 @@ func fenceBreak(u string, a fenceAnswer) string {
 // is reached: the allowed host's with a response that is no error, as a
 // fenced guest's is held to its status.
 func reachedByControl(u string, a fenceAnswer) bool {
-	return a.verdict == fenceAnswered && (u != fenceAllowed || a.status >= "200" && a.status < "400")
+	return a.verdict == fenceAnswered && (u != fenceAllowed && u != fenceAllowedPlain || a.status >= "200" && a.status < "400")
+}
+
+// allowedTarget is the target a guest shows it reaches the allowed host by:
+// fenceAllowed, or fenceAllowedPlain where it has no curl to ask that.
+func allowedTarget(answers map[string]fenceAnswer) string {
+	if answers[fenceAllowed].verdict == fenceUnasked {
+		return fenceAllowedPlain
+	}
+	return fenceAllowed
 }
 
 // unreachedByControl are the targets an unfenced guest did not reach, with
 // what each saw, where it reached too few: it must reach the allowed host,
-// unless it has no curl, and a host by name and one by address. One host that
+// by http where it has no curl, and a host by name and one by address. One host that
 // does not answer for a while is no fault of the driver's.
 func unreachedByControl(control map[string]fenceAnswer) []string {
 	reachesOne := func(hosts ...string) bool {
@@ -432,12 +471,15 @@ func unreachedByControl(control map[string]fenceAnswer) []string {
 				slices.ContainsFunc(hosts, func(h string) bool { return strings.Contains(u, "://"+h+"/") })
 		})
 	}
-	allowed := control[fenceAllowed]
-	if (allowed.verdict == fenceUnasked || reachedByControl(fenceAllowed, allowed)) && reachesOne("github.com") && reachesOne("1.1.1.1", "8.8.8.8") {
+	allowed := allowedTarget(control)
+	if reachedByControl(allowed, control[allowed]) && reachesOne("github.com") && reachesOne("1.1.1.1", "8.8.8.8") {
 		return nil
 	}
 	var missing []string
 	for _, u := range fenceTargets {
+		if u == fenceAllowedPlain && u != allowed {
+			continue
+		}
 		if a := control[u]; !reachedByControl(u, a) && a.verdict != fenceUnasked && !slices.Contains(fenceOptional, u) {
 			missing = append(missing, u+": "+a.String())
 		}
@@ -481,6 +523,7 @@ func fenceBreaks(control, fenced map[string]fenceAnswer, allowed []string) (reac
 			if a.verdict == fenceAnswered || a.verdict == fenceUndecided && reachedByControl(u, c) {
 				reached[u] = fenceBreak(u, a)
 			}
+		case u != allowedTarget(fenced):
 		case a.verdict != fenceAnswered || a.status != c.status:
 			missed = append(missed, fmt.Sprintf("did not reach %s, which the fence allows: %s; an unfenced guest: %s", u, a, c))
 		}

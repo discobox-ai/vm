@@ -767,7 +767,7 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 			if control != nil {
 				var allowed []string
 				if len(from.allow) > 0 {
-					allowed = []string{fenceAllowed}
+					allowed = []string{fenceAllowed, fenceAllowedPlain}
 				}
 				holdsFence(ctx, t, m, control, allowed, cfg.Timeout)
 			}
