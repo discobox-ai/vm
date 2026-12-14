@@ -17,7 +17,10 @@ Work in this order. Each step ends with something you can check.
 - The provider's name (lowercase, one word: the driver's name), its API
   docs (an OpenAPI spec if it has one), and an env file with a key
   (`~/.<name>.env`, `<NAME>_API_KEY=...`). Never print the key, log it,
-  or put it in a file in the repo. Once the driver has its definition,
+  or put it in a file in the repo, and never load the env file under
+  `sh -v`, `set -v` or `set -x`: the shell prints what it reads (the Daytona
+  run printed its key that way). If a key is printed, say so at once, so it can
+  be replaced. Once the driver has its definition,
   the env file also holds every other variable a live run needs: its
   required configuration (a region, say; `disco-vm drivers --help=<name>`
   lists the fields and their variables) and `DISCO_VM_BASE` if its
@@ -102,6 +105,9 @@ on the account.
 
 ## 3. Write the fake API
 
+Writing step 4's driver first is fine: the fake is easier once the calls are
+fixed. Both are done before step 5.
+
 `pkg/machine/<name>/fakeapi_test.go`: an `httptest` server that answers as
 the provider was seen to answer in step 2, including its lag (a start read
 `starting` once, a listing that lags a create), its paging (two per page),
@@ -150,6 +156,11 @@ If the provider reaches each sandbox at a host of its own (such as
 from one `httptest.NewTLSServer` routing on the Host header (its
 certificate covers `*.example.com`), and pass the test's
 `machine.Config.Dial` and `RootCAs` to the driver.
+
+The fake also shows the states in between (a sandbox that reads `deleting`
+for a while before it's gone) and leaves unanswered a call that was running as
+its guest went down. A fake that jumps straight to the end passes a driver
+that fails its first live run.
 
 Check: the fake reproduces every surprise from step 2.
 
@@ -287,7 +298,9 @@ Those listings are the driver's own, so they can't show what the driver
 misses. List the account through the provider's API too: VMs, and whatever
 else it keeps or bills, such as snapshots, disks and images. A provider may
 clean up late (Vercel's snapshots took up to 26 minutes), so look again
-before calling one a leak.
+before calling one a leak. A listing can also leave things out on purpose:
+Daytona's image search shows unnamed images only with `anonymous=true`. Check
+it with something you know is there.
 
 Not every method has a shared live test: none runs a command as another user
 or reads `PoolResources`, and `SetEgress` has one only once vm#340 merges.
