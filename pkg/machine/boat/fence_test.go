@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -1079,28 +1080,121 @@ func TestSetEgressWaitsOutAStop(t *testing.T) {
 }
 
 // Of two commits of a VM at once, the one whose old sandbox the other deleted
-// finishes.
-func TestTheSlowerOfTwoCommitsFinishes(t *testing.T) {
+// finishes: with the other's fork the VM where that is the older, and else
+// with its own, checked against it. With no other fork left the VM may have
+// been destroyed, so it fails.
+func TestTheSlowerOfTwoCommits(t *testing.T) {
+	if testing.Short() {
+		t.Skip("boots the fake's guests")
+	}
+	t.Cleanup(func() { commitStep = func(_, _ string) {} })
+	for _, c := range []struct {
+		name string
+		// age is how much older the other commit's fork is, 0 for none.
+		age time.Duration
+	}{{"older", time.Millisecond}, {"newer", -time.Millisecond}, {"none", 0}} {
+		f, d := fencedDriver(t)
+		ctx := context.Background()
+		inst, err := d.Create(ctx, machine.InstanceSpec{Name: "vm", Egress: &machine.Egress{}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var own, other string
+		commitStep = func(_, id string) {
+			own = id
+			if c.age != 0 {
+				other = beside(ctx, t, d, inst)
+			}
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			var made time.Time
+			for _, s := range f.sandboxes {
+				if s.id == own {
+					made = s.created
+				}
+			}
+			for _, s := range f.sandboxes {
+				switch s.id {
+				case other:
+					s.created = made.Add(-c.age)
+				case inst.ID:
+					s.deleted = time.Now()
+				}
+			}
+		}
+		got, err := d.Commit(ctx, inst)
+		want := map[string]string{"older": other, "newer": own}[c.name]
+		if want == "" {
+			if err == nil || !strings.Contains(err.Error(), "is kept") {
+				t.Errorf("%s: %+v, %v; want an error that names the fork kept", c.name, got, err)
+			}
+			continue
+		}
+		if err != nil || got.ID != want || got.Egress == nil {
+			t.Errorf("%s: %+v, %v; want sandbox %s, fenced", c.name, got, err, want)
+		}
+	}
+}
+
+// A handle held over a stop and a start waits for the fence of the new boot,
+// and a fence that can't be read keeps no VM from an orderly stop.
+func TestAHeldHandleWaitsForTheNextBootsFence(t *testing.T) {
 	if testing.Short() {
 		t.Skip("boots the fake's guests")
 	}
 	f, d := fencedDriver(t)
 	ctx := context.Background()
-	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "vm", Egress: &machine.Egress{}})
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "vm", Start: &machine.BootOptions{}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.onRead(func(s *fakeSandbox) int {
-		// The other commit's delete, as this one first reads the VM's fence.
-		if s.id == inst.ID {
-			s.deleted = time.Now()
-			return http.StatusNotFound
+	run := func(m machine.Machine) error {
+		code, err := machine.Run(ctx, m, machine.ExecRequest{Argv: []string{"true"}}, nil, nil, nil)
+		if err == nil && code != 0 {
+			err = fmt.Errorf("exit %d", code)
 		}
-		return 0
-	})
-	committed, err := d.Commit(ctx, inst)
-	if err != nil || committed.ID == inst.ID || committed.Egress == nil {
-		t.Fatalf("the slower commit gave %+v, %v; want its fork, fenced", committed, err)
+		return err
+	}
+	held, err := d.Attach(ctx, inst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := run(held); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.stopAndWait(ctx, inst.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.SetEgress(ctx, inst, machine.Egress{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.api.resume(ctx, inst.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := waitFor(ctx, d.api, inst.ID, d.poll, up); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	for _, s := range f.sandboxes {
+		s.net.stale, s.net.pendingReads = true, 2
+	}
+	f.mu.Unlock()
+	if err := run(held); err != nil {
+		t.Fatalf("a command through a handle held over a restart: %v", err)
+	}
+	if n := f.netOf(inst.ID); n.stale {
+		t.Fatalf("it ran with the new fence not enforced: %+v", n)
+	}
+	m, err := d.Attach(ctx, inst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.onRead(func(*fakeSandbox) int { return http.StatusForbidden })
+	if err := run(m); err == nil {
+		t.Fatal("a command ran with its fence unread")
+	}
+	if err := m.Shutdown(ctx, false); err != nil {
+		t.Fatalf("an orderly stop with the fence unread: %v", err)
 	}
 }
 
