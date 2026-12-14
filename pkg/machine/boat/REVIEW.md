@@ -70,8 +70,8 @@
   back open. A copy, not the commit, sends the policy the new VM needs.
   (PR #304 review: dropping the fork's fence before the delete left a VM
   unfenced; `TestACommitCutShortLeavesTheVMFenced`.) So `SetEgress` writes
-  the fence to every sandbox labeled for the VM, a commit's fork too, or
-  one set during the commit is lost (`TestAFenceSetDuringACommitIsKept`).
+  the fence to the VM's sandbox and then to a commit's fork, or one set
+  during the commit is lost (`TestAFenceSetDuringACommitIsKept`).
 - **A fence counts only once Boat reports it, as asked.** `enforced`
   waits for Boat's `enforced` (or `none` for an open policy) and refuses
   any other status once its wait ends, and every read-back is compared with
@@ -82,7 +82,8 @@
   `TestAPolicyNotTheFenceAskedIsRefused`.) A mode the driver doesn't know
   fails every read of that VM, and so a listing of its pool, on purpose: a
   list without it would read as the VM gone, and one with it as unfenced,
-  or fenced as it is not.
+  or fenced as it is not. `disco-vm rm` finds its VM by such a read, so
+  that VM is removed on Boat, or its mode set to one Boat documents there.
 - **No fence is the environment's policy, never a demand for open.** A
   sandbox sent no policy, or `environment`, follows its environment's,
   which may limit it: the read-back for no fence accepts any policy that

@@ -2,6 +2,7 @@ package boat
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/netip"
 	"slices"
@@ -78,6 +79,9 @@ func fenceOf(n sandboxNetwork) *machine.Egress {
 // refused, never read as unfenced.
 func knownMode(m string) bool { return m == netOpen || m == netDeny || m == netAllow }
 
+// errMode is a policy of a mode that isn't a knownMode.
+var errMode = errors.New("a mode the driver doesn't know")
+
 // canonical is a fence's entries as Boat keeps them, to compare what was
 // asked with what Boat reports: hosts lowercase without a final dot,
 // addresses and ranges in their canonical form, sorted, each once.
@@ -152,7 +156,7 @@ func (d *Driver) awaitPolicy(ctx context.Context, id string, want func(sandboxNe
 			return n, fmt.Errorf("boat: the fence of sandbox %s: %w", id, err)
 		case err != nil:
 		case !knownMode(n.Mode):
-			return n, fmt.Errorf("boat: sandbox %s holds a policy of mode %q, which the driver doesn't know", id, n.Mode)
+			return n, fmt.Errorf("boat: sandbox %s holds a policy of %w: %q", id, errMode, n.Mode)
 		case !holds(n, want(n)):
 			return n, fmt.Errorf("boat: sandbox %s holds the policy %s %v (%s), not the fence asked", id, n.Mode, n.Allow, n.Source)
 		case n.Status == netEnforced || n.Status == netNone && n.Mode == netOpen:
@@ -178,14 +182,35 @@ func (d *Driver) awaitPolicy(ctx context.Context, id string, want func(sandboxNe
 	}
 }
 
+// policyReads is how often a read of a policy that Boat fails for a moment is
+// made in all.
+const policyReads = 3
+
+// policy reads a sandbox's policy, again where Boat could not serve it.
+func (d *Driver) policy(ctx context.Context, id string) (n sandboxNetwork, err error) {
+	for i := range policyReads {
+		if i > 0 {
+			select {
+			case <-ctx.Done():
+				return n, err
+			case <-time.After(d.poll):
+			}
+		}
+		if n, err = d.api.network(ctx, id); err == nil || refused(err) {
+			break
+		}
+	}
+	return n, err
+}
+
 // fenced is inst with the fence its sandbox holds, as Boat reports it. It
 // is read with networkControls off too: a fence set before still holds,
 // since Boat keeps enforcing it, and a VM must not read unfenced while it
 // is fenced, nor fenced while it is not.
 func (d *Driver) fenced(ctx context.Context, inst machine.Instance) (machine.Instance, error) {
-	n, err := d.api.network(ctx, inst.ID)
+	n, err := d.policy(ctx, inst.ID)
 	if err == nil && !knownMode(n.Mode) {
-		err = fmt.Errorf("a policy of mode %q, which the driver doesn't know", n.Mode)
+		err = fmt.Errorf("a policy of %w: %q", errMode, n.Mode)
 	}
 	if err != nil {
 		return inst, fmt.Errorf("boat: the fence of %s: %w", inst.Name, err)
@@ -225,48 +250,53 @@ func (d *Driver) SetEgress(ctx context.Context, inst machine.Instance, egress ma
 	case sb.ID != inst.ID:
 		return machine.Egress{}, fmt.Errorf("boat: VM %s is no longer sandbox %s: %w", inst.Name, inst.ID, machine.ErrNotFound)
 	}
-	if err := d.fenceEvery(ctx, sb, egress); err != nil {
-		return machine.Egress{}, fmt.Errorf("boat: fence %s: %w", inst.Name, err)
+	// The VM may start, stop, or be committed while this runs: the wait goes
+	// by its state then, and a commit that deletes its sandbox leaves a VM
+	// of another ID, as a stale handle's.
+	var n sandboxNetwork
+	_, err = d.api.setNetwork(ctx, sb.ID, *policyOf(&egress))
+	if err == nil {
+		err = d.fenceForks(ctx, sb, egress)
 	}
-	// The VM may have started or stopped since it was read.
-	n, err := d.awaitPolicy(ctx, sb.ID, func(sandboxNetwork) *machine.Egress { return &egress }, true)
-	if err != nil {
-		return machine.Egress{}, err
+	if err == nil {
+		n, err = d.awaitPolicy(ctx, sb.ID, func(sandboxNetwork) *machine.Egress { return &egress }, true)
+	}
+	switch {
+	case isNotFound(err):
+		return machine.Egress{}, fmt.Errorf("boat: fence %s: sandbox %s went meanwhile: %w: %w", inst.Name, sb.ID, machine.ErrNotFound, err)
+	case err != nil:
+		return machine.Egress{}, fmt.Errorf("boat: fence %s: %w", inst.Name, err)
 	}
 	return *egressOf(n), nil
 }
 
-// fenceEvery saves the fence on every sandbox labeled for the VM, the VM's
-// own, vm, last: a commit's fork becomes the VM once the old sandbox goes,
-// and keeps the fence it was forked with. A fork made or listed meanwhile is
-// found by listing again after vm's own was written: a commit deletes the
-// old sandbox only once its fork is listed and has been read to hold the
-// same fence (sameFence), so one whose fork this misses is refused.
-func (d *Driver) fenceEvery(ctx context.Context, vm sandbox, egress machine.Egress) error {
-	policy := *policyOf(&egress)
-	written := map[string]bool{vm.ID: true}
-	forks := func() error {
-		all, err := d.listed(ctx, d.poolLabels(vm.Labels[labelInstance]))
-		if err != nil {
-			return err
-		}
-		for _, sb := range all {
-			if written[sb.ID] || sb.Labels[labelPool] != d.pool || sb.Labels[labelInstance] != vm.Labels[labelInstance] {
-				continue
-			}
-			// One deleted since the listing can't become the VM.
-			if _, err := d.api.setNetwork(ctx, sb.ID, policy); err != nil && !isNotFound(err) {
-				return fmt.Errorf("its sandbox %s, left by a commit: %w", sb.ID, err)
-			}
-			written[sb.ID] = true
-		}
-		return nil
-	}
-	if err := forks(); err != nil {
+// fenceForks saves the fence on every other sandbox labeled for the VM vm,
+// whose own was just written: a commit's fork becomes the VM once the old
+// sandbox goes, and keeps the fence it was forked with. A commit deletes the
+// old sandbox only once its fork is listed and both are read to hold the same
+// fence (sameFence), so one whose fork this misses is refused.
+func (d *Driver) fenceForks(ctx context.Context, vm sandbox, egress machine.Egress) error {
+	name := vm.Labels[labelInstance]
+	all, err := d.listed(ctx, d.poolLabels(name))
+	if err != nil {
 		return err
 	}
-	if _, err := d.api.setNetwork(ctx, vm.ID, policy); err != nil {
-		return err
+	for _, sb := range all {
+		if sb.ID == vm.ID || sb.Labels[labelPool] != d.pool || sb.Labels[labelInstance] != name {
+			continue
+		}
+		var err error
+		if sb, err = d.settled(ctx, sb); sb.State == stateError || sb.State == stateCancelled {
+			// A commit takes only a stopped fork for the VM.
+			continue
+		}
+		if err == nil {
+			_, err = d.api.setNetwork(ctx, sb.ID, *policyOf(&egress))
+		}
+		// One deleted since the listing can't become the VM.
+		if err != nil && !isNotFound(err) {
+			return fmt.Errorf("its fence is set, but not on sandbox %s, which a commit made: %w", sb.ID, err)
+		}
 	}
-	return forks()
+	return nil
 }
