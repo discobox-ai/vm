@@ -66,14 +66,14 @@ func TestConformance(t *testing.T) {
 		t.Fatal(err)
 	}
 	machinetest.Run(t, driver, machinetest.Config{
-		From:         base,
-		CPUs:         4,
-		Memory:       8 << 30,
-		SkipSize:     "nothing outside the framework reads back the size a vz VM was configured with yet",
-		SkipPowerOff: "not run on a Mac yet",
-		Timeout:      10 * time.Minute,
-		ScratchDir:   "/Users/Shared",
-		GuestAgent:   agentRunDir + "/disco-vm",
+		From:       base,
+		CPUs:       4,
+		Memory:     8 << 30,
+		SkipSize:   "nothing outside the framework reads back the size a vz VM was configured with yet",
+		PowerOff:   []string{"/sbin/shutdown", "-h", "now"},
+		Timeout:    10 * time.Minute,
+		ScratchDir: "/Users/Shared",
+		GuestAgent: agentRunDir + "/disco-vm",
 		Pool: func(pool string) machine.Driver {
 			d, err := driver.InPool(pool)
 			if err != nil {

@@ -164,8 +164,9 @@ type Config struct {
 	// the suite refuses the two together.
 	PowerOff []string
 	// SkipPowerOff, when set, says why the suite must not power a guest off:
-	// a provider that never tells that one is off (boxd), or a driver it has
-	// not been run on yet.
+	// a provider that never tells that one is off (boxd), or a guest the case
+	// can't run in (hcs's, Windows). A driver it has not been run on yet sets
+	// PowerOff, so that its first run tells.
 	SkipPowerOff string
 	// SharedKernel, when set, says why the guest's boot ID
 	// (/proc/sys/kernel/random/boot_id) outlives its stop: it is no machine
