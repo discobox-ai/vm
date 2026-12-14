@@ -88,14 +88,32 @@ DECLARED_ENV=
 export DECLARED_ENV
 
 # secrets is awk for the environment's secrets: secret[i] is a value no line
-# printed here holds, and no log should, and from[i] its variable. Those are
-# the declared ones, and any named for a secret but not for where one is
+# printed here holds, and no log should, longest first as one may hold
+# another, and from[i] its variable. Those are the declared ones, and any named for a secret but not for where one is
 # kept or sent (BOXD_TOKEN_URL). A value is looked for as the driver sends
 # it, without the space around it, and one of several lines (a PEM key) by
 # line, as a log has it. One too short would be found in lines that hold no
 # secret: under 6 characters, or under 12 where only its variable's name, or
-# one line of it, says it is one.
-secrets='BEGIN {
+# one line of it, says it is one. Each is looked for percent-encoded too, as
+# a URL in an error holds it.
+secrets='
+function encoded(v,   i, c, at, out) {
+	for (i = 1; i <= length(v); i++) {
+		c = substr(v, i, 1)
+		at = index("%+/=:@&?#,;$ ", c)
+		out = out (at ? "%" substr("252B2F3D3A40263F232C3B2420", 2 * at - 1, 2) : c)
+	}
+	return out
+}
+function keep(v, k,   i) {
+	for (i = ++secrets; i > 1 && length(secret[i - 1]) < length(v); i--) {
+		secret[i] = secret[i - 1]
+		from[i] = from[i - 1]
+	}
+	secret[i] = v
+	from[i] = k
+}
+BEGIN {
 	split(ENVIRON["DECLARED_ENV"], vars, " ")
 	for (i in vars) declared[vars[i]] = 1
 	for (k in ENVIRON) {
@@ -103,12 +121,16 @@ secrets='BEGIN {
 		else if (k ~ /(KEY|TOKEN|SECRET|PASSWORD)$|(^|_)(KEY|TOKEN|SECRET|PASSWORD|PASSWD|PASS|PAT|CREDENTIALS?)(_|$)/ &&
 		    k !~ /_(URL|FILE|PATH|DIR|NAME)$/) least = 12
 		else continue
-		lines = split(ENVIRON[k], line_of, "\n")
+		v = ENVIRON[k]
+		gsub(/^[[:space:]]+|[[:space:]]+$/, "", v)
+		lines = split(v, line_of, "\n")
 		if (lines > 1) least = 12
 		for (i = 1; i <= lines; i++) {
 			v = line_of[i]
 			gsub(/^[[:space:]]+|[[:space:]]+$/, "", v)
-			if (length(v) >= least) { secret[++secrets] = v; from[secrets] = k }
+			if (length(v) < least) continue
+			keep(v, k)
+			if (encoded(v) != v) keep(encoded(v), k)
 		}
 	}
 }'
@@ -173,14 +195,22 @@ slow() {
 # the variable and the log, never the value.
 # shellcheck disable=SC2329 # run by finish
 leaks() {
-	set -- "$logs"/*.log
-	[ -e "$1" ] || return 0
-	found=$(awk "$secrets"'
-	{ for (n = 1; n <= secrets; n++) if (index($0, secret[n])) hit[from[n] " is in " FILENAME] = 1 }
-	END { for (h in hit) print "              " h }' "$@")
+	found=
+	for log in registration refusals definition fake-api conformance e2e; do
+		log=$logs/$log.log
+		[ -e "$log" ] || continue
+		if ! hits=$(awk "$secrets"'
+		{ for (n = 1; n <= secrets; n++) if (index($0, secret[n])) hit[from[n]] = 1 }
+		END { for (k in hit) print "              " k " is in " FILENAME }' "$log"); then
+			echo "secrets       FAILED       can't read $log to look for a key"
+			failed=1
+		fi
+		[ -z "$hits" ] || found="$found$hits
+"
+	done
 	if [ -n "$found" ]; then
 		echo "secrets       FAILED       a log holds a key: delete the log, replace the key, and fix what printed it"
-		echo "$found" | sort
+		printf '%s' "$found" | sort
 		failed=1
 	fi
 }

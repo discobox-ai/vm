@@ -295,6 +295,21 @@ func TestTestDriverScript(t *testing.T) {
 			}
 		}
 	})
+	t.Run("secrets that overlap, end in a newline, or are in a URL", func(t *testing.T) {
+		for _, v := range []struct {
+			env         []string
+			logged, not string
+		}{
+			{[]string{"X1_API_KEY=key-0123456789-tail", "X1_OLD_KEY=key-0123456789"}, "key-0123456789-tail", "-tail"},
+			{[]string{"X1_API_KEY=abcdef12\n"}, "abcdef12", "abcdef12"},
+			{[]string{"X1_API_KEY=abc+def/ghijkl=="}, "https://x1.test/?k=abc%2Bdef%2Fghijkl%3D%3D", "ghijkl"},
+		} {
+			out, exit := live(t, "panic: sent "+v.logged+"\nFAIL\n", v.env...)
+			if exit != 1 || strings.Contains(out, v.not) || !strings.Contains(out, "X1_API_KEY is in ") {
+				t.Errorf("%q: exit %d\n%s\nwant 1, naming X1_API_KEY and holding no part of it", v.env, exit, out)
+			}
+		}
+	})
 	t.Run("a declared secret in an offline stage", func(t *testing.T) {
 		api := good["fake-api"]
 		good["fake-api"] = "panic: sent short1\nFAIL\n"
