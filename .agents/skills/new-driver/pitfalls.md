@@ -29,10 +29,10 @@ missed it, add the shared test too, and name it on the line.
   which only a live run makes; have the fake keep its processes over a stop.)
 - A guest powered itself off, and the provider read it as running and failed
   its stop (Boat, Dec 13, 2026). The VM must read stopped, start again, and
-  be removed. (`machinetest`'s `a-guest-powers-itself-off`, where
-  `Config.PowerOff` is set. It failed on the Vercel driver, Dec 14, 2026: the
-  VM still read running after 5 minutes.) Daytona also read a guest whose
-  kernel had powered off as running, for minutes (seen Dec 13, 2026). Try
+  be removed. (`machinetest`'s `a-guest-powers-itself-off`, which
+  a live run skips only with a reason, `Config.SkipPowerOff`. It failed on the Vercel driver, Dec 14, 2026: the
+  VM still read running after 5 minutes.) Daytona also goes on reading
+  one as running, with the driver on main too (Dec 14, 2026). Try
   both `systemctl poweroff` and `poweroff -ff`, and say in
   `docs/drivers/<name>.md` what each does.
 - A destroy failed because its wait took `deleting` for a broken sandbox

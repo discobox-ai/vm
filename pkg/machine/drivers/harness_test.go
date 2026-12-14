@@ -26,6 +26,8 @@ case "$*" in
 *) s=other ;;
 esac
 cat "$STUB_DIR/$s" 2>/dev/null
+# An interrupted run: the script, this one's parent, is stopped.
+[ "$s" != other ] || [ -z "${STUB_STOPS:-}" ] || kill -TERM "$PPID"
 exit "$(cat "$STUB_DIR/$s.code" 2>/dev/null || echo 0)"
 `
 
@@ -209,8 +211,14 @@ func TestTestDriverScript(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(stub, "other"), []byte(conformance), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(dir, "x1.env"), []byte("X1_API_KEY=not-a-real-key-0123\n"), 0o600); err != nil {
-			t.Fatal(err)
+		for name, vars := range map[string]string{
+			"x1.env": "X1_API_KEY=not-a-real-key-0123\n",
+			// The shell runs what follows the space as a command.
+			"space.env": "X1_API_KEY= not-a-real-key-0123\n",
+		} {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(vars), 0o600); err != nil {
+				t.Fatal(err)
+			}
 		}
 		// Traced, as the shell that printed a key was.
 		cmd := exec.CommandContext(t.Context(), "sh", "-x", script, "x1") //nolint:gosec // G204: the repository's own script
@@ -232,6 +240,30 @@ func TestTestDriverScript(t *testing.T) {
 		}
 		if strings.Contains(out, "not-a-real-key-0123") {
 			t.Errorf("the output holds the key:\n%s", out)
+		}
+	})
+	t.Run("a reason that holds the key", func(t *testing.T) {
+		for _, conformance := range []string{
+			"panic: Get \"https://x1.test/?k=not-a-real-key-0123\"\n\trunning tests:\n\t\tTestConformance/not-a-real-key-0123 (3s)\n\nFAIL\n",
+			"    x1_test.go:3: not-a-real-key-0123 and not-a-real-key-0123\nlast line not-a-real-key-0123\nFAIL\n",
+			"    --- FAIL: TestConformance/not-a-real-key-0123 (0.10s)\nFAIL\n",
+		} {
+			out, exit := live(t, conformance, "TEST_DRIVER_ENV=x1.env")
+			if exit != 1 || strings.Contains(out, "not-a-real-key-0123") || !strings.Contains(out, "[X1_API_KEY]") || !strings.Contains(out, "secrets       FAILED") {
+				t.Errorf("exit %d\n%s\nwant 1, the key's variable in its place", exit, out)
+			}
+		}
+	})
+	t.Run("a key file with a space after the equals sign", func(t *testing.T) {
+		out, exit := live(t, pass("TestConformance/boot"), "TEST_DRIVER_ENV=space.env")
+		if exit != 2 || !strings.Contains(out, "space.env") || strings.Contains(out, "not-a-real-key-0123") {
+			t.Errorf("exit %d\n%s\nwant 2, naming the file and not the key", exit, out)
+		}
+	})
+	t.Run("a run stopped after a log held the key", func(t *testing.T) {
+		out, exit := live(t, "sent not-a-real-key-0123\n", "TEST_DRIVER_ENV=x1.env", "STUB_STOPS=1")
+		if exit != 143 || !strings.Contains(out, "X1_API_KEY is in ") || strings.Contains(out, "not-a-real-key-0123") {
+			t.Errorf("exit %d\n%s\nwant 143, naming the key's variable", exit, out)
 		}
 	})
 	t.Run("a key file, and a slow test", func(t *testing.T) {

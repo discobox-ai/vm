@@ -128,9 +128,10 @@ run and the live one: `Pause` (the paused-instance subtest), `Members`
 (the `pool` subtest, for a driver whose `Capabilities.Members` is set),
 `Pool` (`AcrossPools`) and `Keyed` (`Keys` that issue). In the
 live run alone, set `PowerOff` (`systemctl poweroff`, say): it powers the
-guest off from inside, and a fake's guest is this host. If the provider
-can't tell that a guest is off, and neither can the driver, leave it nil and
-say so in `docs/drivers/<name>.md`, as boxd's does. Read the comment on
+guest off from inside, and a fake's guest is this host. A live run with
+neither it nor `SkipPowerOff` fails. Set `SkipPowerOff` only after trying: if
+the provider can't tell that a guest is off, and neither can the driver, say
+that there and in `docs/drivers/<name>.md`, as boxd's does. Read the comment on
 each field in `pkg/machine/machinetest/machinetest.go`; archil's
 `conformance_test.go` sets `Pause` and `Members`.
 

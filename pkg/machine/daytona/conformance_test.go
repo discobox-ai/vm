@@ -35,6 +35,8 @@ func TestConformance(t *testing.T) {
 		Timeout:    5 * time.Minute,
 		ScratchDir: "/var/lib",
 		Pause:      d.pause,
+		// Run on Daytona Dec 14, 2026: running for over five minutes.
+		SkipPowerOff: "Daytona goes on reading a guest that powered itself off as running",
 		// Daytona answers a signed URL's token it does not honor 404.
 		URLRefusalStatus: http.StatusNotFound,
 		// With the token removed the hostname names nothing, and its proxy

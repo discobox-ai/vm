@@ -51,6 +51,8 @@ func TestConformance(t *testing.T) {
 		ScratchDir:  "/var/lib",
 		Credentials: d.(*Driver).honoredTokens,
 		Pause:       d.(*Driver).pause,
+		// The archil DESIGN.md says such a VM halts; no run has shown it.
+		SkipPowerOff: "not run against Archil itself yet",
 		Members: func(pool string, host machine.PoolHost) (machine.Driver, error) {
 			return machine.New("archil", machine.Config{Pool: pool, Base: image, Keys: machine.KeyFromEnv("archil"), DriverConfig: config, Host: &host})
 		},

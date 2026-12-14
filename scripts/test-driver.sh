@@ -24,7 +24,7 @@
 #
 # Each stage's full output is in TEST_DRIVER_LOGS (a temporary directory by
 # default). It exits non-zero if any stage failed; every stage runs anyway.
-# It also fails if a log holds the value of a variable whose name ends in KEY,
+# It also fails, interrupted or not, if a log holds the value of a variable whose name ends in KEY,
 # TOKEN, SECRET or PASSWORD, and names each test that took over five minutes,
 # which may have waited out a call that was never answered.
 #
@@ -64,14 +64,44 @@ if [ "${LIVE:-}" = 1 ] && [ -n "${TEST_DRIVER_ENV:-}" ]; then
 		echo "$0: can't read TEST_DRIVER_ENV: $TEST_DRIVER_ENV" >&2
 		exit 2
 	fi
+	# It is read once apart first, its errors kept: "NAME= value" runs the
+	# value as a command, and the shell's message would print the key.
+	# shellcheck disable=SC1090 # the caller's file
+	if [ -n "$( (. "$TEST_DRIVER_ENV") 2>&1 >/dev/null)" ]; then
+		echo "$0: TEST_DRIVER_ENV isn't a list of NAME=value lines, with no space after the =: $TEST_DRIVER_ENV" >&2
+		exit 2
+	fi
 	set -a
 	# shellcheck disable=SC1090 # the caller's file
-	. "$TEST_DRIVER_ENV"
+	. "$TEST_DRIVER_ENV" >/dev/null 2>&1
 	set +a
 fi
 # A stage this run doesn't reach must not leave an earlier run's log.
 rm -f "$logs"/registration.log "$logs"/refusals.log "$logs"/definition.log "$logs"/fake-api.log "$logs"/conformance.log "$logs"/e2e.log
 failed=0
+
+# secrets is awk for the environment's secrets, by variable: the values no
+# line printed here holds, and no log should.
+secrets='BEGIN {
+	for (k in ENVIRON)
+		if (k ~ /(KEY|TOKEN|SECRET|PASSWORD)$/ && length(ENVIRON[k]) >= 12) secret[k] = ENVIRON[k]
+}'
+
+# redact passes lines of a log on, with each secret's variable in its place.
+redact() {
+	awk "$secrets"'
+	{
+		for (k in secret) {
+			line = ""
+			while (i = index($0, secret[k])) {
+				line = line substr($0, 1, i - 1) "[" k "]"
+				$0 = substr($0, i + length(secret[k]))
+			}
+			$0 = line $0
+		}
+		print
+	}'
+}
 
 count() { grep -cE "^ *--- $1:" "$2"; }
 
@@ -79,7 +109,7 @@ count() { grep -cE "^ *--- $1:" "$2"; }
 report() {
 	printf '%-13s %-12s %3s pass %3s skip %3s fail\n' "$1" "$2" "$3" "$4" "$5"
 	if [ "$5" -gt 0 ]; then
-		grep -E '^ *--- FAIL:' "$6" | sed 's/^ */              /'
+		grep -E '^ *--- FAIL:' "$6" | sed 's/^ */              /' | redact
 	fi
 	case $2 in ok) ;; *) failed=1 ;; esac
 }
@@ -95,12 +125,12 @@ why() {
 		{
 			grep -m1 '^panic: ' "$3"
 			sed -n '/^[[:space:]]*running tests:$/,/^$/p' "$3"
-		} | sed '/^$/d; s/^[[:space:]]*/              /'
+		} | sed '/^$/d; s/^[[:space:]]*/              /' | redact
 	else
 		{
 			grep -hE "^ +[A-Za-z0-9_]+\.go:[0-9]+: " "$3" | sort -u
 			grep -vE '^(FAIL|ok|PASS|---|===)' "$3" | tail -n 2
-		} | sed 's/^ */              /' | awk '!seen[$0]++'
+		} | sed 's/^ */              /' | awk '!seen[$0]++' | redact
 	fi
 }
 
@@ -115,19 +145,33 @@ slow() {
 
 # leaks fails the run if a log holds a secret of the environment, and names
 # the variable and the log, never the value.
+# shellcheck disable=SC2329 # run by finish
 leaks() {
-	found=$(awk 'BEGIN {
-		for (k in ENVIRON)
-			if (k ~ /(KEY|TOKEN|SECRET|PASSWORD)$/ && length(ENVIRON[k]) >= 12) secret[k] = ENVIRON[k]
-	}
+	set -- "$logs"/*.log
+	[ -e "$1" ] || return 0
+	found=$(awk "$secrets"'
 	{ for (k in secret) if (index($0, secret[k])) hit[k " is in " FILENAME] = 1 }
-	END { for (h in hit) print "              " h }' "$logs"/*.log)
+	END { for (h in hit) print "              " h }' "$@")
 	if [ -n "$found" ]; then
 		echo "secrets       FAILED       a log holds a key: delete the log, replace the key, and fix what printed it"
 		echo "$found" | sort
 		failed=1
 	fi
 }
+
+# finish looks for leaks however the run ends, interrupted too.
+# shellcheck disable=SC2329 # run by the EXIT trap
+finish() {
+	code=$?
+	trap - EXIT
+	leaks
+	[ "$code" -ne 0 ] || code=$failed
+	exit "$code"
+}
+trap finish EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # stage runs a whole test package or test, and counts every test in it.
 stage() {
@@ -178,7 +222,7 @@ substage() {
 	report "$label" "$verdict" "$pass" "$skip" "$fail" "$log"
 	case $verdict in
 	"not found") echo "              $name is not a registered driver: add its blank import to pkg/machine/drivers/drivers.go" ;;
-	skipped) grep -hE "^ +[A-Za-z0-9_]+\.go:[0-9]+: " "$log" | sort -u | sed 's/^ */              /' ;;
+	skipped) grep -hE "^ +[A-Za-z0-9_]+\.go:[0-9]+: " "$log" | sort -u | sed 's/^ */              /' | redact ;;
 	FAILED) why "$verdict" "$fail" "$log" ;;
 	esac
 }
@@ -195,5 +239,4 @@ if [ "${LIVE:-}" = 1 ]; then
 else
 	echo "live stages not run: set LIVE=1 and the driver's key to run them"
 fi
-leaks
 exit $failed

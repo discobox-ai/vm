@@ -59,6 +59,8 @@ func TestConformance(t *testing.T) {
 		// back after one.
 		ScratchDir: "/var/lib",
 		Pause:      envDriver(t, machine.KeyFromEnv("boxd")).pause,
+		// "A guest cannot power its machine off" in docs/drivers/boxd.md.
+		SkipPowerOff: "boxd goes on reading a guest that powered itself off as running",
 		Keyed: func(keys machine.KeySource) machine.Driver {
 			return envDriver(t, keys)
 		},

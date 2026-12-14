@@ -44,6 +44,7 @@ func TestConformance(t *testing.T) {
 		// Not /tmp, which the guest's systemd may clean at boot.
 		ScratchDir: "/var/lib",
 		Pause:      d.pause,
+		PowerOff:   []string{"systemctl", "poweroff"},
 	})
 }
 
@@ -79,6 +80,7 @@ func TestConformanceThroughAnAgent(t *testing.T) {
 		Timeout:    2 * time.Minute,
 		ScratchDir: "/var/lib",
 		Pause:      d.pause,
+		PowerOff:   []string{"systemctl", "poweroff"},
 	})
 }
 

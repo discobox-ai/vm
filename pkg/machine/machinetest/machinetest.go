@@ -24,8 +24,8 @@
 // attached to from another call, its service has an ingress URL this process
 // connects to where the driver gives one, and a pool URL that is an HTTP URL
 // or the ingress one where it has one, and it is found stopped once its
-// guest powers off, asked by the driver, or by itself where
-// Config.PowerOff is set; nothing that ran before a stop runs after the
+// guest powers off, asked by the driver, or by itself unless
+// Config.SkipPowerOff says why not; nothing that ran before a stop runs after the
 // start that follows it at once; a
 // guest's agent port is dialed through an attached machine and no port but
 // the agent's and the service's is, and a guest reaches a peer's agent port
@@ -158,12 +158,15 @@ type Config struct {
 	ProviderAPI string
 	// PowerOff is the command that powers the guest off from inside it, such
 	// as systemctl poweroff: the suite runs it with no word to the driver,
-	// and wants the instance found stopped, and started again. Nil skips
-	// that subtest, so it is never run by default: a stand-in whose guest is
-	// this host's process (HostGuest) would power off this host, and the
-	// suite refuses the two together. A driver whose provider never tells
-	// that a guest is off (boxd) leaves it nil, and its docs say so.
+	// and wants the instance found stopped, and started again. A run that
+	// sets neither it, SkipPowerOff, nor HostGuest fails. A stand-in whose
+	// guest is this host's process (HostGuest) would power off this host, and
+	// the suite refuses the two together.
 	PowerOff []string
+	// SkipPowerOff, when set, says why the suite must not power a guest off:
+	// a provider that never tells that one is off (boxd), or a driver it has
+	// not been run on yet.
+	SkipPowerOff string
 	// SkipMaxMachines, when set, says why the suite must not fill the
 	// provider's Capabilities.MaxMachines: a cap others share, such as an
 	// account's, would refuse their creates while the suite holds it.
@@ -1487,11 +1490,16 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 	// A guest that powers itself off, asked by nobody outside it, is found
 	// stopped, and starts again.
 	t.Run("a-guest-powers-itself-off", func(t *testing.T) {
-		if len(cfg.PowerOff) == 0 {
-			t.Skip("no Config.PowerOff: nothing powers the guest off from inside it")
-		}
-		if cfg.HostGuest != "" {
+		switch {
+		case cfg.HostGuest != "" && len(cfg.PowerOff) > 0:
 			t.Fatalf("Config.PowerOff with Config.HostGuest (%s) would power off this host", cfg.HostGuest)
+		case cfg.HostGuest != "":
+			t.Skip(cfg.HostGuest)
+		case len(cfg.PowerOff) > 0:
+		case cfg.SkipPowerOff != "":
+			t.Skip(cfg.SkipPowerOff)
+		default:
+			t.Fatal("no Config.PowerOff powers the guest off from inside it, nor Config.SkipPowerOff says why")
 		}
 		inst := create(t, start)
 		m := startNow(t, inst)
@@ -2063,7 +2071,7 @@ echo $pid`}
 
 // startMarked starts a process in the guest that outlives the exec that
 // started it, and returns the argument that tells it from any other, once
-// it runs. A PID wouldn't tell: a guest just booted may give the same one to
+// it runs: past setsid(2), as startSleeper. A PID wouldn't tell: a guest just booted may give the same one to
 // another process.
 func startMarked(t *testing.T, g machine.Guest) string {
 	t.Helper()
@@ -2073,7 +2081,10 @@ func startMarked(t *testing.T, g machine.Guest) string {
 	}
 	mark := strconv.FormatUint(1_000_000_000+n, 10)
 	guestOutput(t, g, []string{"/bin/sh", "-c", `run=nohup; command -v setsid >/dev/null 2>&1 && run=setsid
-$run sleep "$1" </dev/null >/dev/null 2>&1 &`, "sh", mark})
+$run sleep "$1" </dev/null >/dev/null 2>&1 &
+pid=$!
+i=0
+while [ -d /proc/$pid ] && [ "$(cat /proc/$pid/comm 2>/dev/null)" != sleep ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done`, "sh", mark})
 	for deadline := time.Now().Add(30 * time.Second); !markedRuns(t, g, mark); time.Sleep(100 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("a process just started isn't found, so this can't tell whether a stop ends one")

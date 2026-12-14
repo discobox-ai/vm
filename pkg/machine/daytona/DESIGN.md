@@ -290,6 +290,10 @@ Each is refused or left off in `Capabilities` rather than faked:
 
 ## Seen on Daytona
 
+- A guest that powers itself off (`systemctl poweroff`, Dec 14, 2026, us)
+  goes on reading `running` for over five minutes, so `State` and `Done` do
+  not find it stopped. The driver does not tell it from a toolbox that does
+  not answer. `Shutdown` and `Kill`, which stop the sandbox, are not affected.
 On Dec 5, 2026, with discobox's sandbox base
 (`ghcr.io/discobox-ai/discobox-sandbox-base:v0.19.5`) in the default
 project, by hand:
