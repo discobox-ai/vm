@@ -169,7 +169,12 @@
   policy lets through on every other port (Dec 14, 2026). So `machinetest`'s
   `fenceScript` reads what the fence answers at an unrouted address first,
   asks 853 and 22 too, and holds a fence only to what an unfenced guest
-  reached.
+  reached. The pool case (`poolScript`) asks the web's ports and 53 alone
+  so far.
+- **A fence probe's retry may forgive a lost answer, never a reach.** Two
+  quiet asks after a reach passed a fence that took effect late, or leaked
+  now and then, and a bare handshake under the fence's issuer passed a leak
+  behind it (PR #348 review; `TestJudgeFence`).
 - **`machinetest` never drops a removal's error.** Every VM, cache, and key
   it makes is removed through `remove`, `deleteCache`, or `revoke`, which
   fail the case on an error, and its last cleanup fails on, and removes,
