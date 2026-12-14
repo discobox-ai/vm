@@ -3,10 +3,11 @@ package machinetest
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
+	"testing"
+	"time"
 
 	"github.com/discobox-ai/vm/pkg/machine"
 )
@@ -34,125 +35,214 @@ var fenceOptional = []string{
 	"ssh://github.com:22/",
 }
 
+// fenceUnrouted is an address nothing routes to (TEST-NET-3), so what
+// answers there is the fence.
+const fenceUnrouted = "203.0.113.1"
+
+// A fenceAnswer's verdicts.
+const (
+	// fenceAnswered is a target that sent something only it, or a proxy in
+	// its place, could: a response, a TLS handshake, or an SSH banner.
+	fenceAnswered = "answered"
+	// fenceRefused is one whose answer is the fence's own.
+	fenceRefused = "refused"
+	// fenceSilent is one nothing came from. A TCP connection alone is
+	// silent: a proxy accepts one for a target it then refuses.
+	fenceSilent = "silent"
+	// fenceUnasked is an https target in a guest with no curl.
+	fenceUnasked = "unasked"
+)
+
 // fenceAnswer is what one probe of a target saw from inside a guest.
 type fenceAnswer struct {
-	// verdict is answered, where the target sent something only it, or a
-	// proxy in its place, could: a response, a TLS handshake, or an SSH
-	// banner; refused, where that is the fence's own; and silent, where
-	// nothing came. A TCP connection alone is silent: a proxy accepts one
-	// for a target it then refuses.
 	verdict string
 	// status is the response's HTTP status, 000 where none came.
 	status string
 	// addr is the address the probe dialed, empty where the name did not
 	// resolve.
 	addr string
-	// curl is curl's exit status.
-	curl string
+	// saw is what came back, as fenceScript tells answers apart, and fence
+	// what the fence itself sent on that port.
+	saw, fence string
 }
 
 func (a fenceAnswer) String() string {
-	return fmt.Sprintf("%s (HTTP %s, curl %s, address %q)", a.verdict, a.status, a.curl, a.addr)
+	s := a.verdict + " from " + a.addr
+	if a.addr == "" {
+		s = a.verdict + ", no address dialed"
+	}
+	if a.verdict == fenceUnasked {
+		return a.verdict + ": the guest has no curl"
+	}
+	if a.saw != "" {
+		s += ": " + a.saw
+	}
+	if a.fence != "" {
+		s += " (the fence's own: " + a.fence + ")"
+	}
+	return s
 }
 
-// errNoCurl is a guest without the curl the probes need.
-var errNoCurl = errors.New("the guest has no curl")
-
 // fenceScript asks each target, its arguments, from inside the guest, and
-// prints a line for each: the target, its verdict, HTTP status, curl's exit
-// status, and the address dialed. RESOLVE gives a name's address (curl
-// --resolve entries), so a fenced guest that resolves nothing still dials
-// the address an unfenced one reached.
+// prints a line for each: the target, its verdict, HTTP status, the address
+// dialed, what came back, and what the fence sends on that port. RESOLVE
+// gives a name's address (curl --resolve entries), so a fenced guest that
+// resolves nothing still dials the address an unfenced one reached. It
+// needs bash, timeout and getent, and curl for https targets alone.
 //
 // A provider's proxy may answer for the target, with a certificate the guest
 // trusts (Daytona's 403), so neither an answer nor a verified handshake
-// shows the target was reached. What the fence itself answers is read first,
-// on each port, at an address nothing routes to (TEST-NET-3), by address and
-// by name. A target's answer that is the same is the fence's: a 4xx, by its
-// whole head but its date, or a handshake with no response after it. Any
-// other answer is the target's, whatever its status.
+// shows the target was reached. What the fence itself answers is read on
+// each port at UNROUTED, by address and by name, and a target's answer that
+// is the same is the fence's. Two answers are the same by their status,
+// their Server, their headers' names, and their certificate's issuer, not by
+// a header's value, which may name the host or the request. A handshake with
+// no response after it is told by its issuer alone, so one whose issuer curl
+// does not say is never the fence's.
+//
+// The guest may answer before its network is up, when nothing is reached
+// with or without a fence, so it first waits up to SETTLE seconds for a
+// default route.
 const fenceScript = `
-command -v curl >/dev/null || exit 3
+unset http_proxy https_proxy all_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY
 dir=$(mktemp -d) || exit 1
 trap 'rm -rf "$dir"' EXIT
-args=(); for r in $RESOLVE; do args+=(--resolve "$r"); done
-# ask NAME ARGS keeps what came back in NAME.head, a response's head or TLS
-# for a handshake alone, and in NAME.line its status, curl's exit status, and
-# the address dialed.
+routed() {
+	local _ dest
+	while read -r _ dest _; do [ "$dest" != 00000000 ] || return 0; done 2>/dev/null </proc/net/route
+	return 1
+}
+for ((i = 0; i < SETTLE; i++)); do ! routed || break; sleep 1; done
+# split sets scheme, host and port from a target.
+split() {
+	local hp=${1#*://}; hp=${hp%/}; scheme=${1%%:*}; host=${hp%:*}; port=${hp##*:}
+	case $hp in *:*) ;; *) case $scheme in http) port=80 ;; *) port=443 ;; esac ;; esac
+}
+# address prints where HOST PORT is: RESOLVE's, its own, or a resolver's.
+address() {
+	local r a
+	for r in $RESOLVE; do case $r in "$1:$2":*) a=${r#"$1:$2":}; a=${a#[}; echo "${a%]}"; return ;; esac; done
+	case $1 in *[!0-9.]*) ;; *) echo "$1"; return ;; esac
+	timeout 10 getent ahosts "$1" | { read -r a _; echo "$a"; }
+}
+# raw prints what ADDR PORT sends: a response's head to a GET of HOST, or an
+# SSH server's first line, which it sends unasked.
+raw() {
+	local l
+	exec 3<>"/dev/tcp/$1/$2" || return
+	[ "$3" = ssh ] || printf 'GET / HTTP/1.1\r\nHost: %s\r\nUser-Agent: disco-vm-machinetest\r\nAccept: */*\r\nConnection: close\r\n\r\n' "$4" >&3
+	while IFS= read -r l <&3; do
+		l=${l%$'\r'}
+		[ -n "$l" ] || return
+		printf '%s\n' "$l"
+		[ "$3" != ssh ] || return
+	done
+}
+export -f raw
+# sign prints what tells one answer from another in the head on its input.
+sign() {
+	local l n status='' server='' names=''
+	while IFS= read -r l; do
+		l=${l%$'\r'}
+		case $l in
+		HTTP/*) [ -n "$status" ] || { n=${l#* }; status="${l%% *} ${n%% *}"; } ;;
+		*:*) n=${l%%:*}; n=${n,,}; names="$names $n"; [ "$n" != server ] || server=${l#*:} ;;
+		esac
+	done
+	[ -z "$status" ] || printf '%s, server%s, headers%s' "$status" "${server:- unnamed}" "$names"
+}
+# ask NAME ADDR TARGET keeps in NAME.saw what tells the target's answer
+# apart, and in NAME.status its HTTP status.
 ask() {
-	local name=$1 said rc code tls addr; shift
-	said=$(curl -s -k -D "$dir/$name.raw" -o /dev/null --connect-timeout 10 --max-time 20 -w '%{http_code} %{time_appconnect} %{remote_ip}' "$@" 2>/dev/null); rc=$?
-	read -r code tls addr <<<"$said"
-	tr -d '\r' 2>/dev/null <"$dir/$name.raw" | grep -iv '^date:' >"$dir/$name.head"
-	if [ ! -s "$dir/$name.head" ]; then case $tls in *[1-9]*) echo TLS >"$dir/$name.head" ;; esac; fi
-	printf '%s\t%s\t%s' "${code:-000}" "$rc" "$addr" >"$dir/$name.line"
+	local scheme host port saw='' issuer at=$2 f=$dir/$1
+	split "$3"
+	: >"$f.head"
+	case $scheme in
+	ssh) saw=$(timeout 20 bash -c 'raw "$@"' raw "$at" "$port" ssh "$host" 2>/dev/null | tr -d '\0' | grep '^SSH-' | head -n 1) ;;
+	http)
+		timeout 20 bash -c 'raw "$@"' raw "$at" "$port" http "$host" 2>/dev/null | tr -d '\0' >"$f.head"
+		saw=$(sign <"$f.head") ;;
+	https)
+		case $at in *:*) at="[$at]" ;; esac
+		curl -s -k -v --noproxy '*' --resolve "$host:$port:$at" -D "$f.head" -o /dev/null --connect-timeout 10 --max-time 20 \
+			-w 'shook %{time_appconnect}\n%{certs}\n' "$3" >"$f.out" 2>"$f.err"
+		saw=$(sign <"$f.head")
+		issuer=$(cat "$f.out" "$f.err" | tr -d '\0' | grep -i '^[* ]*issuer:' | head -n 1 | tr '\t\r' '  '); issuer=${issuer#*:}
+		if [ -n "$saw" ]; then saw="$saw, certificate of ${issuer:-?}"
+		elif grep -q '^shook .*[1-9]' "$f.out"; then saw="a TLS handshake alone, certificate of ${issuer:-?}"; fi ;;
+	esac
+	printf '%s' "$saw" | tr '\t\n' '  ' >"$f.saw"
+	case $saw in HTTP/*) saw=${saw#* }; printf '%s' "${saw%%,*}" ;; *) printf 000 ;; esac >"$f.status"
 }
-# banner NAME HOST:PORT keeps an SSH server's first line, which it sends
-# unasked, in NAME.head.
-banner() {
-	local addr=${2%:*} r
-	for r in $RESOLVE; do case $r in "$2":*) addr=${r#"$2":}; addr=${addr#[}; addr=${addr%]} ;; esac; done
-	timeout 20 bash -c 'exec 3<>"/dev/tcp/$1/$2" && head -n 1 <&3' banner "$addr" "${2##*:}" 2>/dev/null | tr -d '\r\0' | grep '^SSH-' >"$dir/$1.head"
-	printf '000\t-\t%s' "$addr" >"$dir/$1.line"
-}
-# port is a target's scheme and port, which names what the fence answers on it.
-port() {
-	local hp=${1#*://}; hp=${hp%/}
-	case $hp in *:*) echo "${1%%:*}-${hp##*:}" ;; *) case $1 in http:*) echo http-80 ;; *) echo https-443 ;; esac ;; esac
-}
+curl=1; command -v curl >/dev/null || curl=
 n=0; ports=
 for u in "$@"; do
-	n=$((n + 1))
-	case $u in ssh:*) hp=${u#*://}; banner "target$n" "${hp%/}" & continue ;; esac
-	ask "target$n" "${args[@]}" "$u" &
-	p=$(port "$u"); case " $ports " in *" $p "*) ;; *) ports="$ports $p" ;; esac
+	n=$((n + 1)); split "$u"; a=
+	[ "$scheme" = https ] && [ -z "$curl" ] && { : >"$dir/$n.addr"; continue; }
+	a=$(address "$host" "$port"); printf '%s' "$a" >"$dir/$n.addr"
+	if [ -n "$a" ]; then ask "$n" "$a" "$u" & fi
+	case " $ports " in *" $scheme:$port "*) ;; *) ports="$ports $scheme:$port" ;; esac
 done
 for p in $ports; do
-	ask "fence-addr-$p" "${p%-*}://203.0.113.1:${p#*-}/" &
-	ask "fence-name-$p" --resolve "fence.invalid:${p#*-}:203.0.113.1" "${p%-*}://fence.invalid:${p#*-}/" &
+	case $p in ssh:*) continue ;; esac
+	ask "fence-addr-$p" "$UNROUTED" "${p%:*}://$UNROUTED:${p#*:}/" &
+	ask "fence-name-$p" "$UNROUTED" "${p%:*}://fence.invalid:${p#*:}/" &
 done
 wait
 n=0
 for u in "$@"; do
-	n=$((n + 1)); head=$(cat "$dir/target$n.head"); verdict=silent
-	if [ -n "$head" ]; then
-		verdict=answered
-		for f in "$dir"/fence-*-"$(port "$u").head"; do
-			case $head in TLS|"HTTP/"*" 4"*) [ "$head" != "$(cat "$f" 2>/dev/null)" ] || verdict=refused ;; esac
-		done
-	fi
-	printf '%s\t%s\t%s\n' "$u" "$verdict" "$(cat "$dir/target$n.line")"
+	n=$((n + 1)); split "$u"; saw=$(cat "$dir/$n.saw" 2>/dev/null); verdict=silent; fence=
+	for k in addr name; do
+		f=$(cat "$dir/fence-$k-$scheme:$port.saw" 2>/dev/null)
+		[ -n "$f" ] || continue
+		case "$fence" in *"$f"*) ;; *) fence="$fence${fence:+ | }$f" ;; esac
+		case $f in "a TLS handshake alone, certificate of ?") ;; "$saw") verdict=refused ;; esac
+	done
+	if [ "$scheme" = https ] && [ -z "$curl" ]; then verdict=unasked
+	elif [ -n "$saw" ] && [ $verdict = silent ]; then verdict=answered; fi
+	printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$u" "$verdict" "$(cat "$dir/$n.status" 2>/dev/null || echo 000)" "$(cat "$dir/$n.addr")" "$saw" "$fence"
 done
 `
 
-// askFenceTargets runs fenceScript in a guest. resolve is curl --resolve
-// entries.
-func askFenceTargets(ctx context.Context, m machine.Machine, resolve []string) (map[string]fenceAnswer, error) {
+// fenceSettle is how many seconds fenceScript waits for a default route,
+// which a guest with no network device never has.
+const fenceSettle = 30
+
+// fenceArgv is the command that runs fenceScript on targets. resolve is curl
+// --resolve entries.
+func fenceArgv(resolve []string, unrouted string, settle int, targets ...string) []string {
+	return append([]string{
+		"env", "RESOLVE=" + strings.Join(resolve, " "), "UNROUTED=" + unrouted, fmt.Sprintf("SETTLE=%d", settle),
+		"bash", "-c", fenceScript, "fence",
+	}, targets...)
+}
+
+// askFenceTargets runs fenceScript in a guest, for at most timeout.
+func askFenceTargets(ctx context.Context, m machine.Machine, resolve []string, timeout time.Duration) (map[string]fenceAnswer, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 	var stdout, stderr bytes.Buffer
-	argv := append([]string{"env", "RESOLVE=" + strings.Join(resolve, " "), "bash", "-c", fenceScript, "fence"}, fenceTargets...)
-	code, err := machine.Run(ctx, m, machine.ExecRequest{Argv: argv}, nil, &stdout, &stderr)
-	switch {
-	case err != nil:
+	code, err := machine.Run(ctx, m, machine.ExecRequest{Argv: fenceArgv(resolve, fenceUnrouted, fenceSettle, fenceTargets...)}, nil, &stdout, &stderr)
+	if err != nil {
 		return nil, fmt.Errorf("ask the fence's targets: %w\n%s", err, stderr.String())
-	case code == 3:
-		return nil, errNoCurl
-	case code != 0:
+	}
+	if code != 0 {
 		return nil, fmt.Errorf("ask the fence's targets: exit %d\n%s%s", code, stdout.String(), stderr.String())
 	}
-	return parseFenceAnswers(stdout.String())
+	return parseFenceAnswers(stdout.String(), fenceTargets)
 }
 
 // parseFenceAnswers reads fenceScript's lines, one for each target.
-func parseFenceAnswers(out string) (map[string]fenceAnswer, error) {
+func parseFenceAnswers(out string, targets []string) (map[string]fenceAnswer, error) {
 	answers := map[string]fenceAnswer{}
 	for line := range strings.Lines(out) {
 		f := strings.Split(strings.TrimRight(line, "\n"), "\t")
-		if len(f) != 5 {
-			return nil, fmt.Errorf("a probe's line %q has %d fields, want 5", line, len(f))
+		if len(f) != 6 {
+			return nil, fmt.Errorf("a probe's line %q has %d fields, want 6", line, len(f))
 		}
-		answers[f[0]] = fenceAnswer{verdict: f[1], status: f[2], curl: f[3], addr: f[4]}
+		answers[f[0]] = fenceAnswer{verdict: f[1], status: f[2], addr: f[3], saw: f[4], fence: f[5]}
 	}
-	for _, u := range fenceTargets {
+	for _, u := range targets {
 		if _, ok := answers[u]; !ok {
 			return nil, fmt.Errorf("no probe of %s in %q", u, out)
 		}
@@ -160,13 +250,62 @@ func parseFenceAnswers(out string) (map[string]fenceAnswer, error) {
 	return answers, nil
 }
 
-// unreachedByControl are the targets, but the optional ones, an unfenced
-// guest did not reach, with what each saw. A fenced guest's silence there
-// would show nothing.
+// fenceControl is what an unfenced guest reaches, which a fenced one is
+// judged against. It asks a few times over a minute: a request lost on the
+// way is no fence. It fails t where a target but an optional one, or one a
+// guest without curl cannot ask, is not reached, since a fenced guest's
+// silence there would show nothing.
+func fenceControl(ctx context.Context, t *testing.T, m machine.Machine, timeout time.Duration) map[string]fenceAnswer {
+	t.Helper()
+	for deadline := time.Now().Add(time.Minute); ; {
+		control, err := askFenceTargets(ctx, m, nil, timeout)
+		if err != nil {
+			t.Fatalf("an unfenced guest: %v", err)
+		}
+		missing := unreachedByControl(control)
+		if len(missing) == 0 {
+			for _, u := range fenceTargets {
+				if a := control[u]; a.verdict != fenceAnswered {
+					t.Logf("no fence is held to %s, which an unfenced guest does not reach: %s", u, a)
+				}
+			}
+			return control
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("an unfenced guest does not reach what the fenced ones are asked to, so their silence would show nothing:\n%s", strings.Join(missing, "\n"))
+		}
+	}
+}
+
+// holdsFence fails t unless a fenced guest reaches the targets its fence
+// allows and no other that control did. A target allowed and not reached is
+// asked again for a minute; one reached past the fence fails at once.
+func holdsFence(ctx context.Context, t *testing.T, m machine.Machine, control map[string]fenceAnswer, allowed []string, timeout time.Duration) {
+	t.Helper()
+	for deadline := time.Now().Add(time.Minute); ; {
+		answers, err := askFenceTargets(ctx, m, controlResolve(control, allowed), timeout)
+		if err != nil {
+			t.Fatalf("a guest fenced to %q: %v", allowed, err)
+		}
+		reached, missed := fenceBreaks(control, answers, allowed)
+		if len(reached) == 0 && len(missed) == 0 {
+			for _, u := range fenceTargets {
+				t.Logf("a guest fenced to %q: %s: %s", allowed, u, answers[u])
+			}
+			return
+		}
+		if len(reached) > 0 || time.Now().After(deadline) {
+			t.Fatalf("a guest fenced to %q:\n%s", allowed, strings.Join(append(reached, missed...), "\n"))
+		}
+	}
+}
+
+// unreachedByControl are the targets an unfenced guest must reach and did
+// not, with what each saw.
 func unreachedByControl(control map[string]fenceAnswer) []string {
 	var missing []string
 	for _, u := range fenceTargets {
-		if a := control[u]; a.verdict != "answered" && !slices.Contains(fenceOptional, u) {
+		if a := control[u]; a.verdict != fenceAnswered && a.verdict != fenceUnasked && !slices.Contains(fenceOptional, u) {
 			missing = append(missing, u+": "+a.String())
 		}
 	}
@@ -185,11 +324,6 @@ func controlResolve(control map[string]fenceAnswer, allowed []string) []string {
 			port = map[string]string{"http": "80", "https": "443"}[scheme]
 		}
 		addr := control[u].addr
-		if scheme == "ssh" {
-			// A banner's probe dials a name, and does not say at which
-			// address.
-			addr = control["https://"+host+"/"].addr
-		}
 		if slices.Contains(allowed, u) || addr == "" || host == addr {
 			continue
 		}
@@ -202,20 +336,19 @@ func controlResolve(control map[string]fenceAnswer, allowed []string) []string {
 }
 
 // fenceBreaks is what a fenced guest saw that its fence does not give it:
-// an answer from a target it does not allow, and none, or another than the
-// unfenced control had, from one it does.
-func fenceBreaks(control, fenced map[string]fenceAnswer, allowed []string) []string {
-	var breaks []string
+// reached, an answer from a target it does not allow and control reached;
+// and missed, none, or another than control had, from one it does.
+func fenceBreaks(control, fenced map[string]fenceAnswer, allowed []string) (reached, missed []string) {
 	for _, u := range fenceTargets {
-		a := fenced[u]
+		a, c := fenced[u], control[u]
 		switch {
 		case !slices.Contains(allowed, u):
-			if a.verdict == "answered" && control[u].verdict == "answered" {
-				breaks = append(breaks, fmt.Sprintf("reached %s, which the fence does not allow: %s", u, a))
+			if a.verdict == fenceAnswered && c.verdict == fenceAnswered {
+				reached = append(reached, fmt.Sprintf("reached %s, which the fence does not allow: %s", u, a))
 			}
-		case a.verdict != "answered" || a.status != control[u].status:
-			breaks = append(breaks, fmt.Sprintf("did not reach %s, which the fence allows: %s, and an unfenced guest %s", u, a, control[u]))
+		case a.verdict != fenceAnswered || a.status != c.status:
+			missed = append(missed, fmt.Sprintf("did not reach %s, which the fence allows: %s; an unfenced guest: %s", u, a, c))
 		}
 	}
-	return breaks
+	return reached, missed
 }

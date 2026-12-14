@@ -708,38 +708,19 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 		// control is what an unfenced guest of the same start reaches, nil
 		// where the suite does not look from inside one.
 		var control map[string]fenceAnswer
-		if caps.Fences(&machine.Egress{}) || caps.Fences(&machine.Egress{Allow: []string{"example.com"}}) {
-			control = func() map[string]fenceAnswer {
-				if cfg.HostGuest != "" {
-					t.Logf("the fence is not asked from inside the guest: %s", cfg.HostGuest)
-					return nil
-				}
-				inst := create(t, start)
-				if inst.GuestOS != machine.Linux {
-					t.Logf("the fence is not asked from inside a %s guest", inst.GuestOS)
-					return nil
-				}
-				m := boot(t, inst)
-				answers, err := askFenceTargets(ctx, m, nil)
-				if errors.Is(err, errNoCurl) {
-					t.Logf("the fence is not asked from inside the guest: %v", err)
-					return nil
-				}
-				if err != nil {
-					t.Fatalf("an unfenced guest: %v", err)
-				}
-				if missing := unreachedByControl(answers); len(missing) > 0 {
-					t.Fatalf("an unfenced guest does not reach what the fenced ones are asked to, so their silence would show nothing:\n%s", strings.Join(missing, "\n"))
-				}
-				for _, u := range fenceOptional {
-					if answers[u].verdict != "answered" {
-						t.Logf("an unfenced guest does not reach %s, so no fence is held to it: %s", u, answers[u])
-					}
-				}
-				shutdown(t, m)
-				remove(t, driver, inst)
-				return answers
-			}()
+		holds := caps.Fences(&machine.Egress{}) || caps.Fences(&machine.Egress{Allow: []string{"example.com"}})
+		switch {
+		case !holds:
+		case cfg.HostGuest != "":
+			t.Logf("the fence is not asked from inside the guest: %s", cfg.HostGuest)
+		case guestOS != machine.Linux:
+			t.Logf("the fence is not asked from inside a %s guest", guestOS)
+		default:
+			inst := create(t, start)
+			m := boot(t, inst)
+			control = fenceControl(ctx, t, m, cfg.Timeout)
+			shutdown(t, m)
+			remove(t, driver, inst)
 		}
 		held := 0
 		for i, from := range []struct {
@@ -778,14 +759,7 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 				if len(from.allow) > 0 {
 					allowed = []string{fenceAllowed}
 				}
-				answers, err := askFenceTargets(ctx, m, controlResolve(control, allowed))
-				if err != nil {
-					t.Fatalf("a guest fenced to %q: %v", from.allow, err)
-				}
-				if breaks := fenceBreaks(control, answers, allowed); len(breaks) > 0 {
-					t.Fatalf("a guest fenced to %q:\n%s", from.allow, strings.Join(breaks, "\n"))
-				}
-				t.Logf("a guest fenced to %q: %v", from.allow, answers)
+				holdsFence(ctx, t, m, control, allowed, cfg.Timeout)
 			}
 			shutdown(t, m)
 			fenced("once it stops")

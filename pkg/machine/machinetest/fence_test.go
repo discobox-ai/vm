@@ -1,6 +1,9 @@
 package machinetest
 
 import (
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,141 +13,277 @@ import (
 	"testing"
 )
 
-// stubCurl stands in for curl: NET is the network it answers as, and it
-// writes the head to -D's file and -w's line as curl does.
+// stubNet is what a network sends for a probe of ADDR PORT SCHEME HOST: on
+// $NET, it prints "STATUS|SERVER|ISSUER", "|" alone before an issuer for a
+// handshake with no response, "SSH-" and more for a banner, or nothing.
+const stubNet = `#!/bin/bash
+addr=$1 port=$2 scheme=$3 host=$4
+web=; case $port in 80|443) web=1 ;; esac
+own() { # the target's own answer
+	case $scheme in ssh) echo SSH-2.0-stub ;; *) if [ -n "$web" ]; then echo "${1:-200}|$host|Real CA for $host"; else echo "|Real CA for $host"; fi ;; esac
+}
+fence() { [ "$scheme" = ssh ] || echo "$1|$2|Fence CA"; }
+real=1; [ "$addr" != 203.0.113.1 ] || real=
+example=; [ "$real$host" != 1example.com ] || example=1
+case $NET in
+open) [ -z "$real" ] || own ;;
+webonly) [ -z "$real$web" ] || [ -z "$real" ] || [ -z "$web" ] || own ;;
+forbids) [ -z "$real" ] || own 403 ;;
+none) ;;
+list) [ -z "$example" ] || own ;;
+leak) [ -z "$example" ] && [ "$addr" != 8.8.8.8 ] || own ;;
+gateway) [ -z "$example" ] || fence 502 gateway ;;
+# Proxies that answer for the target: on the web's ports, with each status a
+# fence may refuse with, and one that leaks beside it.
+proxy403|proxy503) if [ -n "$example" ]; then own; elif [ -n "$web" ]; then fence "${NET#proxy}" proxy; fi ;;
+proxyleak) if [ -n "$example" ] || [ "$addr" = 8.8.8.8 ]; then own; elif [ -n "$web" ]; then fence 403 proxy; fi ;;
+otherports) if [ -n "$example" ]; then own; elif [ -n "$web" ]; then fence 403 proxy; elif [ "$addr" = 8.8.8.8 ]; then own; fi ;;
+# The target answers 403 itself, past a fence that answers 403 too.
+both403) if [ "$addr" = 1.1.1.1 ]; then own 403; elif [ -n "$example" ]; then own; elif [ -n "$web" ]; then fence 403 proxy; fi ;;
+# A fence that shakes hands on every port, and one that then leaks 853.
+shakes) [ "$scheme" != https ] || echo "|Fence CA" ;;
+shakesleak) if [ "$addr:$port" = 8.8.8.8:853 ]; then own; elif [ "$scheme" = https ]; then echo "|Fence CA"; fi ;;
+# An address let through on no web port.
+sshleak) [ "$scheme" != ssh ] || own ;;
+esac
+`
+
+// stubCurl stands in for curl: it asks stubNet, and writes the head to -D's
+// file and -w's lines as curl does. Each head has a header of its own value.
 const stubCurl = `#!/bin/bash
-resolved=()
 while [ $# -gt 0 ]; do
 	case $1 in
 	-D) head=$2; shift ;;
-	--resolve) resolved+=("$2"); shift ;;
-	-o|-w|--connect-timeout|--max-time) shift ;;
+	--resolve) r=$2; shift ;;
+	-o|-w|--connect-timeout|--max-time|--noproxy) shift ;;
 	-*) ;;
-	*) url=$1 ;;
 	esac
 	shift
 done
-hp=${url#*://}; hp=${hp%/}; host=${hp%:*}; addr=
-case $hp in *:*) port=${hp##*:} ;; *) port=web ;; esac
-case $host in [0-9]*) addr=$host ;; esac
-for r in "${resolved[@]}"; do case $r in "$host":*) addr=${r##*:} ;; esac; done
-if [ -z "$addr" ] && [ "$NET" != nodns ]; then addr=192.0.2.7; fi
-silent() { printf '000 0.000000 '; exit 28; }
-shake() { printf '000 0.012000 %s' "$addr"; exit 52; }
-say() {
-	[ "$port" = web ] || [ "$port" = 80 ] || [ "$port" = 443 ] || shake
-	printf 'HTTP/1.1 %s\r\nDate: %s\r\nServer: %s\r\n\r\n' "$1" "$RANDOM" "$2" >"$head"; printf '%s 0.012000 %s' "${1%% *}" "$addr"; exit 0
-}
-[ -n "$addr" ] || { printf '000 0.000000 '; exit 6; }
-[ "$addr" != 203.0.113.1 ] || case $NET in proxy|proxyleak|otherports) [ "$port" = 853 ] && silent; say "403 Forbidden" fence ;; shakes) shake ;; *) silent ;; esac
-case $NET in
-open) say "200 OK" "$host" ;;
-webonly) [ "$port" = 853 ] && silent; say "200 OK" "$host" ;;
-forbids) say "403 Forbidden" "$host" ;;
-broken|none|nodns|ssh) silent ;;
-shakes) shake ;;
-list) [ "$host" = example.com ] && say "200 OK" "$host"; silent ;;
-proxy) [ "$host" = example.com ] && say "200 OK" "$host"; [ "$port" = 853 ] && silent; say "403 Forbidden" fence ;;
-proxyleak) case $host in example.com|8.8.8.8) say "200 OK" "$host" ;; esac; [ "$port" = 853 ] && silent; say "403 Forbidden" fence ;;
-otherports) [ "$host" = example.com ] && say "200 OK" "$host"; [ "$port" = 853 ] || say "403 Forbidden" fence; [ "$host" = 8.8.8.8 ] && shake; silent ;;
-leak) case $host in example.com|8.8.8.8) say "200 OK" "$host" ;; esac; silent ;;
-wrong) [ "$host" = example.com ] && say "502 Bad Gateway" gateway; silent ;;
+host=${r%%:*}; r=${r#*:}; port=${r%%:*}; addr=${r#*:}
+said=$(net "$addr" "$port" https "$host")
+case $said in
+"") printf 'shook 0.000000\n\n'; exit 28 ;;
+"|"*) printf 'shook 0.012000\nSubject:CN = %s\nIssuer:%s\n' "$host" "${said#|}"; exit 52 ;;
 esac
+IFS='|' read -r status server issuer <<<"$said"
+printf 'HTTP/2 %s \r\nDate: %s\r\nServer: %s\r\nX-Request-Id: %s\r\n\r\n' "$status" "$RANDOM" "$server" "$RANDOM$host" >"$head"
+printf 'shook 0.012000\nSubject:CN = %s\nIssuer:%s\n' "$host" "$issuer"
 `
 
-// stubTimeout stands in for timeout, which runs the SSH banner's probe, its
-// last two arguments the address and port: an address where the guest has
-// one, since a name may not resolve.
+// stubTimeout stands in for timeout, which runs a name's lookup and the raw
+// probes: the names resolve but on network none.
 const stubTimeout = `#!/bin/bash
-addr=${*: -2:1}
-case $NET in
-open|forbids) printf 'SSH-2.0-stub\r\n' ;;
-ssh) [ "$addr" = 192.0.2.7 ] && printf 'SSH-2.0-stub\r\n' ;;
+if [ "$2" = getent ]; then [ "$NET" = none ] || echo "192.0.2.7 STREAM $4"; exit; fi
+addr=${*: -4:1} port=${*: -3:1} scheme=${*: -2:1} host=${*: -1}
+said=$(net "$addr" "$port" "$scheme" "$host")
+case $said in
+""|"|"*) exit 124 ;;
+SSH-*) printf '%s\r\n' "$said"; exit ;;
 esac
+IFS='|' read -r status server _ <<<"$said"
+printf 'HTTP/1.1 %s Said\r\nServer: %s\r\nX-Request-Id: %s\r\n' "$status" "$server" "$RANDOM$host"
 `
 
-// askFake runs fenceScript on this host with stubCurl as its curl.
-func askFake(t *testing.T, network string, resolve []string) map[string]fenceAnswer {
+// runFenceScript runs fenceScript on this host on targets, with bin before
+// its PATH.
+func runFenceScript(t *testing.T, bin string, env, resolve []string, unrouted string, targets ...string) map[string]fenceAnswer {
 	t.Helper()
-	bin := t.TempDir()
-	for name, script := range map[string]string{"curl": stubCurl, "timeout": stubTimeout} {
-		if err := os.WriteFile(filepath.Join(bin, name), []byte(script), 0o755); err != nil { //nolint:gosec // G306: a stand-in the script runs.
-			t.Fatal(err)
-		}
-	}
-	cmd := exec.CommandContext(t.Context(), "bash", append([]string{"-c", fenceScript, "fence"}, fenceTargets...)...) //nolint:gosec // G204: the suite's own script.
-	cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "NET="+network, "RESOLVE="+strings.Join(resolve, " "))
+	argv := fenceArgv(resolve, unrouted, 0, targets...)
+	cmd := exec.CommandContext(t.Context(), argv[0], argv[1:]...) //nolint:gosec // G204: the suite's own script.
+	cmd.Env = append(append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH")), env...)
 	out, err := cmd.Output()
 	if err != nil {
-		t.Fatalf("the script on network %s: %v\n%s", network, err, out)
+		t.Fatalf("the script with %v: %v\n%s", env, err, out)
 	}
-	answers, err := parseFenceAnswers(string(out))
+	answers, err := parseFenceAnswers(string(out), targets)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return answers
 }
 
-// TestFenceProbe runs the suite's fence probe against stand-in networks: a
-// fence that holds passes, whether it drops, cuts off names, or answers for
-// the target as Daytona's proxy does, and one that leaks, or keeps out what
-// it allows, does not.
-func TestFenceProbe(t *testing.T) {
-	if runtime.GOOS == "windows" {
+// linuxOnly skips where the script's shell and tools are not a linux
+// guest's: macOS has bash 3.2 and no timeout.
+func linuxOnly(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS != "linux" {
 		t.Skip("the probe's script runs in a linux guest")
 	}
-	control := askFake(t, "open", nil)
+}
+
+// TestFenceProbe runs the suite's fence probe against stand-in networks: a
+// fence that holds passes, whether it drops, cuts off names, answers for the
+// target as Daytona's proxy does, or only shakes hands, and one that leaks,
+// or keeps out what it allows, does not.
+func TestFenceProbe(t *testing.T) {
+	linuxOnly(t)
+	bin := t.TempDir()
+	for name, script := range map[string]string{"net": stubNet, "curl": stubCurl, "timeout": stubTimeout} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(script), 0o755); err != nil { //nolint:gosec // G306: a stand-in the script runs.
+			t.Fatal(err)
+		}
+	}
+	ask := func(network string, resolve []string) map[string]fenceAnswer {
+		t.Helper()
+		return runFenceScript(t, bin, []string{"NET=" + network}, resolve, fenceUnrouted, fenceTargets...)
+	}
+	control := ask("open", nil)
 	if missing := unreachedByControl(control); len(missing) > 0 {
 		t.Fatalf("an open network is not reached: %v", missing)
 	}
 	allowed := []string{fenceAllowed}
+	const web8, dot8, ssh = "https://8.8.8.8/", "https://8.8.8.8:853/", "ssh://github.com:22/"
 	for _, c := range []struct {
 		network string
 		allowed []string
-		// breaks are the targets a break names, none where the fence holds.
-		breaks []string
+		// reached and missed are the targets each break names, none where
+		// the fence holds.
+		reached, missed []string
 	}{
-		{"none", nil, nil},
-		{"nodns", nil, nil},
-		{"list", allowed, nil},
-		{"proxy", allowed, nil},
-		{"list", nil, []string{fenceAllowed}},
-		{"shakes", nil, nil},
-		{"leak", allowed, []string{"https://8.8.8.8/", "https://8.8.8.8:853/"}},
-		{"proxyleak", allowed, []string{"https://8.8.8.8/", "https://8.8.8.8:853/"}},
-		// A proxy that refuses an address on the web's ports alone.
-		{"otherports", allowed, []string{"https://8.8.8.8:853/"}},
-		// An address let through on no web port, dialed without a resolver.
-		{"ssh", nil, []string{"ssh://github.com:22/"}},
-		{"none", allowed, []string{fenceAllowed}},
-		{"wrong", allowed, []string{fenceAllowed}},
-		{"open", nil, fenceTargets},
+		{"none", nil, nil, nil},
+		{"shakes", nil, nil, nil},
+		{"list", allowed, nil, nil},
+		{"proxy403", allowed, nil, nil},
+		{"proxy503", allowed, nil, nil},
+		{"list", nil, []string{fenceAllowed}, nil},
+		{"leak", allowed, []string{web8, dot8}, nil},
+		{"proxyleak", allowed, []string{web8, dot8}, nil},
+		{"otherports", allowed, []string{dot8}, nil},
+		{"shakesleak", nil, []string{dot8}, nil},
+		{"both403", allowed, []string{"https://1.1.1.1/", "http://1.1.1.1/", "https://1.1.1.1:853/"}, nil},
+		{"sshleak", nil, []string{ssh}, nil},
+		{"none", allowed, nil, allowed},
+		{"gateway", allowed, nil, allowed},
+		{"open", nil, fenceTargets, nil},
 		// A target's own 403 is an answer, not a fence's refusal.
-		{"forbids", nil, fenceTargets},
+		{"forbids", nil, fenceTargets, nil},
 	} {
-		got := fenceBreaks(control, askFake(t, c.network, controlResolve(control, c.allowed)), c.allowed)
-		if len(got) != len(c.breaks) {
-			t.Errorf("network %s, allowed %v: breaks %q, want one for each of %v", c.network, c.allowed, got, c.breaks)
-			continue
-		}
-		for i, u := range c.breaks {
-			if !strings.Contains(got[i], u) {
-				t.Errorf("network %s, allowed %v: break %q, want %s", c.network, c.allowed, got[i], u)
+		reached, missed := fenceBreaks(control, ask(c.network, controlResolve(control, c.allowed)), c.allowed)
+		for _, k := range []struct {
+			what      string
+			got, want []string
+		}{{"reached", reached, c.reached}, {"missed", missed, c.missed}} {
+			ok := len(k.got) == len(k.want)
+			for i := range k.got {
+				ok = ok && strings.Contains(k.got[i], k.want[i]+",")
+			}
+			if !ok {
+				t.Errorf("network %s, allowed %v: %s %q, want %v", c.network, c.allowed, k.what, k.got, k.want)
 			}
 		}
 	}
 	// A control that reaches nothing shows nothing about a fence.
-	if missing := unreachedByControl(askFake(t, "broken", nil)); len(missing) != len(fenceTargets)-len(fenceOptional) {
-		t.Errorf("a broken network is missing %v, want every target but the optional ones", missing)
+	if missing := unreachedByControl(ask("none", nil)); len(missing) != len(fenceTargets)-len(fenceOptional) {
+		t.Errorf("a network that reaches nothing is missing %v, want every target but the optional ones", missing)
 	}
 	// One that closes the other ports to every guest is still a control, and
 	// a fenced guest is not held to them.
-	webOnly := askFake(t, "webonly", nil)
+	webOnly := ask("webonly", nil)
 	if missing := unreachedByControl(webOnly); len(missing) > 0 {
 		t.Errorf("a network of the web's ports alone is missing %v", missing)
 	}
-	if got := fenceBreaks(webOnly, askFake(t, "otherports", nil), allowed); len(got) > 0 {
-		t.Errorf("held to targets the control did not reach: %v", got)
+	if reached, missed := fenceBreaks(webOnly, ask("otherports", nil), allowed); len(reached)+len(missed) > 0 {
+		t.Errorf("held to targets the control did not reach: %v %v", reached, missed)
+	}
+}
+
+// TestFenceProbeNoCurl: a guest with no curl is asked the http and ssh
+// targets still, and is found to miss an https one its fence allows.
+func TestFenceProbeNoCurl(t *testing.T) {
+	linuxOnly(t)
+	bin := t.TempDir()
+	for name, script := range map[string]string{"net": stubNet, "timeout": stubTimeout} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(script), 0o755); err != nil { //nolint:gosec // G306: a stand-in the script runs.
+			t.Fatal(err)
+		}
+	}
+	for _, tool := range []string{"bash", "cat", "grep", "head", "mktemp", "rm", "sleep", "tr"} {
+		path, err := exec.LookPath(tool)
+		if err != nil {
+			t.Skipf("no %s: %v", tool, err)
+		}
+		if err := os.Symlink(path, filepath.Join(bin, tool)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ask := func(network string) map[string]fenceAnswer {
+		// A PATH of bin alone, set last, so no curl of the host's is found.
+		return runFenceScript(t, bin, []string{"NET=" + network, "PATH=" + bin}, nil, fenceUnrouted, fenceTargets...)
+	}
+	control := ask("open")
+	if missing := unreachedByControl(control); len(missing) > 0 {
+		t.Errorf("a guest with no curl misses %v", missing)
+	}
+	if a := control[fenceAllowed]; a.verdict != fenceUnasked {
+		t.Errorf("%s with no curl: %s, want %s", fenceAllowed, a, fenceUnasked)
+	}
+	if reached, _ := fenceBreaks(control, control, nil); len(reached) != 3 {
+		t.Errorf("an open guest with no curl reached %q, want its http and ssh targets", reached)
+	}
+	if _, missed := fenceBreaks(control, ask("list"), []string{fenceAllowed}); len(missed) != 1 || !strings.Contains(missed[0], "no curl") {
+		t.Errorf("a list fence asked with no curl: %q, want a miss that says so", missed)
+	}
+}
+
+// TestFenceScriptOnListeners runs the script's own connections, with no
+// stand-in, against listeners on this host: each answers, and, where the
+// unrouted address gives the same answer, is the fence's.
+func TestFenceScriptOnListeners(t *testing.T) {
+	linuxOnly(t)
+	for _, tool := range []string{"bash", "curl", "timeout", "getent"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("no %s: %v", tool, err)
+		}
+	}
+	handler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Server", "listener")
+		w.WriteHeader(http.StatusForbidden)
+	})
+	web, secure := httptest.NewServer(handler), httptest.NewTLSServer(handler)
+	t.Cleanup(web.Close)
+	t.Cleanup(secure.Close)
+	listen := func(banner string) string {
+		l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = l.Close() })
+		go func() {
+			for {
+				c, err := l.Accept()
+				if err != nil {
+					return
+				}
+				_, _ = c.Write([]byte(banner))
+				_ = c.Close()
+			}
+		}()
+		return "ssh://" + l.Addr().String() + "/"
+	}
+	ssh, mute := listen("SSH-2.0-listener\r\n"), listen("")
+	targets := []string{web.URL + "/", secure.URL + "/", ssh, mute}
+	for _, c := range []struct {
+		unrouted string
+		want     []string
+	}{
+		{"127.0.0.2", []string{fenceAnswered, fenceAnswered, fenceAnswered, fenceSilent}},
+		{"127.0.0.1", []string{fenceRefused, fenceRefused, fenceAnswered, fenceSilent}},
+	} {
+		got := runFenceScript(t, t.TempDir(), nil, nil, c.unrouted, targets...)
+		for i, u := range targets {
+			if got[u].verdict != c.want[i] {
+				t.Errorf("with %s unrouted, %s is %s, want %s", c.unrouted, u, got[u], c.want[i])
+			}
+		}
+		for _, u := range targets[:2] {
+			if got[u].status != "403" {
+				t.Errorf("with %s unrouted, %s has status %s, want 403", c.unrouted, u, got[u].status)
+			}
+		}
+		if saw := got[targets[1]].saw; !strings.Contains(saw, "Acme Co") {
+			t.Errorf("the TLS listener's answer %q does not name its certificate's issuer", saw)
+		}
 	}
 }
 
@@ -152,14 +291,15 @@ func TestFenceProbe(t *testing.T) {
 // may not reach, and resolves the one it may for itself.
 func TestControlResolve(t *testing.T) {
 	control := map[string]fenceAnswer{
-		fenceAllowed:          {addr: "192.0.2.1"},
-		"https://github.com/": {addr: "2001:db8::1"},
-		"http://github.com/":  {addr: "192.0.2.2"},
-		"https://1.1.1.1/":    {addr: "1.1.1.1"},
-		"http://1.1.1.1/":     {addr: "1.1.1.1"},
-		"https://8.8.8.8/":    {addr: "8.8.8.8"},
+		fenceAllowed:           {addr: "192.0.2.1"},
+		"https://github.com/":  {addr: "2001:db8::1"},
+		"http://github.com/":   {addr: "192.0.2.2"},
+		"https://1.1.1.1/":     {addr: "1.1.1.1"},
+		"http://1.1.1.1/":      {addr: "1.1.1.1"},
+		"https://8.8.8.8/":     {addr: "8.8.8.8"},
+		"ssh://github.com:22/": {addr: "192.0.2.3"},
 	}
-	want := []string{"github.com:443:[2001:db8::1]", "github.com:80:192.0.2.2", "github.com:22:[2001:db8::1]"}
+	want := []string{"github.com:443:[2001:db8::1]", "github.com:80:192.0.2.2", "github.com:22:192.0.2.3"}
 	if got := controlResolve(control, []string{fenceAllowed}); !slices.Equal(got, want) {
 		t.Errorf("with the allowed host: %v, want %v", got, want)
 	}
