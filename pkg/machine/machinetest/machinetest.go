@@ -51,7 +51,9 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -2496,6 +2498,42 @@ for r in $(awk '$1 == "nameserver" {print $2}' /etc/resolv.conf) 8.8.8.8 1.1.1.1
 done
 exit $open
 `
+
+// probeResolves are curl --resolve entries, HOST:PORT:ADDR, for each URL's
+// host as this process resolves it (an IPv4 address), for a member that
+// resolves no name. A URL whose host is an address needs none. A host that
+// does not resolve here, or to no IPv4 address, fails the case: its probe
+// would fail on the member's missing resolver and pass, proving nothing.
+func probeResolves(ctx context.Context, t *testing.T, urls ...string) []string {
+	t.Helper()
+	var entries []string
+	for _, raw := range urls {
+		if raw == "" {
+			continue
+		}
+		u, err := url.Parse(raw)
+		if err != nil {
+			t.Fatalf("a member's probe of %q: %v", raw, err)
+		}
+		if net.ParseIP(u.Hostname()) != nil {
+			continue
+		}
+		port := u.Port()
+		if port == "" {
+			port = map[string]string{"http": "80", "https": "443"}[u.Scheme]
+		}
+		addrs, err := net.DefaultResolver.LookupHost(ctx, u.Hostname())
+		if err != nil {
+			t.Fatalf("resolve %s, which a member that resolves nothing is probed at: %v", u.Hostname(), err)
+		}
+		i := slices.IndexFunc(addrs, func(a string) bool { ip := net.ParseIP(a); return ip != nil && ip.To4() != nil })
+		if i < 0 {
+			t.Fatalf("%s, which a member that resolves nothing is probed at, has no IPv4 address: %v", u.Hostname(), addrs)
+		}
+		entries = append(entries, u.Hostname()+":"+port+":"+addrs[i])
+	}
+	return entries
+}
 
 // removed is c as it judges a URL with its token removed.
 func (c Config) removed() Config {
