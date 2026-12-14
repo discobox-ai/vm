@@ -229,13 +229,25 @@ func fenceArgv(resolve []string, unrouted string, settle int, targets ...string)
 }
 
 // askFenceTargets runs fenceScript in a guest, for at most timeout, and logs
-// what it says beside its answers.
+// what it says beside its answers. It runs again where the provider could
+// not serve it for a moment, as the script changes nothing.
 func askFenceTargets(ctx context.Context, t *testing.T, m machine.Machine, resolve []string, timeout time.Duration) (map[string]fenceAnswer, error) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	var stdout, stderr bytes.Buffer
 	code, err := machine.Run(ctx, m, machine.ExecRequest{Argv: fenceArgv(resolve, fenceUnrouted, fenceSettle, fenceTargets...)}, nil, &stdout, &stderr)
+	for errors.Is(err, machine.ErrUnavailable) || errors.Is(err, machine.ErrUnreachable) {
+		t.Logf("the fence's probe is asked again: %v", err)
+		select {
+		case <-ctx.Done():
+			return nil, fmt.Errorf("ask the fence's targets: %w", err)
+		case <-time.After(time.Second):
+		}
+		stdout.Reset()
+		stderr.Reset()
+		code, err = machine.Run(ctx, m, machine.ExecRequest{Argv: fenceArgv(resolve, fenceUnrouted, fenceSettle, fenceTargets...)}, nil, &stdout, &stderr)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("ask the fence's targets: %w\n%s", err, stderr.String())
 	}
@@ -275,7 +287,12 @@ func parseFenceAnswers(out string, targets []string) (map[string]fenceAnswer, er
 // (unreachedByControl).
 func fenceControl(ctx context.Context, t *testing.T, m machine.Machine, timeout time.Duration) (map[string]fenceAnswer, error) {
 	t.Helper()
-	resolve := probeResolves(ctx, t, fenceTargets...)
+	resolve, err := probeResolves(ctx, fenceTargets...)
+	if err != nil {
+		// This process may reach the provider through a proxy alone. A guest
+		// that has no resolver either reaches too little, and says so.
+		t.Logf("the fence's targets are left to the guest's resolver: %v", err)
+	}
 	control := map[string]fenceAnswer{}
 	deadline := time.Now().Add(time.Minute)
 	for asks := 1; ; asks++ {
@@ -328,23 +345,29 @@ func holdsFence(ctx context.Context, t *testing.T, m machine.Machine, control ma
 // fence itself, whose probe may be lost on the way. So a retry may forgive a
 // lost answer, never a reach: a target that merely stops answering was
 // reached, as past a fence that takes effect late. Nor is a bare handshake
-// forgiven where control reached the target (fenceUndecided).
+// forgiven where control reached the target (fenceUndecided), though a
+// refusal lost right after its handshake looks the same: that failure is
+// cured by a rerun, and a leak passed is not seen again.
 func judgeFence(ask func() (map[string]fenceAnswer, error), control map[string]fenceAnswer, allowed []string, wait time.Duration, logf func(string, ...any)) error {
 	// past is each answer taken for a target's own, by target, and fences
 	// each the fence gave on its port. first is the ask a target's first
 	// unexplained answer came in.
 	past, fences, first := map[string][]fenceAnswer{}, map[string][]string{}, map[string]int{}
 	deadline := time.Now().Add(wait)
+	var leaks []string
 	for asks := 1; ; asks++ {
 		answers, err := ask()
 		if err != nil {
-			return err
+			if len(leaks) == 0 {
+				return err
+			}
+			return fmt.Errorf("%w\nbefore it, the guest:\n%s", err, strings.Join(leaks, "\n"))
 		}
 		reached, missed := fenceBreaks(control, answers, allowed)
 		for u := range reached {
 			past[u] = append(past[u], answers[u])
 		}
-		var leaks []string
+		leaks = nil
 		waiting := asks < fenceAsks
 		for _, u := range fenceTargets {
 			fences[u] = append(fences[u], strings.Split(answers[u].fence, " | ")...)
