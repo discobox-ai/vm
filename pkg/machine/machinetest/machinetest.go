@@ -403,7 +403,7 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 	// marker.
 	var committed machine.Instance
 	wrote := false
-	t.Run("boot-write-commit", func(t *testing.T) {
+	ran := t.Run("boot-write-commit", func(t *testing.T) {
 		inst := create(t, start)
 		if start.From == nil {
 			guestOS = inst.GuestOS
@@ -461,6 +461,9 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 		wrote = true
 	})
 	if !wrote {
+		if ran {
+			t.Fatal("boot-write-commit did not run, and every later case needs it: name it in -run too")
+		}
 		t.FailNow()
 	}
 	// copied is a VM of the committed one, where the driver commits, and of
@@ -705,7 +708,8 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 	// stops; and, from inside a linux guest that is a machine of its own, it
 	// holds: the guest reaches the host it allows and no other target
 	// (fenceTargets), each of which an unfenced guest reached first, so it is
-	// the fence that stopped it. A driver refuses each fence it does not hold.
+	// the fence that stopped it. One whose fence shakes hands for a target and
+	// sends nothing more fails, as that shows no refusal. A driver refuses each fence it does not hold.
 	t.Run("a-fenced-instance", func(t *testing.T) {
 		// control is what an unfenced guest of the same start reaches, nil
 		// where the suite does not look from inside one.
@@ -715,22 +719,17 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 		case !holds:
 		case cfg.HostGuest != "":
 			t.Logf("the fence is not asked from inside the guest: %s", cfg.HostGuest)
-		case guestOS != "" && guestOS != machine.Linux:
+		case guestOS != machine.Linux:
 			t.Logf("the fence is not asked from inside a %s guest", guestOS)
 		default:
-			// guestOS is empty where this case runs alone.
 			inst := create(t, start)
-			if inst.GuestOS == machine.Linux {
-				m := boot(t, inst)
-				var err error
-				if control, err = fenceControl(ctx, t, m, cfg.Timeout); err != nil {
-					// The fence as the driver reports it is still checked.
-					t.Errorf("the fence is not asked from inside the guest: %v", err)
-				}
-				shutdown(t, m)
-			} else {
-				t.Logf("the fence is not asked from inside a %s guest", inst.GuestOS)
+			m := boot(t, inst)
+			var err error
+			if control, err = fenceControl(ctx, t, m, cfg.Timeout); err != nil {
+				// The fence as the driver reports it is still checked.
+				t.Errorf("the fence is not asked from inside the guest: %v", err)
 			}
+			shutdown(t, m)
 			remove(t, driver, inst)
 		}
 		held := 0
