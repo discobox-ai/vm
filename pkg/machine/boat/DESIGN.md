@@ -44,6 +44,8 @@ copy-of-a-copy ones included, and nothing left behind.
   ANDed (one label that differs lists nothing), and a fork takes the
   labels it is given and none of its source's, so a commit's fork carries
   its own token and the labels the driver copies from the old sandbox.
+  A commit's fork has one more, `ai.discobox.vm.fork-of`, the sandbox it
+  was forked from, so a fence set during a commit reaches it.
 - **`ttlSeconds` is null**, so Boat never stops a VM on its own. A free
   trial refuses that (400 `trial_auto_stop_required`, seen on Boat), so
   the driver asks again with two hours, the most a trial takes, and sends

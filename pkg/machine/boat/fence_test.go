@@ -1077,3 +1077,58 @@ func TestSetEgressWaitsOutAStop(t *testing.T) {
 		t.Fatalf("SetEgress of a VM stopping: %v", err)
 	}
 }
+
+// Of two commits of a VM at once, the one whose old sandbox the other deleted
+// finishes.
+func TestTheSlowerOfTwoCommitsFinishes(t *testing.T) {
+	if testing.Short() {
+		t.Skip("boots the fake's guests")
+	}
+	f, d := fencedDriver(t)
+	ctx := context.Background()
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "vm", Egress: &machine.Egress{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.onRead(func(s *fakeSandbox) int {
+		// The other commit's delete, as this one first reads the VM's fence.
+		if s.id == inst.ID {
+			s.deleted = time.Now()
+			return http.StatusNotFound
+		}
+		return 0
+	})
+	committed, err := d.Commit(ctx, inst)
+	if err != nil || committed.ID == inst.ID || committed.Egress == nil {
+		t.Fatalf("the slower commit gave %+v, %v; want its fork, fenced", committed, err)
+	}
+}
+
+// A command run through Attach waits for the fence of a VM another process
+// is starting.
+func TestACommandWaitsForTheFence(t *testing.T) {
+	if testing.Short() {
+		t.Skip("boots the fake's guests")
+	}
+	f, d := fencedDriver(t)
+	ctx := context.Background()
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "vm", Egress: &machine.Egress{}, Start: &machine.BootOptions{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	for _, s := range f.sandboxes {
+		s.net.stale, s.net.pendingReads = true, 2
+	}
+	f.mu.Unlock()
+	m, err := d.Attach(ctx, inst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, err := machine.Run(ctx, m, machine.ExecRequest{Argv: []string{"true"}}, nil, nil, nil); err != nil || code != 0 {
+		t.Fatalf("a command: exit %d, %v", code, err)
+	}
+	if n := f.netOf(inst.ID); n.stale {
+		t.Fatalf("a command ran with the fence not enforced: %+v", n)
+	}
+}

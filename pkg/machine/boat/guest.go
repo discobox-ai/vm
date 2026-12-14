@@ -163,6 +163,9 @@ type guestMachine struct {
 	ctx      context.Context
 	stop     context.CancelFunc
 	killed   atomic.Bool
+	// fenced is set once the sandbox's fence was read enforced, which the
+	// first command run in the guest waits for.
+	fenced atomic.Bool
 	// lost is why watch gave the sandbox up unread, where it did.
 	lost atomic.Pointer[error]
 	// last is the state watch last read, so a Kill that runs out of time
@@ -343,6 +346,14 @@ func (m *guestMachine) start(ctx context.Context, req machine.ExecRequest) (*ssh
 	case <-m.done:
 		return nil, fmt.Errorf("boat: %s is stopped: %w", m.name, machine.ErrNotRunning)
 	default:
+	}
+	// Another process may still be starting the VM, its fence not enforced
+	// yet (Start waits for it, Attach doesn't, so a VM can be stopped).
+	if !m.fenced.Load() {
+		if err := m.d.enforcedAsSaved(ctx, m.id); err != nil {
+			return nil, err
+		}
+		m.fenced.Store(true)
 	}
 	client, user, err := m.dial(ctx)
 	if err != nil {

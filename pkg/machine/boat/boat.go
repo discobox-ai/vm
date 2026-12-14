@@ -354,6 +354,7 @@ func (d *Driver) create(ctx context.Context, spec machine.InstanceSpec, size str
 		return d.read(ctx, sb.ID, spec.Name, policy)
 	}
 	m := newMachine(d, sb, spec.Name)
+	m.fenced.Store(true)
 	if err := m.ready(ctx); err != nil {
 		return machine.Instance{}, err
 	}
@@ -794,6 +795,7 @@ func (d *Driver) Start(ctx context.Context, inst machine.Instance, opts machine.
 		return fail(err)
 	}
 	m := newMachine(d, sb, inst.Name)
+	m.fenced.Store(true)
 	if err := m.ready(ctx); err != nil {
 		return fail(err)
 	}
@@ -945,7 +947,7 @@ func (d *Driver) Commit(ctx context.Context, inst machine.Instance) (machine.Ins
 	// The fork becomes the VM once the old sandbox goes, so it must hold
 	// the VM's fence first: read both, and keep the old one where they
 	// differ.
-	fence, err := d.sameFence(ctx, old.ID, id)
+	fence, err := d.forkFence(ctx, inst.Name, old.ID, id)
 	if err != nil {
 		return undo(err)
 	}
@@ -966,7 +968,7 @@ func (d *Driver) Commit(ctx context.Context, inst machine.Instance) (machine.Ins
 	}
 	others = slices.DeleteFunc(others, func(sb sandbox) bool { return sb.ID == old.ID })
 	if next, ok := d.vms(others)[inst.Name]; ok && next.ID != id {
-		if _, err := d.sameFence(ctx, old.ID, next.ID); err != nil {
+		if _, err := d.forkFence(ctx, inst.Name, old.ID, next.ID); err != nil {
 			return undo(fmt.Errorf("another commit's fork would be the VM: %w", err))
 		}
 	}
@@ -1006,6 +1008,30 @@ func (d *Driver) Commit(ctx context.Context, inst machine.Instance) (machine.Ins
 		return machine.Instance{}, fmt.Errorf("boat: commit %s: it is committed, as sandbox %s: %w", inst.Name, vm.ID, err)
 	}
 	return committed, nil
+}
+
+// forkFence is the fence of the VM called name, whose sandbox is old, where
+// its fork holds it too (sameFence). Another commit of the VM may have
+// deleted old, having checked the fork it left, and then the fork is held to
+// another of the VM's sandboxes.
+func (d *Driver) forkFence(ctx context.Context, name, old, fork string) (*machine.Egress, error) {
+	fence, err := d.sameFence(ctx, old, fork)
+	if !isNotFound(err) {
+		return fence, err
+	}
+	if _, gone := d.api.sandbox(ctx, old); !isNotFound(gone) {
+		return nil, err
+	}
+	all, err := d.listed(ctx, d.poolLabels(name))
+	if err != nil {
+		return nil, err
+	}
+	for _, sb := range all {
+		if sb.ID != old && sb.ID != fork {
+			return d.sameFence(ctx, sb.ID, fork)
+		}
+	}
+	return d.sameFence(ctx, fork, fork)
 }
 
 // sameFenceLimit bounds sameFence's wait for two sandboxes to hold one fence.
