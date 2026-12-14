@@ -215,15 +215,22 @@ func (m *guestMachine) dialFor(ctx context.Context, evenStopped bool) (*ssh.Clie
 	if err != nil {
 		return nil, "", err
 	}
+	m.reached(nt)
+	return client, nt.user, nil
+}
+
+// reached keeps the target a dial got through to. It is held to the one kept
+// now, not the dial's first, as another operation may have kept an earlier
+// boot's meanwhile.
+func (m *guestMachine) reached(nt sshTarget) {
 	m.mu.Lock()
-	if t != nil && !bytes.Equal(t.host.Marshal(), nt.host.Marshal()) {
+	defer m.mu.Unlock()
+	if m.target != nil && !bytes.Equal(m.target.host.Marshal(), nt.host.Marshal()) {
 		// Boat makes a host key at each resume: this is another boot, whose
 		// fence may not be enforced yet.
 		m.fenced.Store(false)
 	}
 	m.target = &nt
-	m.mu.Unlock()
-	return client, nt.user, nil
 }
 
 // processKillLimit bounds a kill of one process (killProcess).
@@ -358,10 +365,18 @@ func (m *guestMachine) awaitFence(ctx context.Context) error {
 	if m.fenced.Load() {
 		return nil
 	}
+	m.mu.Lock()
+	t := m.target
+	m.mu.Unlock()
 	err := m.d.enforcedAsSaved(ctx, m.id)
 	switch {
 	case err == nil:
-		m.fenced.Store(true)
+		// Another operation may have found the next boot meanwhile.
+		m.mu.Lock()
+		if m.target == t {
+			m.fenced.Store(true)
+		}
+		m.mu.Unlock()
 	case !lasting(err):
 		err = fmt.Errorf("%w: %w", machine.ErrUnreachable, err)
 	}

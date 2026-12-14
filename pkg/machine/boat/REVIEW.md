@@ -84,6 +84,11 @@
   list without it would read as the VM gone, and one with it as unfenced,
   or fenced as it is not. `disco-vm rm` finds its VM by such a read, so
   that VM is removed on Boat, or its mode set to one Boat documents there.
+- **A wait added to a command is a wait in `Shutdown` too.** The driver's
+  own flush runs through `guestMachine.start`, and once waited for a fence
+  that was never enforced, so the stop was forced with nothing flushed (PR
+  #304 review; `TestAHeldHandleWaitsForTheNextBootsFence`). The driver's own
+  commands go through `ownCommands`.
 - **No fence is the environment's policy, never a demand for open.** A
   sandbox sent no policy, or `environment`, follows its environment's,
   which may limit it: the read-back for no fence accepts any policy that

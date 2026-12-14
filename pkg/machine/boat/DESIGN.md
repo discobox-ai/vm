@@ -127,6 +127,11 @@ copy-of-a-copy ones included, and nothing left behind.
   provider's default: a sandbox with no policy of its own follows its
   environment's (Boat's `source`), which may limit it, and reads
   unfenced, since a VM's fence is its spec's.
+- **The first command of each boot waits for the fence**, through any handle,
+  as does `Service` before it gives a URL: `Attach` returns a VM another
+  process may still be starting. A command whose wait runs out is
+  `ErrUnreachable`, since nothing ran. The flush before a stop skips the
+  wait, so a VM whose fence can't be read still stops in order.
 - **A copy's guest is expected to run before its fence is enforced, for
   about a second.** Boat starts a fork as it makes it and its host applies
   the policy after (`pending`, then `enforced`); the driver waits for
@@ -135,8 +140,9 @@ copy-of-a-copy ones included, and nothing left behind.
   no policy keeps its source's, which is expected to be enforced from the
   start; a copy whose spec loosens or changes the fence would have the
   window. Neither is measured on Boat. A read of a VM's fence is one more
-  call per VM (`GET .../network`); a listing leaves out a VM deleted
-  before that read.
+  call per VM (`GET .../network`), eight at a time; a listing leaves out a
+  VM deleted before that read, and fails where one can't be read, with
+  `networkControls` off too, since Boat keeps a fence set before.
 - **No pause or install yet.** Each is refused (`ErrUnsupported`) and the
   conformance suite skips it.
 

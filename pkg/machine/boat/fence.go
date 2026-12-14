@@ -255,6 +255,8 @@ func (d *Driver) SetEgress(ctx context.Context, inst machine.Instance, egress ma
 		sb, err = d.steady(ctx, sb)
 	}
 	switch {
+	case isNotFound(err):
+		return machine.Egress{}, fmt.Errorf("boat: fence %s: its sandbox went: %w: %w", inst.Name, machine.ErrNotFound, err)
 	case err != nil:
 		return machine.Egress{}, err
 	case sb.ID != inst.ID:
@@ -281,9 +283,10 @@ func (d *Driver) SetEgress(ctx context.Context, inst machine.Instance, egress ma
 }
 
 // putFence saves the fence on sandbox sb once it is neither starting nor
-// stopping, again where it began to since it was read (409). One that failed
-// may not take it, which is no error: a commit never leaves one the VM
-// (heirsFence), and a start of the VM itself holds it to what Boat has saved.
+// stopping, again where it began to since it was read (409), and where Boat
+// could not take it for a moment, as a repeat changes nothing. One that
+// failed may not take it, whatever Boat refuses it with, which is no error: a
+// commit never leaves one the VM (heirsFence), and the VM's own is read back.
 func (d *Driver) putFence(ctx context.Context, sb sandbox, egress machine.Egress) error {
 	deadline := time.Now().Add(fenceLimit)
 	for {
@@ -294,9 +297,9 @@ func (d *Driver) putFence(ctx context.Context, sb sandbox, egress machine.Egress
 		}
 		_, err = d.api.setNetwork(ctx, sb.ID, *policyOf(&egress))
 		switch {
-		case failed && isConflict(err):
+		case err == nil, failed && lasting(err) && !isNotFound(err):
 			return nil
-		case !isConflict(err) || time.Now().After(deadline):
+		case lasting(err) && !isConflict(err) || time.Now().After(deadline):
 			return err
 		}
 		select {
@@ -304,7 +307,11 @@ func (d *Driver) putFence(ctx context.Context, sb sandbox, egress machine.Egress
 			return err
 		case <-time.After(d.poll):
 		}
-		if sb, err = d.api.sandbox(ctx, sb.ID); err != nil {
+		next, err := d.api.sandbox(ctx, sb.ID)
+		switch {
+		case err == nil:
+			sb = next
+		case lasting(err):
 			return err
 		}
 	}
