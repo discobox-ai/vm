@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -119,6 +118,7 @@ routed() {
 	return 1
 }
 for ((i = 0; i < SETTLE; i++)); do ! routed || break; sleep 1; done
+routed || echo "the guest has no default route" >&2
 # split sets scheme, host and port from a target.
 split() {
 	local hp=${1#*://}; hp=${hp%/}; scheme=${1%%:*}; host=${hp%:*}; port=${hp##*:}
@@ -201,7 +201,7 @@ for u in "$@"; do
 	for k in addr name; do
 		f=$(cat "$dir/fence-$k-$scheme:$port.saw" 2>/dev/null)
 		[ -n "$f" ] || continue
-		case "$fence" in *"$f"*) ;; *) fence="$fence${fence:+ | }$f" ;; esac
+		case " | $fence | " in *" | $f | "*) ;; *) fence="$fence${fence:+ | }$f" ;; esac
 		case $f in
 		"a TLS handshake alone, certificate of ?") ;;
 		"$saw") case $f in "a TLS handshake alone"*) verdict=undecided ;; *) verdict=refused ;; esac ;;
@@ -226,8 +226,10 @@ func fenceArgv(resolve []string, unrouted string, settle int, targets ...string)
 	}, targets...)
 }
 
-// askFenceTargets runs fenceScript in a guest, for at most timeout.
-func askFenceTargets(ctx context.Context, m machine.Machine, resolve []string, timeout time.Duration) (map[string]fenceAnswer, error) {
+// askFenceTargets runs fenceScript in a guest, for at most timeout, and logs
+// what it says beside its answers.
+func askFenceTargets(ctx context.Context, t *testing.T, m machine.Machine, resolve []string, timeout time.Duration) (map[string]fenceAnswer, error) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	var stdout, stderr bytes.Buffer
@@ -237,6 +239,9 @@ func askFenceTargets(ctx context.Context, m machine.Machine, resolve []string, t
 	}
 	if code != 0 {
 		return nil, fmt.Errorf("ask the fence's targets: exit %d\n%s%s", code, stdout.String(), stderr.String())
+	}
+	if said := strings.TrimSpace(stderr.String()); said != "" {
+		t.Logf("the fence's probe: %s", said)
 	}
 	return parseFenceAnswers(stdout.String(), fenceTargets)
 }
@@ -263,18 +268,18 @@ func parseFenceAnswers(out string, targets []string) (map[string]fenceAnswer, er
 // judged against, its names at the addresses this process resolves them to,
 // as a guest may have no resolver (libkrun's, on a host whose own is on its
 // loopback). It keeps the best answer of a few asks, over a minute: a request
-// lost on the way is no fence. It fails t where a target but an optional one,
-// or one a guest without curl cannot ask, is not reached, since a fenced
-// guest's silence there would show nothing.
-func fenceControl(ctx context.Context, t *testing.T, m machine.Machine, timeout time.Duration) map[string]fenceAnswer {
+// lost on the way is no fence. It is an error where
+// the guest reaches too little for a fenced one's silence to show anything
+// (unreachedByControl).
+func fenceControl(ctx context.Context, t *testing.T, m machine.Machine, timeout time.Duration) (map[string]fenceAnswer, error) {
 	t.Helper()
 	resolve := probeResolves(ctx, t, fenceTargets...)
 	control := map[string]fenceAnswer{}
 	deadline := time.Now().Add(time.Minute)
 	for asks := 1; ; asks++ {
-		answers, err := askFenceTargets(ctx, m, resolve, timeout)
+		answers, err := askFenceTargets(ctx, t, m, resolve, timeout)
 		if err != nil {
-			t.Fatalf("an unfenced guest: %v", err)
+			return nil, fmt.Errorf("an unfenced guest: %w", err)
 		}
 		for u, a := range answers {
 			if reachedByControl(u, a) || !reachedByControl(u, control[u]) {
@@ -282,23 +287,24 @@ func fenceControl(ctx context.Context, t *testing.T, m machine.Machine, timeout 
 			}
 		}
 		missing := unreachedByControl(control)
-		all := !slices.ContainsFunc(fenceOptional, func(u string) bool { return control[u].verdict == fenceSilent })
+		all := !slices.ContainsFunc(fenceTargets, func(u string) bool { return control[u].verdict == fenceSilent })
 		if len(missing) == 0 && (all || asks >= fenceAsks) {
 			for _, u := range fenceTargets {
 				if a := control[u]; a.verdict != fenceAnswered {
 					t.Logf("a fenced guest's silence shows nothing at %s, which an unfenced guest does not reach: %s", u, a)
 				}
 			}
-			return control
+			return control, nil
 		}
 		if len(missing) > 0 && time.Now().After(deadline) {
-			t.Fatalf("an unfenced guest does not reach what the fenced ones are asked to, so their silence would show nothing:\n%s", strings.Join(missing, "\n"))
+			return nil, fmt.Errorf("an unfenced guest does not reach what the fenced ones are asked to, so their silence would show nothing:\n%s", strings.Join(missing, "\n"))
 		}
 	}
 }
 
-// fenceAsks is how often an optional target is asked of the control, and one
-// reached past a fence is before it is judged.
+// fenceAsks is how often a guest is asked before it is judged: the control
+// where a target is silent, and a fenced guest always, as one ask may lose an
+// answer, or come before the guest's network is up.
 const fenceAsks = 3
 
 // holdsFence fails t unless a fenced guest reaches the targets its fence
@@ -306,52 +312,55 @@ const fenceAsks = 3
 func holdsFence(ctx context.Context, t *testing.T, m machine.Machine, control map[string]fenceAnswer, allowed []string, timeout time.Duration) {
 	t.Helper()
 	ask := func() (map[string]fenceAnswer, error) {
-		return askFenceTargets(ctx, m, controlResolve(control, allowed), timeout)
+		return askFenceTargets(ctx, t, m, controlResolve(control, allowed), timeout)
 	}
 	if err := judgeFence(ask, control, allowed, time.Minute, t.Logf); err != nil {
 		t.Fatalf("a guest fenced to %q:\n%v", allowed, err)
 	}
 }
 
-// judgeFence asks a fenced guest, and is an error unless it reaches the
-// targets its fence allows and no other. A target allowed and not reached is
-// asked again for wait. One reached past the fence is an error, unless its
-// answer turns out to be the fence's own, whose probe may have been lost on
-// the way: a later ask that gets that answer from the fence says so. A
-// target that merely stops answering was reached, as past a fence that
-// takes effect late.
+// judgeFence asks a fenced guest fenceAsks times or more, and is an error
+// unless it reaches the targets its fence allows and no other. A target
+// allowed and not reached is asked again for wait. An answer past the fence
+// is the target's unless any ask, before or after, got the same from the
+// fence itself, whose probe may be lost on the way. A target that merely
+// stops answering was reached, as past a fence that takes effect late.
 func judgeFence(ask func() (map[string]fenceAnswer, error), control map[string]fenceAnswer, allowed []string, wait time.Duration, logf func(string, ...any)) error {
-	open := map[string]fenceAnswer{}
-	since := 0
-	for deadline := time.Now().Add(wait); ; {
+	// past is each answer taken for a target's own, by target, and fences
+	// each the fence gave on its port. first is the ask a target's first
+	// unexplained answer came in.
+	past, fences, first := map[string][]fenceAnswer{}, map[string][]string{}, map[string]int{}
+	deadline := time.Now().Add(wait)
+	for asks := 1; ; asks++ {
 		answers, err := ask()
 		if err != nil {
 			return err
 		}
-		for u, a := range open {
-			if a.isFences(answers[u].fence) {
-				logf("a guest fenced to %q: %s: the answer taken for its own is the fence's: %s", allowed, u, a)
-				delete(open, u)
-			}
-		}
 		reached, missed := fenceBreaks(control, answers, allowed)
-		if len(reached)+len(open) > 0 {
-			since++
-		} else {
-			since = 0
-		}
 		for u := range reached {
-			if _, ok := open[u]; !ok {
-				open[u] = answers[u]
+			past[u] = append(past[u], answers[u])
+		}
+		var leaks []string
+		waiting := asks < fenceAsks
+		for _, u := range fenceTargets {
+			fences[u] = append(fences[u], strings.Split(answers[u].fence, " | ")...)
+			i := slices.IndexFunc(past[u], func(a fenceAnswer) bool {
+				return a.saw == fenceBareUnknown || !slices.Contains(fences[u], a.saw)
+			})
+			if i < 0 {
+				delete(first, u)
+				continue
 			}
+			if _, ok := first[u]; !ok {
+				first[u] = asks
+			}
+			waiting = waiting || asks-first[u] < fenceAsks-1
+			leaks = append(leaks, fmt.Sprintf("reached %s, which the fence does not allow: %s", u, past[u][i]))
 		}
 		switch {
-		case len(open) > 0 && since >= fenceAsks:
-			for u, a := range open {
-				reached[u] = fmt.Sprintf("reached %s, which the fence does not allow: %s", u, a)
-			}
-			return errors.New(strings.Join(append(slices.Sorted(maps.Values(reached)), missed...), "\n"))
-		case len(open) > 0:
+		case waiting:
+		case len(leaks) > 0:
+			return errors.New(strings.Join(append(leaks, missed...), "\n"))
 		case len(missed) == 0:
 			for _, u := range fenceTargets {
 				logf("a guest fenced to %q: %s: %s", allowed, u, answers[u])
@@ -363,11 +372,9 @@ func judgeFence(ask func() (map[string]fenceAnswer, error), control map[string]f
 	}
 }
 
-// isFences is whether what came back is one of the fence's own answers on
-// that port (a later ask's fence field).
-func (a fenceAnswer) isFences(fence string) bool {
-	return a.saw != "" && a.saw != "a TLS handshake alone, certificate of ?" && slices.Contains(strings.Split(fence, " | "), a.saw)
-}
+// fenceBareUnknown is a handshake with no response after it, whose
+// certificate curl does not name, which is never told for the fence's.
+const fenceBareUnknown = "a TLS handshake alone, certificate of ?"
 
 // reachedByControl is whether an unfenced guest's answer from u shows that u
 // is reached: the allowed host's with a response that is no error, as a fenced guest's is held
@@ -376,9 +383,21 @@ func reachedByControl(u string, a fenceAnswer) bool {
 	return a.verdict == fenceAnswered && (u != fenceAllowed || a.status >= "200" && a.status < "400")
 }
 
-// unreachedByControl are the targets an unfenced guest must reach and did
-// not, with what each saw.
+// unreachedByControl are the targets an unfenced guest did not reach, with
+// what each saw, where it reached too few: it must reach the allowed host,
+// unless it has no curl, and a host by name and one by address. One host that
+// does not answer for a while is no fault of the driver's.
 func unreachedByControl(control map[string]fenceAnswer) []string {
+	reachesOne := func(hosts ...string) bool {
+		return slices.ContainsFunc(fenceTargets, func(u string) bool {
+			return !slices.Contains(fenceOptional, u) && reachedByControl(u, control[u]) &&
+				slices.ContainsFunc(hosts, func(h string) bool { return strings.Contains(u, "://"+h+"/") })
+		})
+	}
+	allowed := control[fenceAllowed]
+	if (allowed.verdict == fenceUnasked || reachedByControl(fenceAllowed, allowed)) && reachesOne("github.com") && reachesOne("1.1.1.1", "8.8.8.8") {
+		return nil
+	}
 	var missing []string
 	for _, u := range fenceTargets {
 		if a := control[u]; !reachedByControl(u, a) && a.verdict != fenceUnasked && !slices.Contains(fenceOptional, u) {

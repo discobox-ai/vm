@@ -715,13 +715,22 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 		case !holds:
 		case cfg.HostGuest != "":
 			t.Logf("the fence is not asked from inside the guest: %s", cfg.HostGuest)
-		case guestOS != machine.Linux:
+		case guestOS != "" && guestOS != machine.Linux:
 			t.Logf("the fence is not asked from inside a %s guest", guestOS)
 		default:
+			// guestOS is empty where this case runs alone.
 			inst := create(t, start)
-			m := boot(t, inst)
-			control = fenceControl(ctx, t, m, cfg.Timeout)
-			shutdown(t, m)
+			if inst.GuestOS == machine.Linux {
+				m := boot(t, inst)
+				var err error
+				if control, err = fenceControl(ctx, t, m, cfg.Timeout); err != nil {
+					// The fence as the driver reports it is still checked.
+					t.Errorf("the fence is not asked from inside the guest: %v", err)
+				}
+				shutdown(t, m)
+			} else {
+				t.Logf("the fence is not asked from inside a %s guest", inst.GuestOS)
+			}
 			remove(t, driver, inst)
 		}
 		held := 0
