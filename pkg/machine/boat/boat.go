@@ -964,13 +964,13 @@ func (d *Driver) Commit(ctx context.Context, inst machine.Instance) (machine.Ins
 	if err := d.stopAndWait(ctx, id, false); err != nil {
 		return undo(err)
 	}
-	// The fork keeps the VM's fence from its source, so it runs fenced, and
-	// keeps it for good: a commit cut short may leave the fork the VM, which
+	// The fork keeps the VM's fence from its source for good (whether it is
+	// enforced from the fork's first moment isn't measured): a commit cut short may leave the fork the VM, which
 	// must not then be open. No policy is written, so a commit needs neither
 	// network.write nor Boat's plan. A VM made from the committed VM is sent
 	// its own spec's fence; one with none is sent environment only where
-	// the committed VM holds a fence of its own, and otherwise nothing
-	// (create). Before the old sandbox goes, the fork is read to hold the
+	// the committed VM holds a policy of its own, an open one included, and
+	// otherwise nothing (create). Before the old sandbox goes, the fork is read to hold the
 	// VM's fence (heirsFence).
 	if err := d.waitListed(ctx, inst.Name, id, true); err != nil {
 		return undo(err)

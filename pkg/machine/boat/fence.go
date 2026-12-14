@@ -266,7 +266,7 @@ func (d *Driver) SetEgress(ctx context.Context, inst machine.Instance, egress ma
 	// by its state then, and a commit that deletes its sandbox leaves a VM
 	// of another ID, as a stale handle's.
 	var n sandboxNetwork
-	err = d.putFence(ctx, sb, egress)
+	_, err = d.putFence(ctx, sb, egress)
 	if err == nil {
 		err = d.fenceForks(ctx, sb, egress)
 	}
@@ -284,27 +284,28 @@ func (d *Driver) SetEgress(ctx context.Context, inst machine.Instance, egress ma
 
 // putFence saves the fence on sandbox sb once it is neither starting nor
 // stopping, again where it began to since it was read (409), and where Boat
-// could not take it for a moment, as a repeat changes nothing. One that
-// failed may not take it, whatever Boat refuses it with, which is no error: a
-// commit never leaves one the VM (heirsFence), and the VM's own is read back.
-func (d *Driver) putFence(ctx context.Context, sb sandbox, egress machine.Egress) error {
+// could not take it for a moment, as a repeat changes nothing. failed is
+// whether Boat refused it for a sandbox read failed, which may take none.
+func (d *Driver) putFence(ctx context.Context, sb sandbox, egress machine.Egress) (failed bool, err error) {
 	deadline := time.Now().Add(fenceLimit)
 	for {
 		now, err := d.steady(ctx, sb)
-		failed := now.State == stateError || now.State == stateCancelled
-		if err != nil && !failed {
-			return err
+		dead := now.State == stateError || now.State == stateCancelled
+		if err != nil && !dead {
+			return false, err
 		}
 		_, err = d.api.setNetwork(ctx, sb.ID, *policyOf(&egress))
 		switch {
-		case err == nil, failed && lasting(err) && !isNotFound(err):
-			return nil
+		case err == nil:
+			return false, nil
+		case dead && lasting(err) && !isNotFound(err):
+			return true, err
 		case lasting(err) && !isConflict(err) || time.Now().After(deadline):
-			return err
+			return false, err
 		}
 		select {
 		case <-ctx.Done():
-			return err
+			return false, err
 		case <-time.After(d.poll):
 		}
 		next, err := d.api.sandbox(ctx, sb.ID)
@@ -312,7 +313,7 @@ func (d *Driver) putFence(ctx context.Context, sb sandbox, egress machine.Egress
 		case err == nil:
 			sb = next
 		case lasting(err):
-			return err
+			return false, err
 		}
 	}
 }
@@ -332,8 +333,9 @@ func (d *Driver) fenceForks(ctx context.Context, vm sandbox, egress machine.Egre
 		if sb.ID == vm.ID || sb.Labels[labelPool] != d.pool || sb.Labels[labelInstance] != name || sb.Labels[labelForkOf] != vm.ID {
 			continue
 		}
-		// One deleted since the listing can't become the VM.
-		if err := d.putFence(ctx, sb, egress); err != nil && !isNotFound(err) {
+		// One deleted since the listing can't become the VM, and a commit
+		// never leaves a failed one the VM (heirsFence).
+		if failed, err := d.putFence(ctx, sb, egress); err != nil && !failed && !isNotFound(err) {
 			return fmt.Errorf("its fence is set, but not on sandbox %s, which a commit made: %w", sb.ID, err)
 		}
 	}

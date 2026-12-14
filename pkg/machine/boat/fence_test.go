@@ -1334,8 +1334,8 @@ func TestAFailedForkFailsNoFence(t *testing.T) {
 		f.mu.Lock()
 		f.failPuts = []int{status}
 		f.mu.Unlock()
-		if err := d.putFence(ctx, sb, machine.Egress{}); err != nil {
-			t.Errorf("a failed fork that answers %d: %v", status, err)
+		if failed, err := d.putFence(ctx, sb, machine.Egress{}); err == nil || !failed {
+			t.Errorf("a failed fork that answers %d: failed %v, %v; want its refusal told from others", status, failed, err)
 		}
 	}
 }

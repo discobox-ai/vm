@@ -106,7 +106,8 @@ the URL, with no `Cookie` header in its place.
    fence is `mode: deny` and any other `mode: allow` with its entries
    (`PUT .../network`, and `network` on a create or fork). It needs a key
    with `network.write` and Boat's $500/month plan or higher: below it,
-   every policy is refused with 403 `plan_required` (Dec 9, 2026). The
+   a policy that limits anything is refused with 403 `plan_required` (Dec 9,
+   2026). The
    config option `networkControls` turns it off, for such a plan, and is
    on when absent: the owner asked that a pool opt out of the control
    rather than opt in to it (Slack, Dec 9, 2026). With it on, `Check`
@@ -118,7 +119,8 @@ the URL, with no `Cookie` header in its place.
    short then leaves on the VM; a VM made from a committed VM is sent its
    own spec's policy, or its environment's where the committed VM holds
    one. No policy is written where none is needed, so VMs that never had
-   a fence work on any plan. Only Boat's `enforced` counts, and a policy
+   a fence work on any plan. Only Boat's `enforced` counts for a policy
+   that limits anything, and its `none` for an open one, and a policy
    read back other than the one asked fails the call. The driver holds `none` and `allow`, not
    `close-dns`: under an allow list of addresses alone, the guest resolves
    any name. It never names the inbound side, since `inbound: boat-only`
@@ -193,6 +195,12 @@ the URL, with no `Cookie` header in its place.
 - **The service on every address of the guest's**, as daytona's. A
   sandbox has a public address, so the port would be open there with no
   token; Boat's loopback relay keeps it off.
+- **Fences off by default**, for a pool to opt in to. A pool that didn't
+  know of the option would run unfenced and not be told; on by default, a
+  plan without network controls fails `Check`, which names it.
+- **A commit's fork reset to open**, so that a copy starts from no policy.
+  A commit cut short after the old sandbox went left the VM unfenced (PR
+  #304 review). A copy is sent the policy it needs.
 
 ## Consequences
 
