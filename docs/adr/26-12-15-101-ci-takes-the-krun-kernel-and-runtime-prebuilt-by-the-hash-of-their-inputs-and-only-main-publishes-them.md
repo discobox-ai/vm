@@ -177,10 +177,11 @@ example, `disco-vm-ci:krun-kernel-<key>` holds `krun/vmlinux` and
   name the `krun/v*` and `linux/v*` releases, by digest.
 - **A lookup has three outcomes.** A tag is present when the registry
   returns its manifest. It is absent when the registry answers that the
-  manifest is unknown. Any other answer is an error: a 401 or 403, as an
-  anonymous lookup gets while the package is still private, a 5xx, or a
-  timeout. §4 and §5 each say what they do with an error, and neither reads
-  one as absent.
+  manifest is unknown, or, for a lookup that holds `packages: read`, that
+  the package itself does not exist yet. Any other answer is an error: a
+  401 or 403, as an anonymous lookup gets while the package is still
+  private, a 5xx, or a timeout. §4 and §5 each say what they do with an
+  error, and neither reads one as absent.
 - **The publisher writes a tag once.** It pushes only a key it found absent,
   and never overwrites one.
 - **A bad prebuilt is replaced by hand.** A tag that passed the publisher's
@@ -196,11 +197,15 @@ A new workflow is the only one meant to write `disco-vm-ci`. Every job in
 it runs only when `github.ref` is `refs/heads/main`. Each step is a Taskfile
 target. It has two jobs.
 
-1. **Boot**, on GitHub's `ubuntu-24.04` for `/dev/kvm`, with only
-   `contents: read`. It computes both keys and looks each tag up. It builds
+1. **Boot**, on GitHub's `ubuntu-24.04` for `/dev/kvm`, with
+   `contents: read` and `packages: read`. It computes both keys and looks
+   each tag up, authenticated, so a package that is private or not yet
+   created reads as absent, not as an error. It builds
    each absent artifact from source, takes each present one prebuilt, and
    runs `test:libkrun` on them. If that passes, it uploads the absent ones'
-   directories as a workflow artifact. A lookup error fails the job, so the
+   directories as a workflow artifact. A kernel built from source is in
+   `build/krun-kernel` too, exported from the same graph as the guest it
+   booted (§5), so what Boot uploads is what booted. A lookup error fails the job, so the
    publisher never reads an error as absent.
 2. **Push**, after Boot, with `packages: write`. It downloads that artifact,
    looks each key up again, and pushes each one still absent as its image.
@@ -256,10 +261,12 @@ Each trigger does this:
 For each artifact, one target decides whether it comes prebuilt or from
 source, and `test:libkrun`, the guest image's local build, and a developer
 all go through it. The runtime's target writes `build/krun-runtime` either
-way. The kernel's writes `build/krun-kernel` only when it pulls. A kernel
-built from source goes straight into the guest image's graph (§1), and the
-guest build reads `build/krun-kernel` only when its recorded key is the
-current one.
+way. The kernel's writes `build/krun-kernel` either way too. Pulled, the
+guest build takes that directory as its kernel context, and reads it only
+when its recorded key is the current one. Built from source, the kernel
+goes into the guest image's graph (§1), and the same graph exports the
+kernel target's output to `build/krun-kernel` beside the guest. That is the
+kernel the guest carries, not a second build.
 
 - **Pulling is opt-in, and only CI opts in.** One variable lets the target
   pull. `ci.yml`'s `libkrun` job and §4's Boot job on a push or a manual run
@@ -399,12 +406,19 @@ request records the real time, as #137 asks.
   gains a build context and a Dockerfile under `pkg/guest/linux/krun-kernel`.
   `check:ubuntu` (`scripts/ubuntu-pin.sh`) checks every Dockerfile git
   tracks, so it covers the new one with no change.
-- **disco-vm gains a GHCR package**, `disco-vm-ci`. An owner makes it public
-  once, after its first push, since GHCR makes a new package private.
+- **disco-vm gains a GHCR package**, `disco-vm-ci`. The first push to
+  `main` after this lands creates it: Boot reads the package as absent,
+  since its lookup is authenticated, and Push creates it with the first
+  tags. GHCR makes a new package private, so an owner makes it public once,
+  right after that push. Until then, a pull request's anonymous lookup is an
+  error, which it retries and then builds from source, costing the retries
+  and no correctness.
 - **A new workflow publishes from `main`**, its Boot job on GitHub's
   runner and its Push job with `packages: write`. Boot needs a `ci.runners`
   waiver in `.repocheck.yaml`, on the same ground as the two that exist.
-  Its weekly failure step needs `issues: write`.
+  Its weekly failure step needs `issues: write`. Boot reads packages, so
+  the code it boots can read what this repository's token can, and write
+  nothing.
 - **`test:libkrun` gains a key computation, and in CI a pull**, for each
   artifact. A developer's `test:libkrun` still builds both from source, as
   today, unless they set §5's variable.
