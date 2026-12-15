@@ -1,6 +1,6 @@
 # 26-12-08-286 — Revoke one listener credential by its handle
 
-- **Status**: Accepted
+- **Status**: Accepted (its revoke of a pool member's credential on its host withdrawn by vm#350, with the pool host design)
 - **Date**: 2026-12-08
 - Accepted with #287
 
