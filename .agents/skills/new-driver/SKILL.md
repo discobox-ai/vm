@@ -12,6 +12,39 @@ when `go tool task test:driver DRIVER=<name>` passes, offline and live, and
 
 Work in this order. Each step ends with something you can check.
 
+## The account is shared
+
+The workspace, project or account the key opens is shared, and nothing
+in this process may assume otherwise. Many discobox servers, each with
+pools of its own, use one provider workspace; so do other people's
+harness runs, and whatever the user keeps there by hand. Both the driver
+and you, while you write it, make, manage and remove only what you made.
+
+- **The driver owns what its labels name.** Every resource it makes (a
+  sandbox, a snapshot, a volume, an image, a network, a token) carries the
+  labels or tags `ai.discobox.vm.pool` and `ai.discobox.vm.instance` (and
+  `ai.discobox.vm.region` where it has one), and is named under
+  `machine.ResourcePrefix("dvm-", pool)` (`dvm-<pool>--<name>`), as
+  daytona's and archil's do. Pools can't hold `--` (`ValidatePool`), so the
+  prefix of one is never the start of another's.
+- **Every list, lookup and delete is scoped to the pool.** Filter by its
+  labels on the provider where it can; where it can't, filter what comes
+  back before acting on any of it. Never list the account and act on the
+  whole. An ID is used only once what it names is read back as the pool's:
+  one taken from a label (a VM's source snapshot, say) is checked, not
+  trusted.
+- **A name alone is not ownership.** Only where the provider takes no
+  labels with a call (a fork, on Daytona) does the driver find what it made
+  by name, and then only by its own pool's full prefix, checked with
+  `machine.ResourcePool`. A provider with no labels or tags at all is found
+  by that prefix alone; its `DESIGN.md` says so.
+- **Nothing account-wide.** The driver changes no account setting or
+  default, and makes nothing unscoped. A setting the provider keeps per
+  account, such as whether a URL is public, it sends with each create.
+- **Never delete by listing.** Remove what you made, by the ID you recorded
+  or through the driver's pool. Something you didn't make, or can't tell,
+  you leave, and tell the user about it.
+
 ## 0. Inputs
 
 - The provider's name (lowercase, one word: the driver's name), its API
@@ -25,11 +58,18 @@ Work in this order. Each step ends with something you can check.
   required configuration (a region, say; `disco-vm drivers --help=<name>`
   lists the fields and their variables) and `DISCO_VM_BASE` if its
   conformance needs a base with systemd, as daytona's does.
-- The key is for an account or project that holds nothing else. A new
-  driver's pool filter is untested until it runs live, and `internal/e2e`
-  (without `DISCO_VM_E2E_ROOT`, as the harness runs it) removes every VM
-  its pool lists after each test, so a wrong filter on a shared account
-  removes other people's sandboxes.
+- The key may open a workspace that already holds things: other discobox
+  servers' pools, other runs, the user's own. A project of its own is
+  kinder (a bug in a new driver's filter does less harm there) but not
+  required, and the process is the same either way. Ask the user which it
+  is; don't assume it's empty.
+- Before any call that makes something, take a baseline: list, read-only,
+  everything the account holds that the driver could make or touch
+  (sandboxes, snapshots, volumes, images, tokens) with its ID, name and
+  labels, and save it outside the repository (the scratchpad). Note how
+  much of each cap (machines, running, storage) it already uses: a live run
+  needs its own room on top. Step 6 compares against the baseline, and
+  nothing in it is yours to remove.
 - Read `pkg/machine/machine.go` (`Driver`, `Capabilities`, the sentinel
   errors), `docs/drivers/remote.md`, and one reference driver end to end:
   `pkg/machine/daytona`, a REST provider whose guest is reached through the
@@ -50,6 +90,10 @@ step 2's probes decide what stays in it.
   deleted. If it doesn't, there is no `Commit`.
 - A fence is a capability only if the provider enforces it and can read
   it back. Note what an unfenced VM can reach.
+- Note how the provider scopes what it holds: labels or tags, whether a
+  list filters by them on its side, and which calls take none (a fork, a
+  snapshot). That is how the driver keeps to its pool (see "The account is
+  shared"); `DESIGN.md` says which it uses for each kind of resource.
 - Note the provider's caps (machines, running), its regions, its idle
   timeouts and what it deletes on its own. `docs/drivers/remote.md` says
   every remote driver takes a region; a provider with none gets no region
@@ -98,10 +142,18 @@ Use only the key you were given. A credential the provider leaves in a
 guest is not yours to try: if `Bare` can't be shown without it, don't
 declare it, and put it under "Not checked".
 
-Remove everything you made.
+Make every probe as the driver will: name it `dvm-probe-<run>--<what>`,
+`<run>` eight hex digits of your own, with labels
+`ai.discobox.vm.pool=probe-<run>` where the provider takes labels. Write
+down each ID a call returns as you go. Also probe the scoping itself: list
+by your label and see only what you made, and see whether a fork, a
+snapshot or an image copies its source's labels, or takes any.
 
-Check: each surprise is in `DESIGN.md` with the date, and nothing is left
-on the account.
+Remove what you made, each by the ID you wrote down, never by a listing's
+match on a name or a label alone.
+
+Check: each surprise is in `DESIGN.md` with the date, and the account
+holds what the baseline holds and nothing of yours.
 
 ## 3. Write the fake API
 
@@ -167,6 +219,14 @@ for a while before it's gone) and leaves unanswered a call that was running as
 its guest went down. A fake that jumps straight to the end passes a driver
 that fails its first live run.
 
+The fake holds, from the start, sandboxes that aren't the driver's: one
+of another pool with the same VM name, one of another region where the
+driver has regions, one with no labels named `dvm-<another pool>--<a VM
+name the suite uses>`, and one with no labels and a name of the user's.
+`TestConformanceFakeAPI` ends by checking every one is still there,
+unchanged, and that no listing of the driver's ever returned one. A driver
+that filters too widely fails here, offline, before it meets an account.
+
 Check: the fake reproduces every surprise from step 2.
 
 ## 4. Write the driver
@@ -223,35 +283,43 @@ lost it in 4 of 140 runs (Dec 14, 2026).
 
 ## 6. Run the harness live
 
-Before the first live run, check that the driver lists only its own pool: a
+Before the first live run, check that the driver keeps to its own pool: a
 driver that lists outside it would let `internal/e2e`'s cleanup remove what
-isn't its own. Make one VM in a pool, then list that pool and another:
+isn't its own. Make a VM of one name in two pools, then list both pools and a
+third, and remove one:
 
 ```bash
 set -a && . ~/.<name>.env && set +a
 go build -o build/disco-vm ./cmd/disco-vm
-p=probe-$(date +%s)
-build/disco-vm --driver <name> --pool $p-a create $p
-build/disco-vm --driver <name> --pool $p-b ls -a   # the header only
-build/disco-vm --driver <name> --pool $p-a ls -a   # the header and $p, with its ID
+p=probe-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')
+build/disco-vm --driver <name> --pool $p-a create vm
+build/disco-vm --driver <name> --pool $p-b create vm
+build/disco-vm --driver <name> --pool $p-c ls -a   # the header only
+build/disco-vm --driver <name> --pool $p-a ls -a   # the header and vm, with one ID
+build/disco-vm --driver <name> --pool $p-b ls -a   # the header and vm, with another
 ```
 
-Only if both listings are right, remove it through the driver, and look
-again:
+Write down both IDs. Only if every listing is right, remove one through the
+driver, and look again:
 
 ```bash
-build/disco-vm --driver <name> --pool $p-a rm -f $p
+build/disco-vm --driver <name> --pool $p-a rm -f vm
 build/disco-vm --driver <name> --pool $p-a ls -a   # the header only
+build/disco-vm --driver <name> --pool $p-b ls -a   # vm, with the same ID as before
+build/disco-vm --driver <name> --pool $p-b rm -f vm
 ```
 
-If `$p-b` lists any row, the filter reaches outside the pool, and if `$p-a`
-doesn't list `$p`, it is too narrow. Either way, don't remove anything
-through the driver: its `rm` looks the VM up with the filter that just
-failed, and could take someone else's. Remove the probe's VM through the
-provider's API or console, by its ID (find it there by the name `$p`; a
-failed `create` names what it left), and no other row `$p-b` showed. Fix the
-filter, and run the probe again, with a new `$p`, until it passes, before
-any live run.
+Then list the account through the provider's API and compare it with the
+baseline: nothing of the baseline gone or changed, nothing of `$p` left.
+
+If `$p-c` lists any row, the filter reaches outside the pool; if a pool
+doesn't list its `vm`, it is too narrow; if the `rm` in `$p-a` took `$p-b`'s,
+lookups cross pools. Any of those, and don't remove anything more through the
+driver: its `rm` looks the VM up with the filter that just failed, and could
+take someone else's. Remove each probe VM through the provider's API or
+console by the ID you wrote down (a failed `create` names what it left), and
+nothing else. Fix the driver, make the fake of step 3 catch it, and run the
+probe again, with a new `$p`, until it passes, before any live run.
 
 Then:
 
@@ -266,10 +334,15 @@ every variable the run needs in it: the region and
 `DISCO_VM_BASE`, and `DISCO_VM_E2E_LASTING_URL=1` if the VM's URL is the
 same while it is stopped (`TestURL` fails without it, with an answer where
 it wants a refusal). A full run makes about 30 VMs in 25 to 45 minutes, so
-check the plan's hourly and monthly caps against that.
+check the plan's hourly and monthly caps against that, after what the
+baseline already uses.
 
 With `LIVE=1` it also runs `TestConformance` and `internal/e2e` against the
-provider, in pools `conformance` and `e2e`. A driver with no case of its
+provider: conformance in pool `conformance`, its VMs named for its run, and
+`internal/e2e` in a pool of the run's own, `e2e-<8 hex digits>`, which the
+harness prints as `e2e pool`. That suite removes every VM its pool lists, so
+the harness never gives it `e2e` or a pool from the environment: another run
+or host may be using those. A driver with no case of its
 own in `internal/e2e` gets the generic one, which needs
 `DISCO_VM_E2E_REMOTE=1` (the harness sets it; set it in the driver's own
 `test:<name>` task too): a fresh VM of
@@ -295,32 +368,37 @@ makes pools `conformance-<run>` (across-pools) and `conformance-<run>-m`
 pool `conformance`. The stage's log names it only in a failure about a VM,
 so `grep -o 'conformance-[0-9a-f]\{8\}'` on it is a fallback.
 
-`internal/e2e` doesn't fail on leftovers either way. Without
-`DISCO_VM_E2E_ROOT` it removes every VM in its pool (`e2e`, or
-`DISCO_VM_E2E_POOL`) after each test. With a root each test still removes its
-own VMs, but nothing sweeps the pool at the end: the next run removes
-its own names at the start, and keeps `e2e-base` on purpose, to reuse it.
-That one is not a leftover; don't remove it.
+`internal/e2e` doesn't fail on leftovers. As the harness runs it (no
+`DISCO_VM_E2E_ROOT`) it removes every VM in its pool after each test, and
+the pool is the run's alone.
 
-So after every live run, and after an interrupted one, list the pools and
-remove what's left, with the `build/disco-vm` the probe built:
+So after every live run, and after an interrupted one, list your run's
+pools and remove what's left of yours, with the `build/disco-vm` the probe
+built:
 
 ```bash
-build/disco-vm --driver <name> --pool conformance ls -a
+build/disco-vm --driver <name> --pool conformance ls -a   # only conformance-<run>- names are yours
 build/disco-vm --driver <name> --pool conformance-<run> ls -a
 build/disco-vm --driver <name> --pool conformance-<run>-m ls -a
-build/disco-vm --driver <name> --pool e2e ls -a
-build/disco-vm --driver <name> --pool $p-a ls -a   # the probe's, if it stopped early
+build/disco-vm --driver <name> --pool e2e-<hex> ls -a      # the harness's "e2e pool" line
+build/disco-vm --driver <name> --pool $p-a ls -a           # the probe's, if it stopped early
 build/disco-vm --driver <name> --pool <pool> rm -f <vm>
 ```
 
+In pool `conformance`, remove only names of your `<run>`: another host's
+run may be going on beside yours, under another.
+
 Those listings are the driver's own, so they can't show what the driver
-misses. List the account through the provider's API too: VMs, and whatever
-else it keeps or bills, such as snapshots, disks and images. A provider may
-clean up late (Vercel's snapshots took up to 26 minutes), so look again
+misses. List the account through the provider's API too, VMs and whatever
+else it keeps or bills (snapshots, disks, images), and compare it with the
+baseline. What the baseline holds is not yours, however it is named. What
+is new and carries your run's names or pools, or an ID you wrote down, is
+yours: remove it by its ID. What is new and isn't (another host's run, the
+user at work) you leave, and name it to the user; don't guess. A provider
+may clean up late (Vercel's snapshots took up to 26 minutes), so look again
 before calling one a leak. A listing can also leave things out on purpose:
-Daytona's image search shows unnamed images only with `anonymous=true`. Check
-it with something you know is there.
+Daytona's image search shows unnamed images only with `anonymous=true`.
+Check it with something you know is there.
 
 Not every method has a shared live test: none runs a command as another user,
 reads `PoolResources`, or calls `SetEgress`. Try each on the provider by
@@ -394,6 +472,10 @@ Then:
 - `go tool task ci` passes: every test of the driver's own package (with
   `-race`), any shared test added in step 6 against every other driver,
   and the checks.
-- Nothing is left on the provider's account.
+- Nothing of yours is left on the provider's account, and everything the
+  baseline held is still there, as it was.
+- The driver makes, lists and removes only what its pool's labels (or,
+  without labels, its pool's prefix) name, and the fake of step 3 holds it
+  to that.
 - Every failure found on the way is a test now, in the driver's package or
   the shared suite.

@@ -93,6 +93,15 @@ missed it, add the shared test too, and name it on the line.
 - A fork inherits its source's labels, or none. Always send a fork its own
   labels; anything that lists also finds unlabeled forks by name prefix.
   (`archil/REVIEW.md`, `daytona/REVIEW.md`)
+- The provider's workspace is shared by other discobox servers, their
+  pools, and the user's own sandboxes. A lookup or delete filtered by name,
+  or a listing acted on as a whole, takes what isn't the pool's. Filter by
+  the pool's labels, and by its full `dvm-<pool>--` prefix only where the
+  provider takes no labels. (SKILL.md, "The account is shared"; the fake's
+  foreign sandboxes, step 3)
+- `internal/e2e` removes every VM its pool lists, and pool `e2e` was every
+  run's. The harness gives each run a pool of its own, `e2e-<hex>`.
+  (`TestTestDriverScript`, "each run's e2e pool is its own")
 - A name over the provider's limit gets a raw 400. Check names against the
   API's limits before calling. (`archil/REVIEW.md`)
 - A listing can miss a sandbox it listed a moment before (seen on E2B,
