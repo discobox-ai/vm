@@ -14,6 +14,12 @@ copy-of-a-copy ones included, and nothing left behind.
 
 ## How a VM is kept
 
+- **A fresh VM is Boat's Ubuntu**, the one image Boat runs; a create
+  names none. The driver still declares it as its base (`Base`,
+  `ubuntu`, the default), because a driver with no `Definition.Base`
+  is read as refusing a fresh VM (its `--help`, the refusals test). `New`
+  takes the base empty or `ubuntu` and refuses any other
+  (`ErrUnsupported`). The name isn't versioned: it follows Boat's image.
 - **A VM is a sandbox** labeled `ai.discobox.vm.pool` and
   `ai.discobox.vm.instance`, a fresh one named `dvm-<pool>--<name>`
   (`names.go`; Boat takes no name for a fork, so a committed VM has

@@ -15,6 +15,9 @@ const (
 	defaultBaseURL = "https://boat.dev"
 	// apiPath is where Boat's v1 API is on its host.
 	apiPath = "/api/v1"
+	// Base is the one base Boat has, its Ubuntu: every sandbox is made
+	// from it, and a create names no image.
+	Base = "ubuntu"
 	// apiHost is defaultBaseURL's HOST:PORT, the one host the key is sent
 	// to where no baseUrl is configured.
 	apiHost = "boat.dev:443"
@@ -38,6 +41,10 @@ func Definition() machine.Definition {
 		// memory alone naming the one that has it), and refuses any other
 		// (sizeFor), so a VM runs at the size asked.
 		Sizes: true,
+		// A fresh VM is Boat's Ubuntu, the only image Boat runs: the base
+		// is declared so a fresh VM is taken, and New refuses any other.
+		Base: &machine.ConfigField{Label: "Base", Type: machine.ConfigString, Env: machine.BaseEnv, Default: Base,
+			Description: "Boat's Ubuntu, the one image a Boat sandbox runs: empty or " + Base + "; any other is refused."},
 		ConfigFields: []machine.ConfigField{
 			{Key: "baseUrl", Label: "Base URL", Type: machine.ConfigString, Env: BaseURLEnv, Advanced: true, Privileged: true,
 				Description: "An API's URL in place of Boat's, for a test; it is sent the key."},
