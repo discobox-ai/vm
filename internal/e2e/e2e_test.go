@@ -196,7 +196,7 @@ func targetFromEnv() target {
 			lastingURL: true,
 		}
 	case "boat":
-		// A fresh VM is Boat's Ubuntu: the driver takes no base.
+		// A fresh VM is Boat's Ubuntu, its one base, the default.
 		if os.Getenv("BOAT_API_KEY") == "" {
 			fmt.Fprintln(os.Stderr, "e2e: driver boat needs $BOAT_API_KEY, a key of the Boat account to run VMs in, with the ssh and host actions")
 			os.Exit(2)

@@ -51,10 +51,16 @@ func TestValidate(t *testing.T) {
 	}
 }
 
-func TestNewRefusesABase(t *testing.T) {
+// New takes Boat's one base, named or not, and refuses any other.
+func TestNewTakesOnlyBoatsBase(t *testing.T) {
+	for _, base := range []string{"", Base} {
+		if _, err := New(machine.Config{Base: base, DriverConfig: json.RawMessage(`{}`)}); err != nil {
+			t.Errorf("base %q: %v", base, err)
+		}
+	}
 	_, err := New(machine.Config{Base: "ubuntu:24.04", DriverConfig: json.RawMessage(`{}`)})
 	if !errors.Is(err, machine.ErrUnsupported) {
-		t.Fatalf("a base: %v, want ErrUnsupported", err)
+		t.Fatalf("another base: %v, want ErrUnsupported", err)
 	}
 }
 
