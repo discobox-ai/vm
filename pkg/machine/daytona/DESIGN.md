@@ -281,9 +281,6 @@ Each is refused or left off in `Capabilities` rather than faked:
 - **Ports and networks.** A guest port is reached only at its preview URL;
   `Dial` is `ErrUnsupported`, and a VM is placed on no network of the
   caller's.
-- **A pool with a host** (ADR 26-12-01-532). The driver holds no pool's
-  boundary (`Capabilities.Members` is empty), so `Reach` is
-  `ErrUnsupported` and a pool of it can't be given a host.
 - **Bare.** The guest holds `DAYTONA_SANDBOX_ID` and Daytona's daemon, and
   nothing was checked that it holds no credential, so the driver claims
   nothing (`BareNever`).

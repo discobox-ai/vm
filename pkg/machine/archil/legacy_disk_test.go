@@ -582,29 +582,6 @@ func TestAVMThatLostItsDataDiskIsNotStarted(t *testing.T) {
 	}
 }
 
-// A pool's host may have a data disk; a member may not.
-func TestADataDiskVMAsHostAndMember(t *testing.T) {
-	f, provider := fakeDriver(t, "provider")
-	ctx := t.Context()
-	host, _ := dataDiskVM(t, provider, "pool1")
-	t.Cleanup(func() { _ = provider.Destroy(context.Background(), host) })
-	d := f.memberDriver(t, "pool1", machine.PoolHost{Pool: "provider", Name: "pool1"})
-	m, err := d.Create(ctx, machine.InstanceSpec{Name: "m1"})
-	if err != nil {
-		t.Fatalf("a member of a host with a data disk: %v", err)
-	}
-	t.Cleanup(func() { _ = d.Destroy(context.Background(), m) })
-	if _, err := d.Reach(ctx, m); err != nil {
-		t.Fatalf("reach: %v", err)
-	}
-	legacy, _ := dataDiskVM(t, d, "m2")
-	t.Cleanup(func() { _ = d.Destroy(context.Background(), legacy) })
-	// The text, since a member with ingress on is refused all the same.
-	if _, err := d.Reach(ctx, legacy); !errors.Is(err, machine.ErrUnsupported) || !strings.Contains(err.Error(), "has a data disk") {
-		t.Fatalf("reach of a member with a data disk: %v", err)
-	}
-}
-
 // A failed upgrade whose old root another process deleted removes its new root
 // when the VM has another sandbox, keeps it, fenced and stopped, when the VM
 // can't be read, and removes it when a destroy takes the disk meanwhile.

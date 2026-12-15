@@ -79,7 +79,6 @@ a `Capabilities` field, never a faked method:
 | URLs (`URLs`: given never, when asked, or always) | ingress when asked (its default), pool always | ingress when asked (its default), pool always | ingress when asked (the default proxy, its default); pool always on networks (direct), on none the ingress one, so none with that off | both always (ingress never for a daemon on another host) | ingress when asked (its default), pool always | both always (with `noLoopback`, as vz) | ingress when asked (its default), pool always | ingress when asked (its default), pool always |
 | paused (`State`: `paused`, which Start resumes) | by `Pause` | by `Pause` | `suspended`, `standby`, or `hibernated`, by `Pause` or someone else's `SuspendVm` (the driver turns boxd's idle timers off) | a container `Pause` or someone `docker pause`d | never | by `Pause`, or at its test hook, `fake.Pause` | at a sandbox's 24-hour session limit, or at Archil's pause, `Pause`'s too (`paused`, `pausing`) | `paused` or `pausing`, by `Pause` or Daytona's own at the 24 h lifecycle timeout, which Start resumes |
 | pause (`Capabilities.Pause`: `Machine.Pause`, which Start resumes) | yes: `HcsPauseComputeSystem`, through the shim; the clock stepped at resume | yes: the framework's pause, through the shim; the clock stepped at resume | yes: `SuspendVm`, waited out to `suspended` | yes: `docker pause` | no: libkrun has no pause | yes: a mark its guest runs on under (unless `noPause`) | yes: Archil's caller pause, waited out to `paused` | yes: Daytona's pause, which keeps memory and processes; the clock within a second at resume |
-| members (`Members`: the member OSes the driver holds a pool's boundary for; `HostAccount`: a host holds the account) | none | none | **linux**: isolated on the pool's network, fenced to none, its proxy closed; the host holds the account | none | none | none | **linux**: fenced to the host's port hostname with DNS closed, ingress off; the host holds nothing of the account | none |
 
 A driver enforces `MaxRunning` across every pool it keeps, and refuses a
 boot past it with `ErrCapacity`; `local` does for hcs, vz, libkrun, and fake
@@ -394,9 +393,8 @@ A driver revokes a machine's credentials when it destroys, upgrades, or
 commits it, and when it forks one, so none outlives its machine. Each
 credential also carries `Credential.ID`, a non-secret handle, and
 `RevokeCredential(id)` revokes that one alone (ADR 26-12-08-286): it needs no
-instance, so it works for a member's credential, which is minted on the host,
-and after the VM is committed or gone; a repeat is not an error, an ID of
-neither the pool nor its host is refused, and a driver that mints none is
+instance, so it works after the VM is committed or gone; a repeat is not an
+error, an ID of another pool is refused, and a driver that mints none is
 `ErrUnsupported`. daytona is the exception: Daytona revokes no single signed
 URL and the driver revokes none at a commit, so its credentials carry no ID,
 `RevokeCredential` is `ErrUnsupported`, and a commit gives the VM a new
@@ -479,35 +477,6 @@ apart in their provider and refuse both with `ErrUnsupported`; boxd peers
 a sandbox on its pool's network instead. On hcs, whose disks chain, a VM
 of any pool created from a committed VM keeps it from removal
 (`ErrInUse`), as one of its own pool does.
-
-## A pool has one host and its members, and the driver holds the boundary
-
-A pool may have a host (`Config.Host`, ADR 26-12-01-532): a Linux VM of
-another pool of the same driver, made by that pool's engine, named by the
-embedder in the pool's driver configuration. Every VM the pool's driver
-makes is then a member. The driver holds, outside the member's guest:
-nothing of the account in a member; a member reaches its host and nothing
-else, DNS included, and no other member; only its host reaches it; and the
-host is reached only by its members and its maker. A member's create names
-no networks, forwards, fence, strip, or ingress URL, and no pool URL off
-(`InstanceSpec.CheckMember`, `ErrUnsupported`): the driver sets them from
-the host. `Driver.Reach` is how a member reaches its host (`machine.Reach`:
-a URL or a guest port, an address where the member has no DNS, a
-credential where a front checks one, and whether TLS is terminated on the
-way), read from the provider at each call, minting where `Service` would.
-
-The driver finds its host by a read-only lookup in the host's pool; the
-pool's listing, lookups, and every call that names a VM stay its own, so
-the pool's engine cannot act on its host, and an existing machine is
-adopted as host by being named. `machine.New` refuses a host on a driver
-whose `Capabilities.Members` is empty, and one in the pool's own scope.
-boxd and archil hold Linux members ([boxd](boxd/DESIGN.md),
-[archil](archil/DESIGN.md)); vz, libkrun, and hcs hold none yet (a member
-with no network device and one vsock forward to its host is the way,
-deferred until a real guest proves it), and neither do docker and fake.
-`machinetest`'s pool case proves the boundary from inside a member, given
-`Config.Members`, against the provider itself; the fakes' guests are host
-processes, so their tests prove what the driver asks its provider for.
 
 ## A window shows a guest's desktop, and closing it leaves the VM running
 

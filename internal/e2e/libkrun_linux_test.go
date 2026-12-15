@@ -38,7 +38,7 @@ func TestPinnedRuntime(t *testing.T) {
 	// An empty root and the command line's own agent; whatever the caller's
 	// environment names in place of the defaults is cleared, the base too
 	// when the target's is the default ($DISCO_VM_LIBKRUN_BASE=default).
-	e := env{t: t, root: t.TempDir(), extra: []string{"DISCO_VM_KRUN_RUNTIME=", "DISCO_VM_AGENT=", "DISCO_VM_POOL_HOST="}}
+	e := env{t: t, root: t.TempDir(), extra: []string{"DISCO_VM_KRUN_RUNTIME=", "DISCO_VM_AGENT="}}
 	if tg.base == "" {
 		e.extra = append(e.extra, "DISCO_VM_BASE=")
 	}

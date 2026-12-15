@@ -204,12 +204,6 @@ func (*Driver) Listen(context.Context, machine.Instance) (string, error) {
 // A holder renews before it ends, by asking Service again.
 const urlLife = time.Hour
 
-// Reach is ErrUnsupported: the driver holds no pool's boundary
-// (Capabilities.Members), so no pool of it has a host (ADR 26-12-01-532 §4).
-func (*Driver) Reach(context.Context, machine.Instance) (machine.Reach, error) {
-	return machine.Reach{}, fmt.Errorf("daytona: a pool with a host: %w", machine.ErrUnsupported)
-}
-
 // Service gives a signed preview URL of guest.ServicePort, whose token is
 // in its hostname, so its credential has no header: the ingress URL, unless
 // asked off, and the pool URL either way, since Daytona gives sandboxes no

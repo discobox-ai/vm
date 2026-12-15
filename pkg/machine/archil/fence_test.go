@@ -61,7 +61,7 @@ func TestSetEgress(t *testing.T) {
 	off := machine.URLRequests{Ingress: machine.URLRequest{Mode: machine.URLOff, Strict: true}}
 	inst, err := d.Create(ctx, machine.InstanceSpec{
 		Name: "dev", Start: &machine.BootOptions{}, URLs: off,
-		Egress: memberFence("old.example.com"),
+		Egress: fencedTo("old.example.com"),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -80,7 +80,7 @@ func TestSetEgress(t *testing.T) {
 	if err := d.api.setNetwork(ctx, inst.ID, had); err != nil {
 		t.Fatal(err)
 	}
-	want := memberFence("new.example.com")
+	want := fencedTo("new.example.com")
 	f.mu.Lock()
 	f.refuseNetwork = true
 	f.mu.Unlock()
@@ -125,11 +125,16 @@ func TestSetEgress(t *testing.T) {
 		f.mu.Lock()
 		f.sandboxes[0].status = status
 		f.mu.Unlock()
-		if _, err := d.SetEgress(ctx, inst, *memberFence("other.example.com")); !errors.Is(err, wantErr) {
+		if _, err := d.SetEgress(ctx, inst, *fencedTo("other.example.com")); !errors.Is(err, wantErr) {
 			t.Errorf("%s: got %v, want %v", status, err, wantErr)
 		}
 		if got, err := d.api.network(ctx, inst.ID); err != nil || !samePolicy(got, network) {
 			t.Errorf("changed %s sandbox's policy: %+v, %v", status, got, err)
 		}
 	}
+}
+
+// fencedTo is a fence to one hostname alone, with DNS closed.
+func fencedTo(hostname string) *machine.Egress {
+	return &machine.Egress{Allow: []string{hostname}, CloseDNS: true}
 }
