@@ -195,40 +195,43 @@ example, `disco-vm-ci:krun-kernel-<key>` holds `krun/vmlinux` and
 
 A new workflow is the only one meant to write `disco-vm-ci`. Every job in
 it runs only when `github.ref` is `refs/heads/main`. Each step is a Taskfile
-target. It has two jobs.
+target. It has three jobs.
 
 1. **Boot**, on GitHub's `ubuntu-24.04` for `/dev/kvm`, with
    `contents: read` and `packages: read`. It computes both keys and looks
    each tag up, authenticated, so a package that is private or not yet
-   created reads as absent, not as an error. It builds
-   each absent artifact from source, takes each present one prebuilt, and
-   runs `test:libkrun` on them. If that passes, it uploads the absent ones'
-   directories as a workflow artifact. A kernel built from source is in
-   `build/krun-kernel` too, exported from the same graph as the guest it
-   booted (§5), so what Boot uploads is what booted. A lookup error fails the job, so the
-   publisher never reads an error as absent.
+   created reads as absent, not as an error. A lookup error fails the job,
+   so the publisher never reads an error as absent. Boot's lookup is the
+   only decision: it tells each artifact's target to pull or to build, and
+   the target makes no lookup of its own under Boot (§5). Boot then runs
+   `test:libkrun` on them. If that passes, it uploads the directories of
+   the artifacts it told to build, as a workflow artifact. A kernel built
+   from source is in `build/krun-kernel` too, exported from the same graph
+   as the guest it booted (§5), so what Boot uploads is what booted.
 2. **Push**, after Boot, with `packages: write`. It downloads that artifact,
    looks each key up again, and pushes each one still absent as its image.
    It runs no build and boots nothing, so no code it pulled or built runs
    while it holds the token. This is how `krun-runtime.yml` keeps its token
    to the step that pushes, taken one step further.
+3. **Report**, after Boot, only on the weekly run and only when Boot
+   failed, with `issues: write`. It opens an issue, or comments on the one
+   still open from an earlier failure. It builds and boots nothing, so like
+   Push it holds its token with no code from the run.
 
 Each trigger does this:
 
-| trigger | Boot | Push |
-|---|---|---|
-| a push to `main` | stops at once when both tags are present; otherwise as above | pushes what Boot booted |
-| `workflow_dispatch` on `main` | as on a push | as on a push |
-| a weekly schedule | builds both from source, whether or not their tags exist, and boots them | does not run |
+| trigger | Boot | Push | Report |
+|---|---|---|---|
+| a push to `main` | stops at once when both tags are present; otherwise as above | pushes what Boot booted | does not run |
+| `workflow_dispatch` on `main` | as on a push | as on a push | does not run |
+| a weekly schedule | builds both from source, whether or not their tags exist, and boots them | does not run | runs if Boot failed |
 
 - **The weekly run is the guarantee against Ubuntu drift.** A runtime or a
   kernel that no longer builds on Ubuntu's newer packages fails there
   within a week, not at the next key change. It pushes nothing, so it needs
   no concurrency group, and a push to `main` cannot displace it.
-- **A failed weekly run opens an issue**, or comments on the one still open
-  from an earlier failure, through a last step with `issues: write` that
-  runs only on failure. GitHub alone would mail only whoever last edited the
-  schedule.
+- **A failed weekly run reaches the repository's issues** through Report.
+  GitHub alone would mail only whoever last edited the schedule.
 - **Pull requests read and never write.** `ci.yml` keeps its top-level
   `contents: read`, and its `libkrun` job gains no permission.
 - **The trust is the repository's writers, and it covers CI alone.** GHCR
@@ -278,16 +281,20 @@ kernel the guest carries, not a second build.
   Present, it pulls the image. Absent, it builds from source at once, with
   no retry. An error is retried, as `pull:ubuntu` retries, and then the
   target builds from source and says so in the log.
-- **It empties its directory before it writes it**, and records the key
-  there when it is done. A target reading the directory refuses
+- **Under §4's Boot it makes no lookup.** Boot passes it the outcome of
+  Boot's own lookup, pull or build, and it does that. A pull that fails
+  there fails the job, with no fallback to a build Boot would not know to
+  upload.
+- **It empties its directory before it writes it**, and records there the
+  key and whether it pulled or built. A target reading the directory refuses
   one whose recorded key is not the current one. buildx's local output does
   not clear its directory, so a kernel left from an older key cannot be
   booted as if it were tested.
 - **The log names, for each artifact, its key and whether it came prebuilt
   or was built**, so a slow run is easy to explain.
-- How the image is pulled and unpacked is left to implementation. A pull
-  that fails after a present lookup is retried the same way, and then
-  falls back to the build from source.
+- How the image is pulled and unpacked is left to implementation. Outside
+  Boot, a pull that fails after a present lookup is retried the same way,
+  and then falls back to the build from source.
 
 The guest's root file system still builds from source on every run (§7).
 A pull request that changes a kernel or runtime input has a new key, which
@@ -416,9 +423,8 @@ request records the real time, as #137 asks.
 - **A new workflow publishes from `main`**, its Boot job on GitHub's
   runner and its Push job with `packages: write`. Boot needs a `ci.runners`
   waiver in `.repocheck.yaml`, on the same ground as the two that exist.
-  Its weekly failure step needs `issues: write`. Boot reads packages, so
-  the code it boots can read what this repository's token can, and write
-  nothing.
+  Its Report job needs `issues: write`. Boot reads packages, so the code
+  it boots can read what this repository's token can, and write nothing.
 - **`test:libkrun` gains a key computation, and in CI a pull**, for each
   artifact. A developer's `test:libkrun` still builds both from source, as
   today, unless they set §5's variable.
