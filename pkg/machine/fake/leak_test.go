@@ -135,7 +135,8 @@ func leakingSuite(t *testing.T, dir, agent string) {
 		return &failingDestroy{Driver: d, mu: &mu, refused: refused}
 	}
 	machinetest.Run(t, failing(newLeakDriver(t, dir, agent, nil)), machinetest.Config{
-		Timeout: 30 * time.Second,
+		Timeout:   30 * time.Second,
+		HostGuest: "a fake guest is a process on this host, on its network and its mounts",
 		// A fake guest is a host process, on the host's clock.
 		PauseHold:  2 * time.Second,
 		SkipSize:   "TestConformance holds the fake to its size; this run is of what the suite leaves behind",

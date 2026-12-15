@@ -42,8 +42,10 @@ func TestConformance(t *testing.T) {
 		Size:    d.size,
 		Timeout: 2 * time.Minute,
 		// Not /tmp, which the guest's systemd may clean at boot.
-		ScratchDir: "/var/lib",
-		Pause:      d.pause,
+		ScratchDir:   "/var/lib",
+		Pause:        d.pause,
+		PowerOff:     []string{"systemctl", "poweroff"},
+		SharedKernel: "a container runs on its host's kernel",
 	})
 }
 
@@ -73,12 +75,14 @@ func TestConformanceThroughAnAgent(t *testing.T) {
 	}
 	d.Agent = agent
 	machinetest.Run(t, d, machinetest.Config{
-		CPUs:       2,
-		Memory:     2 << 30,
-		Size:       d.size,
-		Timeout:    2 * time.Minute,
-		ScratchDir: "/var/lib",
-		Pause:      d.pause,
+		CPUs:         2,
+		Memory:       2 << 30,
+		Size:         d.size,
+		Timeout:      2 * time.Minute,
+		ScratchDir:   "/var/lib",
+		Pause:        d.pause,
+		PowerOff:     []string{"systemctl", "poweroff"},
+		SharedKernel: "a container runs on its host's kernel",
 	})
 }
 

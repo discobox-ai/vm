@@ -80,6 +80,11 @@ func refusals(t *testing.T, name string, values map[string]string) {
 			refused(what+", as a copy", err)
 		}
 	}
+	if !def.TakesBase() {
+		// Or it makes one, and must say what from (Definition.Base).
+		_, err := d.Create(ctx, machine.InstanceSpec{Name: "vm"})
+		refused("a fresh VM of a driver that declares no base", err)
+	}
 	if !caps.Commit {
 		_, err := d.Commit(ctx, inst)
 		refused("Commit without Commit", err)

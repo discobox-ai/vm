@@ -101,6 +101,7 @@ func TestConformance(t *testing.T) {
 				Pause: func(ctx context.Context, inst machine.Instance) error {
 					return fake.Pause(ctx, driver, inst)
 				},
+				HostGuest: "a fake guest is a process on this host, on its network and its mounts",
 				// A fake guest is a host process, on the host's clock.
 				PauseHold: 2 * time.Second,
 			})
