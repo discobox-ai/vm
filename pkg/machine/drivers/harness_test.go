@@ -276,7 +276,7 @@ func TestTestDriverScript(t *testing.T) {
 		}
 		// No secret: a setting, where a secret is sent or kept, and a
 		// log that names the variable itself.
-		for _, v := range []string{"X1_REGION=somewhere-in-the-us", "X1_TOKEN_URL=https://auth.x1.test/token", "X1_KEY_FILE=/somewhere/x1.key"} {
+		for _, v := range []string{"X1_REGION=somewhere-in-the-us", "X1_TOKEN_URL=https://auth.x1.test/token", "X1_KEY_FILE=/somewhere/x1.key", "CREDENTIALS_DIRECTORY=/run/credentials/x1.service", "GOOGLE_APPLICATION_CREDENTIALS=/somewhere/x1.json"} {
 			name, value, _ := strings.Cut(v, "=")
 			out, exit := live(t, pass("TestConformance/boot")+"sent "+value+", set X1_API_KEY and X1_LOGIN \n", v)
 			if exit != 0 || strings.Contains(out, name) || strings.Contains(out, "FAILED") || !strings.Contains(out, "secrets       not checked") {

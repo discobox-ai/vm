@@ -54,7 +54,7 @@ func TestEveryRemoteDriverIsRegisteredEverywhere(t *testing.T) {
 	machineDesign := read(t, "pkg/machine/DESIGN.md")
 	readme := read(t, "README.md")
 	agents := read(t, "AGENTS.md")
-	secrets := read(t, "pkg/machine/secret_test.go")
+	secrets := funcBody(t, read(t, "pkg/machine/secret_test.go"), "TestSecretSends")
 	for _, name := range machine.Names() {
 		t.Run(name, func(t *testing.T) {
 			env, ok := remote(t, name)
@@ -130,6 +130,37 @@ func preconditions(task string) string {
 		return b.String()
 	}
 	return ""
+}
+
+// funcBody is the source of the top-level function name in src, from its
+// "func" to the next top-level one, or to the end.
+func funcBody(t *testing.T, src, name string) string {
+	t.Helper()
+	start := strings.Index(src, "\nfunc "+name+"(")
+	if start < 0 {
+		t.Fatalf("no func %s", name)
+	}
+	body := src[start+1:]
+	if end := strings.Index(body, "\nfunc "); end >= 0 {
+		body = body[:end]
+	}
+	return body
+}
+
+// TestFuncBodyIsOneFunction pins that a case in another test of the same
+// file doesn't count as one of TestSecretSends.
+func TestFuncBodyIsOneFunction(t *testing.T) {
+	src := "package x\n\nfunc TestSecretSends(t *testing.T) {\n\t{\"daytona\", `a`},\n}\n\nfunc TestASecretIsNeverConfiguration(t *testing.T) {\n\t{\"boxd\", `b`},\n}\n"
+	body := funcBody(t, src, "TestSecretSends")
+	if !strings.Contains(body, "{\"daytona\", `") {
+		t.Errorf("TestSecretSends's own case is missing from %q", body)
+	}
+	if strings.Contains(body, "{\"boxd\", `") {
+		t.Errorf("a case of another test is counted: %q", body)
+	}
+	if got := funcBody(t, src, "TestASecretIsNeverConfiguration"); !strings.Contains(got, "boxd") {
+		t.Errorf("the last function runs to the end of the file: %q", got)
+	}
 }
 
 // testFuncs is the top-level test functions declared in a package's

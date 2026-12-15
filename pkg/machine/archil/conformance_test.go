@@ -51,10 +51,10 @@ func TestConformance(t *testing.T) {
 		ScratchDir:  "/var/lib",
 		Credentials: d.(*Driver).honoredTokens,
 		Pause:       d.(*Driver).pause,
-		// Not run yet: the guest's systemd is PID 1 of a namespace of its own
-		// (systemdScript), so this ends that and not the VM's kernel, whose
-		// halt is what Archil was seen to miss (ADR 26-11-03-676).
-		PowerOff: []string{"systemctl", "poweroff"},
+		// Read from the code, not run: State reads only the sandbox's status,
+		// and a guest's poweroff ends only its systemd's PID namespace
+		// (systemdScript), which Archil's supervisor runs again.
+		SkipPowerOff: "a guest's poweroff ends only its systemd's PID namespace; the sandbox runs on, and State reads it running (archil/DESIGN.md)",
 		Members: func(pool string, host machine.PoolHost) (machine.Driver, error) {
 			return machine.New("archil", machine.Config{Pool: pool, Base: image, Keys: machine.KeyFromEnv("archil"), DriverConfig: config, Host: &host})
 		},

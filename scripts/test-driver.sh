@@ -126,7 +126,7 @@ BEGIN {
 	for (k in ENVIRON) {
 		if (k in declared) least = 6
 		else if (k ~ /(KEY|TOKEN|SECRET|PASSWORD)$|(^|_)(KEY|TOKEN|SECRET|PASSWORD|PASSWD|PASS|PAT|CREDENTIALS?)(_|$)/ &&
-		    k !~ /_(URL|FILE|PATH|DIR|NAME)$/) least = 12
+		    k !~ /_(URL|FILE|PATH|DIR|DIRECTORY|NAME)$/ && k != "GOOGLE_APPLICATION_CREDENTIALS") least = 12
 		else continue
 		v = ENVIRON[k]
 		gsub(/^[[:space:]]+|[[:space:]]+$/, "", v)
