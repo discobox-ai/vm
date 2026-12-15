@@ -411,7 +411,9 @@ func newEnv(t *testing.T, extra ...string) env {
 	if tg.root == "" {
 		e.root = t.TempDir()
 		if tg.driver != "fake" {
-			if tg.remote {
+			// A pool given by the environment is the run's own (test:driver
+			// makes one), whatever the driver's target.
+			if os.Getenv(poolEnv) != "" {
 				e.requireEmptyPool()
 			}
 			// A real driver may hold VMs outside the state root (docker

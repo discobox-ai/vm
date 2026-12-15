@@ -341,9 +341,10 @@ provider: conformance in pool `conformance`, its VMs named for its run, and
 harness prints as `e2e pool`. That suite removes every VM its pool lists, so
 the harness never gives it `e2e` or a pool from the environment: another run
 or host may be using those. The harness runs the live stages only when every
-offline stage passed, and `internal/e2e` only when conformance passed. On a
-remote driver `internal/e2e` also fails, removing nothing, if its fresh pool
-lists a VM before the suite has made one: the driver's listing then reaches
+offline stage passed, and `internal/e2e` only when conformance passed. `internal/e2e`
+also fails, removing nothing, if the pool the harness gave it
+(`DISCO_VM_E2E_POOL`, whichever target the driver has) lists a VM before the
+suite has made one: the driver's listing then reaches
 past its pool. The probe above stays worth running first, since the check sees
 only what the account holds when the suite starts. A driver with no case of its
 own in `internal/e2e` gets the generic one, which needs
