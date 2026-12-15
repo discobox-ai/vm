@@ -391,12 +391,12 @@ credential also carries `Credential.ID`, a non-secret handle, and
 `RevokeCredential(id)` revokes that one alone (ADR 26-12-08-286): it needs no
 instance, so it works after the VM is committed or gone; a repeat is not an
 error, an ID of another pool is refused, and a driver that mints none is
-`ErrUnsupported`. daytona is the exception: Daytona revokes no single signed
-URL and the driver revokes none at a commit, so its credentials carry no ID,
-`RevokeCredential` is `ErrUnsupported`, and a commit gives the VM a new
-sandbox, which an old URL does not name. Token life stays fixed. boat's
-credential is the service's own (`URLs.Shared`: the same at every call, no
-ID, no expiry; ADR 26-12-08-916), as [boat/DESIGN.md](boat/DESIGN.md) says.
+`ErrUnsupported`. daytona and boat are the exceptions. Daytona revokes no
+single signed URL and the driver revokes none at a commit, so its credentials
+carry no ID, `RevokeCredential` is `ErrUnsupported`, and a commit gives the
+VM a new sandbox, which an old URL does not name. Token life stays fixed. boat's
+token is the service's own (`URLs.Shared`), the same at every call, with no
+ID and no expiry (ADR 26-12-08-916), as [boat/DESIGN.md](boat/DESIGN.md) says.
 
 ## The VM root holds its workspace
 
