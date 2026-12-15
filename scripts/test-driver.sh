@@ -17,7 +17,10 @@
 # Live, with LIVE=1 and the driver's key in the environment:
 #   conformance   machinetest against the provider (TestConformance), in
 #                 pool conformance
-#   e2e           internal/e2e with DISCO_VM_DRIVER=NAME, in pool e2e
+#   e2e           internal/e2e with DISCO_VM_DRIVER=NAME, in a pool of this
+#                 run's own, e2e-<8 hex digits>, which it prints: the suite
+#                 removes every VM of its pool, and the provider's account
+#                 is shared with other runs, hosts and pools
 #
 # With LIVE=1, TEST_DRIVER_ENV names a file of the driver's variables (its
 # key), which this reads itself, so whoever runs it needn't open the file.
@@ -307,7 +310,11 @@ if [ "${LIVE:-}" = 1 ]; then
 		echo "secrets       not checked  no key to look for in the logs: none is set in ${DECLARED_ENV% }"
 	fi
 	stage conformance go test -count=1 -timeout 90m -v -run '^TestConformance$' "./pkg/machine/$name"
-	stage e2e env DISCO_VM_DRIVER="$name" DISCO_VM_E2E_REMOTE=1 go test -count=1 -timeout 90m -v ./internal/e2e
+	# Never pool e2e, nor one from the environment: another run or host
+	# may be using it, and internal/e2e removes all of its pool's VMs.
+	e2e_pool=e2e-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')
+	echo "e2e pool      $e2e_pool"
+	stage e2e env DISCO_VM_DRIVER="$name" DISCO_VM_E2E_REMOTE=1 DISCO_VM_E2E_POOL="$e2e_pool" go test -count=1 -timeout 90m -v ./internal/e2e
 else
 	echo "live stages not run: set LIVE=1 and the driver's key to run them"
 fi

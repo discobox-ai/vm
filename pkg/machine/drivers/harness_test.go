@@ -5,7 +5,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -26,6 +28,8 @@ case "$*" in
 *) s=other ;;
 esac
 cat "$STUB_DIR/$s" 2>/dev/null
+# The pool internal/e2e was given, for a test that asks.
+case "$*" in *internal/e2e*) [ -z "${STUB_POOLS:-}" ] || echo "${DISCO_VM_E2E_POOL:-}" >>"$STUB_POOLS" ;; esac
 # An interrupted run: the script, this one's parent, is stopped.
 [ "$s" != other ] || [ -z "${STUB_STOPS:-}" ] || kill -TERM "$PPID"
 exit "$(cat "$STUB_DIR/$s.code" 2>/dev/null || echo 0)"
@@ -338,6 +342,40 @@ func TestTestDriverScript(t *testing.T) {
 		out, exit := live(t, "--- PASS: TestConformance (900.00s)\n    --- PASS: TestConformance/stuck (335.51s)\n    --- PASS: TestConformance/boot (40.00s)\nok\n", "TEST_DRIVER_ENV=x1.env")
 		if exit != 0 || !strings.Contains(out, "slow: TestConformance/stuck took 335s") || strings.Contains(out, "slow: TestConformance took") || strings.Contains(out, "slow: TestConformance/boot") {
 			t.Errorf("exit %d\n%s\nwant 0, naming only TestConformance/stuck as slow", exit, out)
+		}
+	})
+	t.Run("each run's e2e pool is its own", func(t *testing.T) {
+		// internal/e2e removes every VM of its pool, and the provider's
+		// account is shared: a pool of the environment's, or one every run
+		// uses, is someone else's too.
+		pools := filepath.Join(t.TempDir(), "pools")
+		var printed []string
+		for range 2 {
+			out, exit := live(t, pass("TestConformance/boot"), "TEST_DRIVER_ENV=x1.env", "STUB_POOLS="+pools, "DISCO_VM_E2E_POOL=e2e")
+			if exit != 0 {
+				t.Fatalf("exit %d\n%s\nwant 0", exit, out)
+			}
+			m := regexp.MustCompile(`(?m)^e2e pool +(\S+)$`).FindStringSubmatch(out)
+			if m == nil {
+				t.Fatalf("the output names no e2e pool:\n%s", out)
+			}
+			printed = append(printed, m[1])
+		}
+		b, err := os.ReadFile(pools)
+		if err != nil {
+			t.Fatal(err)
+		}
+		given := strings.Fields(string(b))
+		if !slices.Equal(given, printed) {
+			t.Fatalf("internal/e2e was given pools %q, the output named %q", given, printed)
+		}
+		for _, p := range given {
+			if !regexp.MustCompile(`^e2e-[0-9a-f]{8}$`).MatchString(p) {
+				t.Errorf("pool %q, want e2e-<8 hex digits>", p)
+			}
+		}
+		if given[0] == given[1] {
+			t.Errorf("two runs shared pool %s", given[0])
 		}
 	})
 	t.Run("a key file that isn't there", func(t *testing.T) {
