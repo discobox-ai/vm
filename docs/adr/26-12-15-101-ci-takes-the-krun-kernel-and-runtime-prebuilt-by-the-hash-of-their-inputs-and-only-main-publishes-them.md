@@ -64,23 +64,28 @@ What is true today:
   waives `ci.runners` for `ci.yml` and `krun-runtime.yml` on that ground.
   There is no `actions/cache` in the job (#104 is closed), and repostd's
   `ci.no-actions-cache` rules it out.
-- **Depot builds the kernel in about a minute, and has not been seen to
-  reuse it.** CI's `linux-guest` job builds the same Dockerfile on Depot,
-  each architecture on its own 16-core builder. In both runs below, the amd64
-  `krun-kernel` stage ran from scratch. The steps reported `CACHED` were the
-  arm64 builder's, whose kernel stage does nothing.
+- **Depot builds the kernel in about a minute.** CI's `linux-guest` job
+  builds the same Dockerfile on Depot, each architecture on its own 16-core
+  builder, with the Depot project's shared cache and no `--no-cache`. In
+  both runs below, the amd64 `krun-kernel` stage ran from scratch. The steps
+  reported `CACHED` were the arm64 builder's, whose kernel stage does
+  nothing. Nothing guarantees that a later run will not take the stage from
+  that cache.
 
-  | run | the kernel stage's apt step | the kernel's compile | the whole job |
+  | run | the kernel stage's apt step | the kernel's compile | the task step, both architectures |
   |---|---|---|---|
-  | `main`, 49011953577 | 57 s | 51 s | 2.5 min |
-  | #347 from `ibuildthecloud-bot`'s fork, 49004634679 | 141 s | 55 s | 5.4 min |
+  | `main`, 49011953577 | 57 s | 51 s | 143 s |
+  | #347 from `ibuildthecloud-bot`'s fork, 49004634679 | 141 s | 55 s | 316 s |
 
   Every pull request the bot opens comes from that fork. Depot ran #347's
   build after an OIDC challenge, so a fork's pull request can build there.
 - **The repository is public**, so a fork's pull request runs with a
   read-only `GITHUB_TOKEN` and no `packages: write`. A pull request from a
   branch of this repository can ask for `packages: write`, and so can any
-  workflow a writer pushes.
+  workflow a writer pushes. Three workflows ask for it today: `agent.yml` on
+  a push to `main` or a `v*` tag, `krun-runtime.yml` on a `krun/v*` tag,
+  and `linux-guest.yml` on a `linux/v*` tag. A writer can push any of those
+  tags to a commit that is not on `main`.
 
 ## Decision
 
@@ -93,13 +98,19 @@ final stage is `FROM scratch` with `krun/vmlinux` and `krun/version`, the
 same files the guest image carries today.
 
 - The guest image's build takes the kernel as a named context, and the
-  `assemble` stage copies it from there for `linux/amd64`, as it copies the
-  stage today. The guest image's published contents do not change.
+  `assemble` stage copies it from there for `linux/amd64` only, as it
+  copies the stage's output today. The guest image's published contents do
+  not change.
+- **An arm64 guest gets no kernel, as today.** Built alone
+  (`build:linux-guest GUEST_ARCH=arm64`), its context is an empty directory,
+  so it neither pulls nor builds the amd64 kernel. In the two-platform Depot
+  build, the kernel is built once, and the arm64 `assemble` ignores it.
 - **CI's `linux-guest` job and `release:linux-guest` build the kernel from
-  source on Depot**, as part of the same Depot run as the image. So every pull
-  request still checks that the kernel builds on Ubuntu's live pockets. The
-  release still builds with `--no-cache` (§6). Whether that is a bake file or
-  two Depot builds is left to implementation.
+  source on Depot**, as part of the same Depot run as the image. The release
+  builds with `--no-cache` (§6). The pull request job uses Depot's shared
+  cache, so it may or may not read Ubuntu's pockets again. §4's weekly run is
+  what guarantees that. Whether this is a bake file or two Depot builds is
+  left to implementation.
 
 The split gives the kernel a build context that holds its inputs and nothing
 else, so §2 can key it by that context. As a stage of the guest's
@@ -111,35 +122,38 @@ A key is the SHA-256 of a short text:
 
 ```
 <artifact> <key format version>
-tree <git tree hash of the build context at HEAD>
+files <a hash of every file in the build context: its path, mode, and content>
 platform <the target platform> build <the build platform>
-<each build argument the Taskfile passes, by name and value>
+args <the build's arguments, as the Taskfile passes them to buildx>
 ```
 
-| artifact | build context | build arguments |
+| artifact | build context | build arguments today |
 |---|---|---|
 | `krun-kernel` | `pkg/guest/linux/krun-kernel` | `UBUNTU_IMAGE` |
 | `krun-runtime` | `pkg/machine/libkrun/runtime` | `UBUNTU_IMAGE`, `RUNTIME_VERSION` |
 
-- **The git tree hash covers every file in the context**, so a key cannot
-  leave a file out. An edit to a comment in the context changes the key too,
-  which costs one build from source.
+- **The files are the directory's, as buildx sends them**, tracked by git or
+  not, committed or not. A key cannot leave a file out. An edit to a
+  comment in the context changes the key too, which costs one build from
+  source.
+- **A working tree with changes just has a new key.** No tag holds it, so a
+  developer who edits `krun-kernel.config` builds from source, and the
+  directory records that key like any other (§5).
 - **The platforms are in the key**, since the build platform decides between
   a native and a cross compiler for the kernel.
-- **The build arguments are the Taskfile's**, the same values the build
-  target passes. A build argument added to a build target is added to its
-  key in the same change, and `REVIEW.md` says so.
+- **The arguments come from the build command itself.** Each build target
+  keeps its buildx arguments, every `--build-arg`, `--target`, and anything
+  else but the output, in one Taskfile variable. The build command and the
+  key both read that variable. A build argument added to the target is in
+  the key with no second edit, so no list is kept by hand.
 - **The key format version** changes whenever the text's layout changes, so
   a new format never matches an old tag.
-- **A context with uncommitted changes has no key.** That includes an
-  untracked file in it, since the build would send that file too. Its tree
-  is not what `HEAD` names, so the build runs from source.
 - **Ubuntu's live pockets are outside the key.** A prebuilt kernel or runtime
   was compiled with the packages Ubuntu had on the day `main` built it. A
   build from source of the same key may install newer ones. The sources and
   configuration are the same, and `go tool task ubuntu:bump` changes the
-  key. §4's weekly run and §1's Depot build catch a source that stops
-  building on newer packages, and releases build from source (§6).
+  key. §4's weekly run guarantees that a source which stops building on
+  newer packages fails within a week, and releases build from source (§6).
 
 ### 3. Prebuilts live in one GHCR package, tagged by artifact and key
 
@@ -159,7 +173,7 @@ example, `disco-vm-ci:krun-kernel-<key>` holds `krun/vmlinux` and
 ### 4. Only main publishes, and it publishes what booted
 
 A new workflow, on a push to `main`, on `workflow_dispatch`, and on a weekly
-schedule, is the only one that asks for `packages: write`. Its one job runs
+schedule, is the only one meant to write `disco-vm-ci`. Its one job runs
 only when `github.ref` is `refs/heads/main`, on GitHub's `ubuntu-24.04` for
 `/dev/kvm`. Its steps are Taskfile targets:
 
@@ -177,13 +191,16 @@ only when `github.ref` is `refs/heads/main`, on GitHub's `ubuntu-24.04` for
   next key change.
 - **Pull requests read and never write.** `ci.yml` keeps its top-level
   `contents: read`, and its `libkrun` job gains no permission.
-- **The trust is the repository's writers.** GHCR tags can be moved, and
-  pull requests pull by tag. A writer could push a workflow that overwrites
-  a tag, so a writer could make the job boot a kernel or runtime that is not
-  its source. A writer can already change `ci.yml` itself on a branch, and
-  make the job report anything. A fork cannot write the package. The
-  release lines stay pinned by digest in code, so nothing shipped depends on
-  a tag here.
+- **The trust is the repository's writers, and it covers CI alone.** GHCR
+  tags can be moved, and CI pulls by tag. Every workflow with
+  `packages: write` can write the package: this one, `agent.yml`, and the
+  tag-triggered `krun-runtime.yml` and `linux-guest.yml`, which a writer can
+  run on a commit that is not on `main` by pushing a tag. So a writer could
+  make the job boot a kernel or runtime that is not its source. A writer can
+  already change `ci.yml` itself on a branch, and make the job report
+  anything. A fork cannot write the package. The release lines stay pinned
+  by digest in code, so nothing shipped depends on a tag here. Only CI pulls
+  (§5), so nothing from this package runs on a developer's host.
 - **A failed publish costs time, not correctness.** Until a later push to
   `main` or a manual run publishes the key, pull requests build it from
   source.
@@ -196,14 +213,19 @@ For each artifact, one target writes its directory, `build/krun-kernel` or
 `build/krun-runtime`, and nothing else does. `test:libkrun`, the guest
 image's local build, and a developer all go through it.
 
-- **It computes the key.** When the context is clean and the tag exists, it
+- **Pulling is opt-in, and only CI opts in.** One variable lets the target
+  pull. `ci.yml`'s `libkrun` job and §4's publisher on a push set it, and
+  nothing else does. Without it the target builds from source, as today. A
+  developer's machine or a discobox box runs a runtime it built itself
+  unless someone sets the variable by hand, so a moved tag never reaches a
+  host by default. The variable's name is left to implementation.
+- **It computes the key.** When pulling is allowed and the tag exists, it
   pulls the image. Otherwise it builds from source.
 - **It empties the directory first**, and records the key there when it is
-  done. A target reading the directory refuses one whose recorded key is not
-  the current one. buildx's local output does not clear its directory, so a
-  kernel left from an older key cannot be booted as if it were tested.
-- **A variable forces both builds from source.** Its name is left to
-  implementation.
+  done, whether it pulled or built. A target reading the directory refuses
+  one whose recorded key is not the current one. buildx's local output does
+  not clear its directory, so a kernel left from an older key cannot be
+  booted as if it were tested.
 - **The log names, for each artifact, its key and whether it came prebuilt
   or was built**, so a slow run is easy to explain.
 - How the image is pulled and unpacked is left to implementation. It must
@@ -213,15 +235,17 @@ image's local build, and a developer all go through it.
 The guest's root file system still builds from source on every run (§7).
 A pull request that changes a kernel or runtime input has a new key, which
 no tag has yet, so it builds and boots that input from source. That is #137's
-third condition, and it holds by construction.
+third condition. It holds by construction for any file in the context and
+any argument the build command passes (§2).
 
 ### 6. Releases never take a prebuilt
 
 - **`krun/v*`** builds with `RUNTIME_VERSION` set to the tag, which is in the
   runtime's key, and no publish ever uses that value. So its `test:libkrun`
   always builds the runtime from source, and `release:krun-runtime` still
-  pushes the build that booted. The release workflow also sets §5's variable,
-  so the release keeps that property if the key's arguments change.
+  pushes the build that booted. The release workflow never sets §5's
+  variable, so it would build from source even if the key's arguments
+  changed.
 - **`linux/v*`** builds the kernel from source on Depot with `--no-cache`, as
   it builds the rest of the image today (§1).
 
@@ -249,14 +273,18 @@ request records the real time, as #137 asks.
 - **Build the guest image and the runtime on Depot for every pull request,
   with no cache**, and copy the output to the KVM runner. There is no key,
   no package, no publishing workflow, and no new trust. Depot's builders
-  already take a fork's pull request. On #347 the whole guest image,
-  kernel included, took about 3.5 minutes of a 5.4-minute job. The runtime
-  has not been measured on Depot. On the runner, libkrun's `make` alone takes
-  141 to 239 s. The job would come to about 8 to 9 minutes, against about 6.5
-  for this decision, and spends Depot minutes on every pull request.
-  It loses on time alone. If the owner prefers fewer moving parts to the 2
-  minutes, this is the design to take instead.
-- **Build on Depot now, and add prebuilts later**, when the job stays over
+  already take a fork's pull request. The whole guest image for both
+  architectures, kernel included, took 143 s on `main` and 316 s on #347,
+  counting the task step's own setup. The runtime has not been measured on
+  Depot. It would build beside the
+  guest image, and on the runner libkrun's `make` alone takes 141 to 239 s.
+  With the guest image's range alone, the job would come to about 7.5 to
+  10.5 minutes, against about 6.5 for this decision: 1 to 4 minutes more,
+  and Depot minutes on every pull request. This decision takes the time.
+  If the owner prefers no new package, workflow, or tag trust to those
+  minutes, this is the design to take instead. The implementing pull request
+  measures the runtime on Depot first, if the owner asks.
+- **Build on Depot now, and add prebuilts later**, if the job stays over
   about 8 minutes once measured. It defers this decision's machinery until
   it is needed. It also means the implementing pull request moves the build
   to Depot, and a later one moves it off again for the two artifacts, so the
@@ -293,8 +321,8 @@ request records the real time, as #137 asks.
   request until the next release. A key needs no release to reuse a build.
 - **A key over a hand-kept list of input files.** A file left out of the
   list would let a pull request boot a stale kernel or runtime while
-  reporting it tested. A git tree hash of a context that holds only the
-  inputs cannot leave one out. Keying the kernel by the whole of
+  reporting it tested. A hash of every file in a context that holds only
+  the inputs cannot leave one out. Keying the kernel by the whole of
   `pkg/guest/linux` would rebuild it on every guest edit.
 - **Provenance checked on every pull**, an attestation that the tag was
   pushed by the publishing workflow from `refs/heads/main`. It would close
@@ -320,15 +348,16 @@ request records the real time, as #137 asks.
 - **A new workflow publishes from `main`**, with `packages: write`, on
   GitHub's runner. It needs a `ci.runners` waiver in `.repocheck.yaml`, on
   the same ground as the two that exist.
-- **`test:libkrun` gains a key computation and a pull** for each artifact,
-  and `krun-runtime.yml` sets the variable that forces a build from source.
+- **`test:libkrun` gains a key computation, and in CI a pull**, for each
+  artifact. A developer's `test:libkrun` still builds both from source, as
+  today, unless they set §5's variable.
 - **A pull request that changes an input still takes the full time**, and
   so does the push to `main` that merges it, once, to publish.
 - **The weekly run costs one KVM job a week.**
 - **ADR 26-11-03-530** gains the supersession note on its §5 and §9 when this
   is accepted. `DESIGN.md` gains the prebuilts beside the release lines, and
-  `REVIEW.md` the rule that a build argument added to the kernel's or the
-  runtime's build target is added to its key.
+  `REVIEW.md` the rule that the kernel's and the runtime's build targets
+  pass buildx no argument outside the variable their key reads.
 
 ## Deferred
 
