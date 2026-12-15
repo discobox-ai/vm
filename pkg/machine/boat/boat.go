@@ -1014,12 +1014,6 @@ func hostedToken(h hosted) (string, error) {
 	return token, nil
 }
 
-// Reach is ErrUnsupported: the driver holds no pool's boundary
-// (Capabilities.Members), so no pool of it has a host (ADR 26-12-01-532 §4).
-func (*Driver) Reach(context.Context, machine.Instance) (machine.Reach, error) {
-	return machine.Reach{}, fmt.Errorf("boat: a pool with a host: %w", machine.ErrUnsupported)
-}
-
 // RevokeCredential is ErrUnsupported: Boat's port token is the port's, one
 // for every caller, and Boat revokes none alone, so Service's credentials
 // carry no ID (ADR 26-12-08-916). A destroy and a commit still leave none
