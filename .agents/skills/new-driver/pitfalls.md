@@ -24,12 +24,12 @@ missed it, add the shared test too, and name it on the line.
   default). Set the lifecycle on every create and fork, and renew it at
   start and attach. (`daytona/REVIEW.md`)
 - A stop kept the machine warm, so a start a moment later found the
-  processes and `/tmp` from before it (Boat, Dec 13, 2026). Reboot a
+  processes and `/tmp` from before it. Reboot a
   guest that kept its boot ID: a driver that ends the guest's init at a stop
   leaves no process either way. (`machinetest`'s `a-quick-restart-is-a-new-boot`,
   which only a live run makes; have the fake keep its processes over a stop.)
 - A guest powered itself off, and the provider read it as running and failed
-  its stop (Boat, Dec 13, 2026). The VM must read stopped, start again, and
+  its stop. The VM must read stopped, start again, and
   be removed. (`machinetest`'s `a-guest-powers-itself-off`, which
   a live run skips only with a reason, `Config.SkipPowerOff`. It failed on the Vercel driver, Dec 14, 2026: the
   VM still read running after 5 minutes.) Daytona also goes on reading
@@ -231,8 +231,8 @@ missed it, add the shared test too, and name it on the line.
   (`pkg/machine/REVIEW.md`)
 - A driver with an image of its own declared no `Definition.Base`, so its
   help said it refuses a fresh VM, and the refusals stage skipped its fresh
-  creates (Boat, Dec 13, 2026). Declare a base wherever `Create` takes no
+  creates. Declare a base wherever `Create` takes no
   `From`. Enforced by `refusals_test.go`.
-- A key lacked one action a capability needs (Boat's `host`). Call each
+- A key lacked one action a capability needs (a `host` action). Call each
   action where it is needed and nowhere before, so a key without it fails
   that alone and not every create, and report the live tests it fails.
