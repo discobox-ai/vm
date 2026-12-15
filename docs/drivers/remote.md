@@ -48,6 +48,15 @@ A remote driver keeps every fact about a VM in its provider: names,
 labels, and what the API reports (ADR 26-10-23-417). Every host with the
 key and the pool sees the same VMs, and a host can be thrown away.
 
+## The account is shared
+
+Many hosts and pools use one provider workspace, beside whatever else it
+holds. A remote driver makes, lists and removes only what carries its
+pool's labels (`ai.discobox.vm.pool`, and `ai.discobox.vm.region` where it
+has one), named `dvm-<pool>--<name>`; it finds something by that name alone
+only where the provider labels nothing for the call that made it. It
+changes no account-wide setting.
+
 ## Embedding
 
 A program that embeds the engine builds the driver with `machine.New`, and
@@ -75,7 +84,11 @@ Each task checks what it needs before it runs, and its comment in
 its pool but doesn't fail on leftovers. One that is interrupted can leave VMs in those
 pools, named for the run (`conformance-<hex>`, `e2e`'s by test): list them
 with `disco-vm --driver <driver> --pool conformance ls -a`, and the same for
-`e2e`, and remove them with `rm -f`.
+`e2e`, and remove them with `rm -f`, only the names of your run in
+`conformance`: another host's may be running beside it. `internal/e2e`
+removes every VM of its pool, so these tasks are run in a workspace no one
+else runs them in at the time, or with `DISCO_VM_E2E_POOL` set to a pool of
+their own; `test:driver` gives each run one, `e2e-<hex>`.
 
 ## Adding one
 
