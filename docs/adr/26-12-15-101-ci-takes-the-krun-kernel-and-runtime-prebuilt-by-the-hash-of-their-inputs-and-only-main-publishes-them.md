@@ -64,7 +64,8 @@ What is true today:
   waives `ci.runners` for `ci.yml` and `krun-runtime.yml` on that ground.
   There is no `actions/cache` in the job (#104 is closed), and repostd's
   `ci.no-actions-cache` rules it out.
-- **Depot builds the kernel in about a minute.** CI's `linux-guest` job
+- **Depot compiles the kernel in about a minute, and runs its stage in 2 to
+  3.** CI's `linux-guest` job
   builds the same Dockerfile on Depot, each architecture on its own 16-core
   builder, with the Depot project's shared cache and no `--no-cache`. In
   both runs below, the amd64 `krun-kernel` stage ran from scratch. The steps
@@ -105,12 +106,19 @@ same files the guest image carries today.
   (`build:linux-guest GUEST_ARCH=arm64`), its context is an empty directory,
   so it neither pulls nor builds the amd64 kernel. In the two-platform Depot
   build, the kernel is built once, and the arm64 `assemble` ignores it.
+- **A build from source stays one BuildKit graph.** The guest image's build
+  takes the kernel either from the kernel's build target in the same graph,
+  as a bake file's target context does, or from §5's pulled directory. So
+  the kernel and the root still build in parallel, as they do today, on
+  every path that builds the kernel from source: a pull request that changes
+  its key, the push that merges it, the weekly run, a release, and a
+  developer's `test:libkrun`. Building the kernel into a directory first and
+  the guest after would add the root's 80 s to each of those.
 - **CI's `linux-guest` job and `release:linux-guest` build the kernel from
-  source on Depot**, as part of the same Depot run as the image. The release
-  builds with `--no-cache` (§6). The pull request job uses Depot's shared
-  cache, so it may or may not read Ubuntu's pockets again. §4's weekly run is
-  what guarantees that. Whether this is a bake file or two Depot builds is
-  left to implementation.
+  source on Depot**, in the same graph as the image. The release builds with
+  `--no-cache` (§6). The pull request job uses Depot's shared cache, so it
+  may or may not read Ubuntu's pockets again. §4's weekly run is what
+  guarantees that.
 
 The split gives the kernel a build context that holds its inputs and nothing
 else, so §2 can key it by that context. As a stage of the guest's
@@ -137,8 +145,8 @@ args <the build's arguments, as the Taskfile passes them to buildx>
   comment in the context changes the key too, which costs one build from
   source.
 - **A working tree with changes just has a new key.** No tag holds it, so a
-  developer who edits `krun-kernel.config` builds from source, and the
-  directory records that key like any other (§5).
+  developer who edits `krun-kernel.config` builds from source, as today
+  (§5).
 - **The platforms are in the key**, since the build platform decides between
   a native and a cross compiler for the kernel.
 - **The arguments come from the build command itself.** Each build target
@@ -167,70 +175,112 @@ example, `disco-vm-ci:krun-kernel-<key>` holds `krun/vmlinux` and
 - **It is CI's, not a release line.** Nothing in disco-vm pins it or pulls it
   at run time. `libkrun.DefaultRuntime` and `linuximage.DefaultBase` still
   name the `krun/v*` and `linux/v*` releases, by digest.
-- **The publisher writes a tag once.** It skips a key whose tag exists, and
-  never overwrites one.
+- **A lookup has three outcomes.** A tag is present when the registry
+  returns its manifest. It is absent when the registry answers that the
+  manifest is unknown. Any other answer is an error: a 401 or 403, as an
+  anonymous lookup gets while the package is still private, a 5xx, or a
+  timeout. §4 and §5 each say what they do with an error, and neither reads
+  one as absent.
+- **The publisher writes a tag once.** It pushes only a key it found absent,
+  and never overwrites one.
+- **A bad prebuilt is replaced by hand.** A tag that passed the publisher's
+  boot can still be wrong: a flaky pass, a bug the tests miss, or a tag a
+  writer moved. Nothing compares it again until its key changes. The repair
+  is that an owner deletes the tag's version from the package and runs the
+  publisher by hand, which finds the key absent and builds it again. Bumping
+  the key format version (§2) repairs every key at once.
 
 ### 4. Only main publishes, and it publishes what booted
 
-A new workflow, on a push to `main`, on `workflow_dispatch`, and on a weekly
-schedule, is the only one meant to write `disco-vm-ci`. Its one job runs
-only when `github.ref` is `refs/heads/main`, on GitHub's `ubuntu-24.04` for
-`/dev/kvm`. Its steps are Taskfile targets:
+A new workflow is the only one meant to write `disco-vm-ci`. Every job in
+it runs only when `github.ref` is `refs/heads/main`. Each step is a Taskfile
+target. It has two jobs.
 
-1. It computes both keys, and stops if both tags exist. That is a registry
-   lookup, and the usual case on a push.
-2. It builds each missing artifact from source, and takes each present one
-   prebuilt.
-3. It runs `test:libkrun` on them.
-4. It pushes the missing ones only if that passed, as `krun-runtime.yml`
-   pushes the build that booted.
+1. **Boot**, on GitHub's `ubuntu-24.04` for `/dev/kvm`, with only
+   `contents: read`. It computes both keys and looks each tag up. It builds
+   each absent artifact from source, takes each present one prebuilt, and
+   runs `test:libkrun` on them. If that passes, it uploads the absent ones'
+   directories as a workflow artifact. A lookup error fails the job, so the
+   publisher never reads an error as absent.
+2. **Push**, after Boot, with `packages: write`. It downloads that artifact,
+   looks each key up again, and pushes each one still absent as its image.
+   It runs no build and boots nothing, so no code it pulled or built runs
+   while it holds the token. This is how `krun-runtime.yml` keeps its token
+   to the step that pushes, taken one step further.
 
-- **The weekly run builds both from source** and boots them, whether or not
-  their tags exist, and pushes nothing that exists. A runtime that no longer
-  builds on Ubuntu's newer packages fails there within a week, not at the
-  next key change.
+Each trigger does this:
+
+| trigger | Boot | Push |
+|---|---|---|
+| a push to `main` | stops at once when both tags are present; otherwise as above | pushes what Boot booted |
+| `workflow_dispatch` on `main` | as on a push | as on a push |
+| a weekly schedule | builds both from source, whether or not their tags exist, and boots them | does not run |
+
+- **The weekly run is the guarantee against Ubuntu drift.** A runtime or a
+  kernel that no longer builds on Ubuntu's newer packages fails there
+  within a week, not at the next key change. It pushes nothing, so it needs
+  no concurrency group, and a push to `main` cannot displace it.
+- **A failed weekly run opens an issue**, or comments on the one still open
+  from an earlier failure, through a last step with `issues: write` that
+  runs only on failure. GitHub alone would mail only whoever last edited the
+  schedule.
 - **Pull requests read and never write.** `ci.yml` keeps its top-level
   `contents: read`, and its `libkrun` job gains no permission.
 - **The trust is the repository's writers, and it covers CI alone.** GHCR
-  tags can be moved, and CI pulls by tag. Every workflow with
-  `packages: write` can write the package: this one, `agent.yml`, and the
-  tag-triggered `krun-runtime.yml` and `linux-guest.yml`, which a writer can
-  run on a commit that is not on `main` by pushing a tag. So a writer could
-  make the job boot a kernel or runtime that is not its source. A writer can
-  already change `ci.yml` itself on a branch, and make the job report
-  anything. A fork cannot write the package. The release lines stay pinned
-  by digest in code, so nothing shipped depends on a tag here. Only CI pulls
-  (§5), so nothing from this package runs on a developer's host.
+  tags can be moved, and CI pulls by tag. GHCR grants a package's Actions
+  access per repository, not per workflow, so with this repository's access
+  every workflow in it that holds `packages: write` can write the package:
+  this one, `agent.yml`, and the tag-triggered `krun-runtime.yml` and
+  `linux-guest.yml`, which a writer can run on a commit that is not on
+  `main` by pushing a tag. The package grants Actions access to this
+  repository alone.
+- **A moved tag is wider than a writer's edit to `ci.yml`.** An edit to
+  `ci.yml` on a branch changes that branch's runs, and shows in its diff. A
+  moved tag changes the `libkrun` job on every pull request and on `main`,
+  stays until §3's repair, and leaves nothing to review. It cannot reach a
+  release, since the release lines stay pinned by digest in code and never
+  take a prebuilt (§6). It cannot reach a developer's host, since only CI
+  pulls (§5). The worst it does is make CI boot a kernel or runtime that is
+  not its source, and report that as tested. §3's repair and the
+  provenance check deferred below are the answers to it. A fork cannot
+  write the package.
 - **A failed publish costs time, not correctness.** Until a later push to
   `main` or a manual run publishes the key, pull requests build it from
   source.
-- **One publish runs at a time**, in a concurrency group. Two pushes that
-  share a key do not race on its tag.
+- **One Push job runs at a time**, in a concurrency group that only Push
+  jobs join. Two pushes that share a key do not race on its tag, and Push
+  looks the key up again before it writes.
 
-### 5. The target that writes each directory decides prebuilt or source
+### 5. One target per artifact decides prebuilt or source
 
-For each artifact, one target writes its directory, `build/krun-kernel` or
-`build/krun-runtime`, and nothing else does. `test:libkrun`, the guest
-image's local build, and a developer all go through it.
+For each artifact, one target decides whether it comes prebuilt or from
+source, and `test:libkrun`, the guest image's local build, and a developer
+all go through it. The runtime's target writes `build/krun-runtime` either
+way. The kernel's writes `build/krun-kernel` only when it pulls. A kernel
+built from source goes straight into the guest image's graph (§1), and the
+guest build reads `build/krun-kernel` only when its recorded key is the
+current one.
 
 - **Pulling is opt-in, and only CI opts in.** One variable lets the target
-  pull. `ci.yml`'s `libkrun` job and §4's publisher on a push set it, and
-  nothing else does. Without it the target builds from source, as today. A
+  pull. `ci.yml`'s `libkrun` job and §4's Boot job on a push or a manual run
+  set it, and nothing else does. Without it the target builds from source, as today. A
   developer's machine or a discobox box runs a runtime it built itself
   unless someone sets the variable by hand, so a moved tag never reaches a
   host by default. The variable's name is left to implementation.
-- **It computes the key.** When pulling is allowed and the tag exists, it
-  pulls the image. Otherwise it builds from source.
-- **It empties the directory first**, and records the key there when it is
-  done, whether it pulled or built. A target reading the directory refuses
+- **It computes the key, and looks the tag up when pulling is allowed.**
+  Present, it pulls the image. Absent, it builds from source at once, with
+  no retry. An error is retried, as `pull:ubuntu` retries, and then the
+  target builds from source and says so in the log.
+- **It empties its directory before it writes it**, and records the key
+  there when it is done. A target reading the directory refuses
   one whose recorded key is not the current one. buildx's local output does
   not clear its directory, so a kernel left from an older key cannot be
   booted as if it were tested.
 - **The log names, for each artifact, its key and whether it came prebuilt
   or was built**, so a slow run is easy to explain.
-- How the image is pulled and unpacked is left to implementation. It must
-  retry a failed pull, as `pull:ubuntu` does, and build from source when
-  every attempt fails.
+- How the image is pulled and unpacked is left to implementation. A pull
+  that fails after a present lookup is retried the same way, and then
+  falls back to the build from source.
 
 The guest's root file system still builds from source on every run (§7).
 A pull request that changes a kernel or runtime input has a new key, which
@@ -242,10 +292,15 @@ any argument the build command passes (§2).
 
 - **`krun/v*`** builds with `RUNTIME_VERSION` set to the tag, which is in the
   runtime's key, and no publish ever uses that value. So its `test:libkrun`
-  always builds the runtime from source, and `release:krun-runtime` still
-  pushes the build that booted. The release workflow never sets §5's
-  variable, so it would build from source even if the key's arguments
+  always builds the runtime from source. The release workflow never sets
+  §5's variable, so it would build from source even if the key's arguments
   changed.
+- **`release:krun-runtime` reads the same variable** as `build:krun-runtime`,
+  §2's, and adds only its tag, push, and metadata flags. Today it repeats the
+  build's arguments by hand (`Taskfile.yml`), and pushes the build that
+  booted only because those arguments hit the local cache the boot filled.
+  If the two lists drifted, the release would push a fresh build that never
+  booted, and nothing would show it.
 - **`linux/v*`** builds the kernel from source on Depot with `--no-cache`, as
   it builds the rest of the image today (§1).
 
@@ -326,9 +381,10 @@ request records the real time, as #137 asks.
   `pkg/guest/linux` would rebuild it on every guest edit.
 - **Provenance checked on every pull**, an attestation that the tag was
   pushed by the publishing workflow from `refs/heads/main`. It would close
-  §4's writer gap for this package. That gap is no wider than a writer's
-  power over `ci.yml`, so it adds a tool and a network check to every run
-  for no change in who can subvert the job (Deferred).
+  §4's moved-tag gap for this package. A moved tag reaches CI alone, never
+  a release or a developer's host, and §3's repair undoes it. So it adds a
+  tool and a network check to every run for a gap that ships nothing
+  (Deferred).
 - **A Depot runner with KVM**, which would also remove the `ci.runners`
   waivers. #137's triage called it worth checking first. Nobody has
   confirmed that Depot offers `/dev/kvm`, and a faster runner still compiles
@@ -345,28 +401,31 @@ request records the real time, as #137 asks.
   tracks, so it covers the new one with no change.
 - **disco-vm gains a GHCR package**, `disco-vm-ci`. An owner makes it public
   once, after its first push, since GHCR makes a new package private.
-- **A new workflow publishes from `main`**, with `packages: write`, on
-  GitHub's runner. It needs a `ci.runners` waiver in `.repocheck.yaml`, on
-  the same ground as the two that exist.
+- **A new workflow publishes from `main`**, its Boot job on GitHub's
+  runner and its Push job with `packages: write`. Boot needs a `ci.runners`
+  waiver in `.repocheck.yaml`, on the same ground as the two that exist.
+  Its weekly failure step needs `issues: write`.
 - **`test:libkrun` gains a key computation, and in CI a pull**, for each
   artifact. A developer's `test:libkrun` still builds both from source, as
   today, unless they set §5's variable.
-- **A pull request that changes an input still takes the full time**, and
-  so does the push to `main` that merges it, once, to publish.
+- **A pull request that changes an input still takes the full time.** So
+  does the push to `main` that merges it, twice: `ci.yml`'s `libkrun` job
+  and §4's Boot job both build from source on that push.
 - **The weekly run costs one KVM job a week.**
 - **ADR 26-11-03-530** gains the supersession note on its §5 and §9 when this
   is accepted. `DESIGN.md` gains the prebuilts beside the release lines, and
-  `REVIEW.md` the rule that the kernel's and the runtime's build targets
-  pass buildx no argument outside the variable their key reads.
+  `REVIEW.md` the rule that the kernel's and the runtime's build targets,
+  and `release:krun-runtime`, pass buildx no argument outside the variable
+  the key reads but their output and push flags.
 
 ## Deferred
 
 - **Removing old tags from `disco-vm-ci`.** Keys change only with a pin bump
   or an input edit, so the package grows slowly. Revisit when its size or
   its tag list becomes a problem.
-- **Provenance checked on pull.** Revisit if a person who is not a writer
-  gains a way to push to the package, or if `ci.yml` stops being something a
-  writer can change without review.
+- **Provenance checked on pull.** Revisit if a moved tag is ever found, if
+  a person who is not a writer gains a way to push to the package, or if a
+  prebuilt starts to reach anything outside CI.
 - **A Depot runner with KVM.** Revisit if Depot documents `/dev/kvm` on its
   runners. It would drop both `ci.runners` waivers and this decision's, and
   give the builds from source Depot's speed.
