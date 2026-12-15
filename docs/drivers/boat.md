@@ -39,8 +39,9 @@ embeds the driver passes the same values in `machine.Config` instead (ADR
 | `BOAT_API_KEY` | yes | A Boat API key, sent as a bearer token to Boat's API alone. Never commit it. |
 | `BOAT_BASE_URL` | no | Another API in place of Boat's, for a test. It is sent the key. |
 
-There is no base and no region: a fresh VM is Boat's Ubuntu, and Boat
-places it (in Germany, Finland or France, by Boat's own account).
+There is no region, and one base: a fresh VM is Boat's Ubuntu. Leave
+`DISCO_VM_BASE` empty or set it to `ubuntu`; any other base is refused.
+Boat places the VM (in Germany, Finland or France, by Boat's own account).
 
 A scoped key needs these actions on sandboxes: create, read, update, stop,
 resume, fork, delete, `ssh`, which installs the driver's SSH key, and

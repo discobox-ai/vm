@@ -74,8 +74,8 @@ func New(cfg machine.Config) (*Driver, error) {
 	if err != nil {
 		return nil, err
 	}
-	if cfg.Base != "" {
-		return nil, fmt.Errorf("boat: a base of %q: a fresh VM is Boat's Ubuntu: %w", cfg.Base, machine.ErrUnsupported)
+	if cfg.Base != "" && cfg.Base != Base {
+		return nil, fmt.Errorf("boat: a base of %q: a fresh VM is Boat's Ubuntu (%s): %w", cfg.Base, Base, machine.ErrUnsupported)
 	}
 	key, err := newSSHKey()
 	if err != nil {

@@ -40,6 +40,9 @@ func TestConformance(t *testing.T) {
 		URLRefusalStatus: http.StatusNotFound,
 		// Boat's cap is the account's, shared by everything it runs.
 		SkipMaxMachines: "Boat caps the sandboxes an account runs at once (two on a trial), shared by everything the account runs",
+		// Not yet run on Boat, so its first run tells whether Boat reads a
+		// guest that powered itself off as stopped.
+		PowerOff: []string{"systemctl", "poweroff"},
 	})
 }
 
