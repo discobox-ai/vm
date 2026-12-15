@@ -176,8 +176,7 @@ Linux, such as process groups, goes in a `_linux_test.go` file:
 
 Other `machinetest.Config` hooks skip whole subtests when left nil, without
 failing, so set each one the driver's capabilities call for, in the fake
-run and the live one: `Pause` (the paused-instance subtest), `Members`
-(the `pool` subtest, for a driver whose `Capabilities.Members` is set),
+run and the live one: `Pause` (the paused-instance subtest),
 `Pool` (`AcrossPools`) and `Keyed` (`Keys` that issue). In the
 live run alone, set `PowerOff` (`systemctl poweroff`, say): it powers the
 guest off from inside, and a fake's guest is this host. A live run with
@@ -185,7 +184,7 @@ neither it nor `SkipPowerOff` fails. Set `SkipPowerOff` only after trying: if
 the provider can't tell that a guest is off, and neither can the driver, say
 that there and in `docs/drivers/<name>.md`, as boxd's does. Read the comment on
 each field in `pkg/machine/machinetest/machinetest.go`; archil's
-`conformance_test.go` sets `Pause` and `Members`.
+`conformance_test.go` sets `Pause`.
 
 A host-process guest runs as you, not root, so act out in Go what needs
 root:
@@ -239,9 +238,8 @@ Check: the fake reproduces every surprise from step 2.
 - No fixed sleeps. Wait on the provider's state, always with a bound.
 - No copy of its own unless the provider has a copy API: without one,
   don't declare `Copy`, and the core copies over exec.
-- Give the service a URL (`Capabilities.URLs`, `Service`): discobox reaches
-  a pool host through it, and `internal/e2e` TestURL fails without one even
-  though `machinetest` allows none. Declare `URLs.Credential` only if the
+- Give the service a URL (`Capabilities.URLs`, `Service`): `internal/e2e`
+  TestURL fails without one even though `machinetest` allows none. Declare `URLs.Credential` only if the
   provider can mint a new token per `Service` call.
 
 Then register it everywhere in [registration.md](registration.md).
@@ -363,8 +361,7 @@ until the driver has its own case.
 is left, but an interrupted run (Ctrl-C, a timeout) skips that sweep. Its
 VMs are named `conformance-<run>-` and then a number or a word (`-copied`,
 `-across`, `-keyed`, ...) in pool `conformance`, and it also
-makes pools `conformance-<run>` (across-pools) and `conformance-<run>-m`
-(members). Take `<run>`, eight hex digits, from a leftover VM's name in
+makes a pool `conformance-<run>` (across-pools). Take `<run>`, eight hex digits, from a leftover VM's name in
 pool `conformance`. The stage's log names it only in a failure about a VM,
 so `grep -o 'conformance-[0-9a-f]\{8\}'` on it is a fallback.
 
@@ -379,7 +376,6 @@ built:
 ```bash
 build/disco-vm --driver <name> --pool conformance ls -a   # only conformance-<run>- names are yours
 build/disco-vm --driver <name> --pool conformance-<run> ls -a
-build/disco-vm --driver <name> --pool conformance-<run>-m ls -a
 build/disco-vm --driver <name> --pool e2e-<hex> ls -a      # the harness's "e2e pool" line
 build/disco-vm --driver <name> --pool $p-a ls -a           # the probe's, if it stopped early
 build/disco-vm --driver <name> --pool <pool> rm -f <vm>
