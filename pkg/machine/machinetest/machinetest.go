@@ -124,6 +124,11 @@ type Config struct {
 	// (Egress.CloseDNS), and no process ended by a stop. The fence is still
 	// checked as the driver reports it.
 	HostGuest string
+	// StopKeepsGuest, when set, says why a stop of this stand-in ends no
+	// process of its guest, which is a process of this host that the stand-in
+	// does not stop. The suite skips the check that a start right after a
+	// stop is a new boot, and no other that HostGuest would also skip.
+	StopKeepsGuest string
 	// GuestAgent is where the disco-vm agent is in the guest, which the
 	// suite runs as `dial-host` to reach a peer through a forward. Empty
 	// skips that subtest.
@@ -1324,7 +1329,7 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 	// A start right after a stop is a new boot: nothing that ran before the
 	// stop runs after it, and its kernel is another boot's. A provider may
 	// answer the stop before the guest is down, and take the start as calling
-	// the stop off (Boat, Dec 13, 2026). A driver that runs the guest's init
+	// the stop off. A driver that runs the guest's init
 	// itself and ends it at a stop (daytona, archil) leaves no process either
 	// way, and only the boot ID tells.
 	t.Run("a-quick-restart-is-a-new-boot", func(t *testing.T) {
@@ -1333,6 +1338,9 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 		}
 		if cfg.HostGuest != "" {
 			t.Skip(cfg.HostGuest)
+		}
+		if cfg.StopKeepsGuest != "" {
+			t.Skip(cfg.StopKeepsGuest)
 		}
 		inst := create(t, start)
 		m := startNow(t, inst)
