@@ -305,11 +305,19 @@ substage refusals 1 go test -count=1 -v -run "^TestEveryDriverRefusesWhatItDoesN
 substage definition 5 go test -count=1 -v -run "^(TestSecrets|TestSizes|TestPrivileged|TestBaseFormat|TestEveryDriverDecodesItsDefinition)\$/^$name\$" ./pkg/machine
 stage fake-api go test -count=1 -v -run '^TestConformanceFakeAPI$' "./pkg/machine/$name"
 
-if [ "${LIVE:-}" = 1 ]; then
+if [ "${LIVE:-}" = 1 ] && [ "$failed" -ne 0 ]; then
+	# A driver already shown wrong must not reach a live account: the e2e
+	# stage removes what the driver lists.
+	echo "live stages not run: an earlier stage failed, so the driver is not taken to a live account"
+elif [ "${LIVE:-}" = 1 ]; then
 	if [ -n "$DECLARED_ENV" ] && [ -z "$(awk "$secrets"'BEGIN { for (n in from) if (from[n] in declared) { print "y"; exit } }')" ]; then
 		echo "secrets       not checked  no key to look for in the logs: none is set in ${DECLARED_ENV% }"
 	fi
 	stage conformance go test -count=1 -timeout 90m -v -run '^TestConformance$' "./pkg/machine/$name"
+	if [ "$failed" -ne 0 ]; then
+		echo "e2e           not run      conformance failed: the e2e stage removes the VMs the driver lists"
+		exit 1
+	fi
 	# Never pool e2e, nor one from the environment: another run or host
 	# may be using it, and internal/e2e removes all of its pool's VMs.
 	e2e_pool=e2e-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')

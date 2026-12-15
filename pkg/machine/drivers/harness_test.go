@@ -30,6 +30,11 @@ esac
 cat "$STUB_DIR/$s" 2>/dev/null
 # The pool internal/e2e was given, for a test that asks.
 case "$*" in *internal/e2e*) [ -z "${STUB_POOLS:-}" ] || echo "${DISCO_VM_E2E_POOL:-}" >>"$STUB_POOLS" ;; esac
+# A stage that fails, for a test of what the script goes on to: STUB_FAIL
+# names stages, and conformance is the one run of ./pkg/machine/<driver>
+# under -run TestConformance.
+case "$*" in *internal/e2e*) ;; *"^TestConformance\$"*) case ",${STUB_FAIL:-}," in *,conformance,*) exit 1 ;; esac ;; esac
+case ",${STUB_FAIL:-}," in *",$s,"*) exit 1 ;; esac
 # An interrupted run: the script, this one's parent, is stopped.
 [ "$s" != other ] || [ -z "${STUB_STOPS:-}" ] || kill -TERM "$PPID"
 exit "$(cat "$STUB_DIR/$s.code" 2>/dev/null || echo 0)"
@@ -238,6 +243,18 @@ func TestTestDriverScript(t *testing.T) {
 		}
 		return string(out), 0
 	}
+	t.Run("a live run goes no further than a failed stage", func(t *testing.T) {
+		for _, fail := range []string{"registration", "fake-api", "conformance"} {
+			pools := filepath.Join(t.TempDir(), "pools")
+			out, exit := live(t, pass("TestConformance/boot"), "STUB_FAIL="+fail, "STUB_POOLS="+pools)
+			if exit == 0 || strings.Contains(out, "e2e pool") {
+				t.Errorf("%s failed: exit %d\n%s\nwant a failure that never reached the e2e stage", fail, exit, out)
+			}
+			if b, _ := os.ReadFile(pools); len(b) > 0 {
+				t.Errorf("%s failed, and internal/e2e ran in pool %q", fail, b)
+			}
+		}
+	})
 	t.Run("a key file, and a log that holds the key", func(t *testing.T) {
 		out, exit := live(t, pass("TestConformance/boot")+"sent not-a-real-key-0123\n", "TEST_DRIVER_ENV=x1.env")
 		if exit != 1 || !strings.Contains(out, "secrets       FAILED") || !strings.Contains(out, "X1_API_KEY is in ") || !strings.Contains(out, "conformance.log") {

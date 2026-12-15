@@ -38,6 +38,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	neturl "net/url"
 	"os"
@@ -410,6 +411,9 @@ func newEnv(t *testing.T, extra ...string) env {
 	if tg.root == "" {
 		e.root = t.TempDir()
 		if tg.driver != "fake" {
+			if tg.remote {
+				e.requireEmptyPool()
+			}
 			// A real driver may hold VMs outside the state root (docker
 			// images), which a root thrown away would leave behind.
 			t.Cleanup(e.release)
@@ -457,6 +461,17 @@ func (e env) base() []string {
 		return nil
 	}
 	return []string{"--from", "e2e-base"}
+}
+
+// requireEmptyPool fails the test, and removes nothing, when the pool lists
+// a VM before the suite has made one. The pool is the run's own, so a VM in
+// it is a driver whose listing reaches past its pool, into an account that
+// others share, and release would remove what it lists.
+func (e env) requireEmptyPool() {
+	e.t.Helper()
+	if names := listed(e.ok("ls", "-a")); len(names) > 0 {
+		e.t.Fatalf("the run's own pool lists %d VMs before the suite made any, so the driver's listing reaches past its pool: nothing is removed. Fix the driver's filter first:\n%v", len(names), slices.Sorted(maps.Keys(names)))
+	}
 }
 
 // release removes every VM in the state root, a VM created from another
