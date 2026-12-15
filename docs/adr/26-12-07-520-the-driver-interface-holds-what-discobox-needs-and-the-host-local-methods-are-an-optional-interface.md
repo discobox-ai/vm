@@ -8,8 +8,8 @@
 - **Date**: 2026-12-07
 - **Relates to**: discobox ADR 26-12-07-232 (discobox's own interface to
   disco-vm, which this answers), discobox ADR 26-11-24-077 and
-  [26-12-01-532](26-12-01-532-a-pool-has-one-host-and-its-members-and-the-driver-holds-the-boundary-between-them.md)
-  (a pool's host and its members),
+  26-12-01-532 (a pool's host and its members; withdrawn, and its file
+  deleted, by vm#350),
   [26-10-31-990](26-10-31-990-vz-boots-linux-guests-from-a-base-with-no-network-device-and-the-shim-relays-vsock-between-instances.md)
   and [26-11-03-247](26-11-03-247-a-caller-reaches-a-guest-at-its-agent-and-service-ports-alone.md)
   (guest ports and forwards), [26-11-14-816](26-11-14-816-hcs-installs-windows-inside-the-vm-from-the-iso-and-attaches-and-mounts-nothing-on-the-host.md)
