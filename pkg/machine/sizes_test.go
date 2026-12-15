@@ -18,12 +18,18 @@ func TestSizes(t *testing.T) {
 		if name == testDriver {
 			continue
 		}
-		def, err := machine.DefinitionOf(name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if def.Sizes != sizes[name] {
-			t.Errorf("%s: sizes a machine %t, want %t", name, def.Sizes, sizes[name])
-		}
+		t.Run(name, func(t *testing.T) {
+			def, err := machine.DefinitionOf(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			w, ok := sizes[name]
+			if !ok {
+				t.Fatalf("%s is not in the list", name)
+			}
+			if def.Sizes != w {
+				t.Errorf("%s: sizes a machine %t, want %t", name, def.Sizes, w)
+			}
+		})
 	}
 }

@@ -59,6 +59,8 @@ func TestConformance(t *testing.T) {
 		// back after one.
 		ScratchDir: "/var/lib",
 		Pause:      envDriver(t, machine.KeyFromEnv("boxd")).pause,
+		// "A guest cannot power its machine off" in docs/drivers/boxd.md.
+		SkipPowerOff: "boxd goes on reading a guest that powered itself off as running",
 		Keyed: func(keys machine.KeySource) machine.Driver {
 			return envDriver(t, keys)
 		},
@@ -190,6 +192,7 @@ func TestConformanceFakeAPI(t *testing.T) {
 				Timeout:    30 * time.Second,
 				ScratchDir: "/scratch",
 				Pause:      d.pause,
+				HostGuest:  "the stand-in's guest is a process on this host, on its network and its mounts",
 				// The stand-in's guest is a host process, on the host's clock.
 				PauseHold: 2 * time.Second,
 				// The stand-in's proxies are at names under boxd.test.

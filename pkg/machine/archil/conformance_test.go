@@ -51,6 +51,10 @@ func TestConformance(t *testing.T) {
 		ScratchDir:  "/var/lib",
 		Credentials: d.(*Driver).honoredTokens,
 		Pause:       d.(*Driver).pause,
+		// Read from the code, not run: State reads only the sandbox's status,
+		// and a guest's poweroff ends only its systemd's PID namespace
+		// (systemdScript), which Archil's supervisor runs again.
+		SkipPowerOff: "a guest's poweroff ends only its systemd's PID namespace; the sandbox runs on, and State reads it running (archil/DESIGN.md)",
 	})
 }
 
