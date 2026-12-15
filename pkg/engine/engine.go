@@ -571,43 +571,28 @@ func (e *Engine) Dial(ctx context.Context, inst Instance, port uint32) (net.Conn
 // than asking per request. It is refused while the instance is not running,
 // and with machine.ErrUnsupported where the instance has no URL in scope:
 // one asked off, or a driver that gives none. One scope's request is never
-// answered with the other's URL. It is a machine.Reach (ADR 26-12-01-532
-// §3), as a member's reach to its host is: a guest's service speaks HTTP,
-// so an https URL is a front's, which terminates TLS (TLSTerminated).
-func (e *Engine) URL(ctx context.Context, inst Instance, scope machine.URLScope) (machine.Reach, error) {
+// answered with the other's URL.
+func (e *Engine) URL(ctx context.Context, inst Instance, scope machine.URLScope) (machine.Endpoint, error) {
 	if _, err := machine.ParseURLScope(string(scope)); err != nil {
-		return machine.Reach{}, err
+		return machine.Endpoint{}, err
 	}
 	service, err := e.Driver.Service(ctx, inst)
 	if errors.Is(err, machine.ErrNotRunning) {
-		return machine.Reach{}, fmt.Errorf("instance %s is not running", inst.Name)
+		return machine.Endpoint{}, fmt.Errorf("instance %s is not running", inst.Name)
 	}
 	if err != nil {
-		return machine.Reach{}, err
+		return machine.Endpoint{}, err
 	}
 	if url := service.URL(scope); url != "" {
-		return machine.Reach{URL: url, Credential: service.Credential, TLSTerminated: strings.HasPrefix(url, "https://")}, nil
+		return machine.Endpoint{URL: url, Credential: service.Credential}, nil
 	}
 	switch e.Driver.Capabilities().URLs.Of(scope) {
 	case machine.URLNever:
-		return machine.Reach{}, fmt.Errorf("instance %s has no %s URL: the %s driver gives none: %w", inst.Name, scope, e.Driver.Name(), machine.ErrUnsupported)
+		return machine.Endpoint{}, fmt.Errorf("instance %s has no %s URL: the %s driver gives none: %w", inst.Name, scope, e.Driver.Name(), machine.ErrUnsupported)
 	case machine.URLOptional:
-		return machine.Reach{}, fmt.Errorf("instance %s has no %s URL: the %s driver gives none to an instance whose %s URL is asked off: %w", inst.Name, scope, e.Driver.Name(), scope, machine.ErrUnsupported)
+		return machine.Endpoint{}, fmt.Errorf("instance %s has no %s URL: the %s driver gives none to an instance whose %s URL is asked off: %w", inst.Name, scope, e.Driver.Name(), scope, machine.ErrUnsupported)
 	}
-	return machine.Reach{}, fmt.Errorf("instance %s: the %s driver gave its service no %s URL", inst.Name, e.Driver.Name(), scope)
-}
-
-// Reach is how inst, a member of a pool with a host
-// (machine.Config.Host), reaches its host (machine.Driver.Reach): the
-// embedder hands it to the member's guest. A driver whose host's front
-// checks a credential mints one at each call. A pool with no host, and a
-// driver that holds no member, are machine.ErrUnsupported.
-func (e *Engine) Reach(ctx context.Context, inst Instance) (machine.Reach, error) {
-	reach, err := e.Driver.Reach(ctx, inst)
-	if err != nil {
-		return machine.Reach{}, fmt.Errorf("instance %s's reach to its host: %w", inst.Name, err)
-	}
-	return reach, nil
+	return machine.Endpoint{}, fmt.Errorf("instance %s: the %s driver gave its service no %s URL", inst.Name, e.Driver.Name(), scope)
 }
 
 // Report is what the driver can find out about inst beyond its state
@@ -622,9 +607,9 @@ func (e *Engine) Report(ctx context.Context, inst Instance) (machine.Report, err
 	return report, nil
 }
 
-// RevokeCredential revokes the credential that URL or Reach returned with
-// this id (machine.Credential.ID), alone: the instance it was minted for
-// may be committed or gone, and its other credentials stay. One already
+// RevokeCredential revokes the credential that URL returned with this id
+// (machine.Credential.ID), alone: the instance it was minted for may be
+// committed or gone, and its other credentials stay. One already
 // revoked is not an error. A driver that mints no credential is
 // machine.ErrUnsupported.
 func (e *Engine) RevokeCredential(ctx context.Context, id string) error {

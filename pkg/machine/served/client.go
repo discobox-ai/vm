@@ -262,13 +262,6 @@ func (d *Driver) SetEgress(ctx context.Context, inst machine.Instance, egress ma
 	return got, err
 }
 
-// Reach is the served driver's (OpReach): how a member reaches its host,
-// which the server's driver knows and the client never names.
-func (d *Driver) Reach(ctx context.Context, inst machine.Instance) (machine.Reach, error) {
-	var reach machine.Reach
-	return reach, d.call(ctx, http.MethodGet, vmPath(inst.Name, "/reach"), nil, &reach)
-}
-
 // RevokeCredential is the served driver's (OpRevokeCredential), where the
 // server grants it.
 func (d *Driver) RevokeCredential(ctx context.Context, id string) error {

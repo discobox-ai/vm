@@ -22,7 +22,7 @@ import (
 // do: a commit, an upgrade or a copy without Commit, an install without
 // Install or of a guest OS it doesn't list, a key without KeysIssue (which
 // answers ErrNoKey or ErrCannotIssue), a window without View, each fence it doesn't hold (create and
-// SetEgress, each on its own), a credential without one, Reach without Members, networks,
+// SetEgress, each on its own), a credential without one, networks,
 // a display, a bare machine it can't strip, a forward without Ports,
 // another pool's VM or forward without AcrossPools (no driver today lacks
 // AcrossPools but not Ports, so the forward is refused for Ports first),
@@ -123,10 +123,6 @@ func refusals(t *testing.T, name string, values map[string]string) {
 	}
 	if !caps.URLs.Credential {
 		refused("RevokeCredential without a credential", d.RevokeCredential(ctx, "cred-x"))
-	}
-	if len(caps.Members) == 0 {
-		_, err := d.Reach(ctx, inst)
-		refused("Reach without Members", err)
 	}
 	if !caps.Networks {
 		create("a Create on a network without Networks", machine.InstanceSpec{Networks: []string{"n"}})

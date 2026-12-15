@@ -87,9 +87,9 @@ removed, keeps it: a sandbox without the `ai.discobox.vm.root-only` label
 whose disk `dvm-<pool>--<vm>--data` exists. It starts, stops, and runs with
 the disk at `/.discobox/data`, `Upgrade` gives it a new root and keeps the
 disk, and `Destroy` deletes both. A VM that records a mount and has lost its
-disk is not started. It can't be committed, copied, or made a
-pool's member. Nothing has to be migrated or reconfigured: a `dataDisk`
-setting from before is accepted and ignored, with a warning.
+disk is not started. It can't be committed or copied. Nothing has to be
+migrated or reconfigured: a `dataDisk` setting from before is accepted and
+ignored, with a warning.
 
 A disk whose sandbox is gone is left alone, as is one a destroy failed to
 delete (the error names it): find it in the pool's resources and delete it,
@@ -108,30 +108,6 @@ disco-vm run dev2 --from dev
 disco-vm stop data && disco-vm upgrade data --from dev
 disco-vm rm -f dev2 && disco-vm rm -f data && disco-vm rm dev
 ```
-
-## A pool's host and its members
-
-A pool with a host (`--pool-host POOL/NAME`, `machine.Config.Host`) is held
-at Archil's edge. Each member is fenced to its host's 7302 hostname alone,
-with DNS closed (8.8.8.8 and 1.1.1.1 denied) and its ingress URL off, and
-has no data volume (Archil allows its mount hosts to a sandbox with one);
-the create learns the hostname by minting a token for a minute and revokes
-it at once. A host made again is at a new hostname, which its members' fences don't
-name: `reach` refuses them, and they are made again. A member reaches its host at that hostname with a port token
-`disco-vm reach --credential` mints for it, dialing the address the driver
-resolved, since it resolves nothing itself; Archil terminates TLS on the
-way. Nothing of the account is in a host either.
-
-Against Archil (aws-us-east-1, 2026-12-01): a member fenced to its host's
-hostname read back with `closeDNS`; from inside it nothing resolved, no
-resolver answered, and only the host answered (`200` with the member's
-token, `401` with none), at the address `reach` gave; the other member,
-serving, did not answer even with its own token, nor did 1.1.1.1,
-example.com, or the control plane, each dialed at its real address: Archil's
-egress cut each in the TLS handshake. The other member's hostname is at the
-same front address as the host's, so the fence tells them apart by name. A
-member reaches no package mirror, so it is made from a committed VM that has
-what it needs.
 
 ## Not done
 

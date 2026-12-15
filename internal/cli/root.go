@@ -36,9 +36,7 @@ type globals struct {
 	root   string
 	driver string
 	pool   string
-	// host is --pool-host: the pool's host, POOL/NAME, where it has one.
-	host  string
-	debug bool
+	debug  bool
 	// config is --driver-config: the driver's whole configuration, as JSON
 	// or @FILE.
 	config string
@@ -63,7 +61,7 @@ func (g *globals) dir() string {
 // newDriver makes a driver of the name for a pool, keeping its state, if
 // it keeps any on this host, under dir, with the key the environment holds
 // for it and the configuration its flags or the environment give it.
-func (g *globals) newDriver(name, pool string, host *machine.PoolHost) (machine.Driver, error) {
+func (g *globals) newDriver(name, pool string) (machine.Driver, error) {
 	if name == "" {
 		name = machine.DefaultName()
 	}
@@ -72,22 +70,25 @@ func (g *globals) newDriver(name, pool string, host *machine.PoolHost) (machine.
 		return nil, err
 	}
 	g.warnEnvIgnored(name, config)
-	return machine.New(name, machine.Config{Dir: g.dir(), Pool: pool, Base: os.Getenv(BaseEnv), Keys: machine.KeyFromEnv(name), DriverConfig: config, Host: host})
+	if os.Getenv(retiredPoolHostEnv) != "" {
+		// A pool had a host once (vm#246), and every VM of it was fenced to
+		// that host. That is gone (vm#350): a VM made with the variable
+		// still set would be an ordinary one, with open egress, so the
+		// command line refuses rather than drop the fence unseen.
+		return nil, fmt.Errorf("$%s is set, but a pool no longer has a host, and its VMs would be made with no fence to one: unset it", retiredPoolHostEnv)
+	}
+	return machine.New(name, machine.Config{Dir: g.dir(), Pool: pool, Base: os.Getenv(BaseEnv), Keys: machine.KeyFromEnv(name), DriverConfig: config})
 }
+
+// retiredPoolHostEnv named a pool's host, which the command line no
+// longer takes.
+const retiredPoolHostEnv = "DISCO_VM_POOL_HOST"
 
 func (g *globals) engine() (*engine.Engine, error) {
 	if g.opened != nil {
 		return g.opened, nil
 	}
-	var host *machine.PoolHost
-	if g.host != "" {
-		h, err := machine.ParsePoolHost(g.host)
-		if err != nil {
-			return nil, fmt.Errorf("--pool-host: %w", err)
-		}
-		host = &h
-	}
-	driver, err := g.newDriver(g.driver, g.pool, host)
+	driver, err := g.newDriver(g.driver, g.pool)
 	if err != nil {
 		return nil, err
 	}
@@ -124,7 +125,6 @@ variables, and --driver-config keys are shown by --help=DRIVER, such as
 	}
 	root.PersistentFlags().StringVar(&g.root, "root", "", "where a driver on this host's disk (hcs, vz, fake) keeps its VMs (default $"+machine.DirEnv+" or the per-OS data directory)")
 	root.PersistentFlags().StringVar(&g.pool, "pool", envOr("DISCO_VM_POOL", machine.DefaultPool), "pool that scopes every VM and driver resource (also $DISCO_VM_POOL)")
-	root.PersistentFlags().StringVar(&g.host, "pool-host", os.Getenv("DISCO_VM_POOL_HOST"), "the pool's host, POOL/NAME: a VM of another pool, made by that pool's driver; every VM of this pool is then a member, which the driver fences to reach its host alone (also $DISCO_VM_POOL_HOST)")
 	root.PersistentFlags().StringVar(&g.driver, "driver", os.Getenv("DISCO_VM_DRIVER"), "hypervisor driver (default "+machine.DefaultName()+"; also $DISCO_VM_DRIVER)")
 	root.PersistentFlags().StringVar(&g.config, "driver-config", "", driverConfigUsage)
 	g.addDriverFlags(root.PersistentFlags())
@@ -134,7 +134,7 @@ variables, and --driver-config keys are shown by --help=DRIVER, such as
 		installCommand(g),
 		commitCommand(g), upgradeCommand(g),
 		createCommand(g), runCommand(g), startCommand(g), stopCommand(g), pauseCommand(g), rmCommand(g),
-		lsCommand(g), inspectCommand(g), urlCommand(g), reachCommand(g), dialCommand(g), guiCommand(g), execCommand(g), cpCommand(g),
+		lsCommand(g), inspectCommand(g), urlCommand(g), dialCommand(g), guiCommand(g), execCommand(g), cpCommand(g),
 		infoCommand(g), keyCommand(g),
 		guestCommand(), displayHostCommand(), pipeCommand(), passwordIsNameCommand(), shimCommand(g), dialHostCommand(), dockerInitCommand(),
 	)

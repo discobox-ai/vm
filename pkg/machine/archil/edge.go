@@ -210,11 +210,6 @@ func (d *Driver) SetEgress(ctx context.Context, inst machine.Instance, egress ma
 	if err != nil {
 		return machine.Egress{}, err
 	}
-	if d.host != nil {
-		if err := d.checkMemberEgress(ctx, inst, sb, had, &egress); err != nil {
-			return machine.Egress{}, err
-		}
-	}
 	off := !ingressOf(had)
 	want := wantPolicy(had, &egress, off)
 	if had.Egress != nil {
@@ -297,11 +292,10 @@ func (d *Driver) revokeTokens(ctx context.Context, id string) error {
 // revoked through, and its own ID. Neither is secret.
 func credentialID(sandbox, token string) string { return sandbox + ":" + token }
 
-// RevokeCredential revokes one port token by its handle, wherever it was
-// minted: on the VM's own sandbox (Service), or on the pool's host's, for a
-// member (Reach). It needs no instance, so it works after the VM is
+// RevokeCredential revokes one port token by its handle, minted on a VM's
+// sandbox (Service). It needs no instance, so it works after the VM is
 // committed or destroyed. A token or sandbox already gone is not an error; a
-// handle that names a sandbox of neither this pool nor its host is refused.
+// handle that names a sandbox of another pool is refused.
 func (d *Driver) RevokeCredential(ctx context.Context, id string) error {
 	sbID, token, ok := strings.Cut(id, ":")
 	if !ok || sbID == "" || token == "" {
@@ -314,23 +308,13 @@ func (d *Driver) RevokeCredential(ctx context.Context, id string) error {
 	if err != nil {
 		return fmt.Errorf("archil: revoke credential %s: %w", id, err)
 	}
-	if !d.holds(sb) {
-		return fmt.Errorf("archil: credential %s is not one of pool %s's or its host's", id, d.pool)
+	if sb.Labels[labelPool] != d.pool {
+		return fmt.Errorf("archil: credential %s is not one of pool %s's", id, d.pool)
 	}
 	if err := d.api.revokeToken(ctx, sbID, token); err != nil {
 		return fmt.Errorf("archil: revoke credential %s: %w", id, err)
 	}
 	return nil
-}
-
-// holds reports that a sandbox is one a credential of this pool is on: a
-// VM's of the pool, or the pool's host, whose front a member's Reach
-// credential opens.
-func (d *Driver) holds(sb sandbox) bool {
-	if sb.Labels[labelPool] == d.pool {
-		return true
-	}
-	return d.host != nil && sb.Labels[labelPool] == d.host.Pool && sb.Labels[labelInstance] == d.host.Name
 }
 
 // Listen is guest.ServicePort on every address of the guest's.
@@ -346,35 +330,22 @@ func (*Driver) Listen(context.Context, machine.Instance) (string, error) {
 // A request without it is refused before the guest, and does not start a
 // stopped one.
 func (d *Driver) Service(ctx context.Context, inst machine.Instance) (machine.Service, error) {
-	service, _, err := d.service(ctx, inst)
-	return service, err
-}
-
-// service is Service, with a revoke of the token it minted, for a caller
-// that fails once it holds one (Reach), so no token is left with no holder.
-func (d *Driver) service(ctx context.Context, inst machine.Instance) (machine.Service, func(context.Context) error, error) {
-	service, sbID, tokenID, err := d.mintService(ctx, inst)
-	revoke := func(ctx context.Context) error { return d.api.revokeToken(ctx, sbID, tokenID) }
-	return service, revoke, err
-}
-
-func (d *Driver) mintService(ctx context.Context, inst machine.Instance) (machine.Service, string, string, error) {
 	sb, err := d.sandboxOf(ctx, inst)
 	if err != nil {
-		return machine.Service{}, "", "", fmt.Errorf("archil: %s's service: %w", inst.Name, err)
+		return machine.Service{}, fmt.Errorf("archil: %s's service: %w", inst.Name, err)
 	}
 	p, err := d.api.network(ctx, sb.ID)
 	if err != nil {
-		return machine.Service{}, "", "", fmt.Errorf("archil: %s's service: %w", inst.Name, err)
+		return machine.Service{}, fmt.Errorf("archil: %s's service: %w", inst.Name, err)
 	}
 	asked := time.Now()
 	t, err := d.api.mintToken(ctx, sb.ID, guest.ServicePort, tokenLife)
 	if err != nil {
-		return machine.Service{}, "", "", fmt.Errorf("archil: %s's service: mint a port token: %w", inst.Name, err)
+		return machine.Service{}, fmt.Errorf("archil: %s's service: mint a port token: %w", inst.Name, err)
 	}
 	if t.Hostname == "" || t.Token == "" {
 		_ = d.api.revokeToken(ctx, sb.ID, t.ID)
-		return machine.Service{}, "", "", fmt.Errorf("archil: %s's service: a port token came with no hostname or no secret", inst.Name)
+		return machine.Service{}, fmt.Errorf("archil: %s's service: a port token came with no hostname or no secret", inst.Name)
 	}
 	expires := t.Expires
 	if expires.IsZero() {
@@ -389,5 +360,5 @@ func (d *Driver) mintService(ctx context.Context, inst machine.Instance) (machin
 	if ingressOf(p) {
 		service.IngressURL = service.PoolURL
 	}
-	return service, sb.ID, t.ID, nil
+	return service, nil
 }

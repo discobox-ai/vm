@@ -177,11 +177,3 @@ it, and execs in the guest.
 CI's `libkrun` job runs both on a GitHub-hosted `ubuntu-24.04` runner, which
 exposes `/dev/kvm`. Depot's runners are not known to, so that job and the
 release's boot run outside Depot (a `ci.runners` waiver in `.repocheck.yaml`).
-
-## A pool's host and its members
-
-libkrun holds no pool's boundary yet (`Capabilities.Members` is empty), so
-a pool on it cannot have a host: `machine.New` refuses `--pool-host`. The
-way it would is vz's: a Linux host VM, members with no network device, and
-one vsock forward from each to the host, mapped at boot; it waits until a
-real guest proves it.

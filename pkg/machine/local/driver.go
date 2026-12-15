@@ -898,12 +898,6 @@ func (d *Driver) Listen(ctx context.Context, inst machine.Instance) (string, err
 	return listen, err
 }
 
-// Reach is ErrUnsupported: the driver holds no pool's boundary
-// (Capabilities.Members), so no pool of it has a host (ADR 26-12-01-532 §4).
-func (d *Driver) Reach(context.Context, machine.Instance) (machine.Reach, error) {
-	return machine.Reach{}, fmt.Errorf("%s: a pool with a host: %w", d.Name(), machine.ErrUnsupported)
-}
-
 // RevokeCredential is ErrUnsupported: the driver mints no credential.
 func (d *Driver) RevokeCredential(context.Context, string) error {
 	return fmt.Errorf("%s: no credential to revoke: %w", d.Name(), machine.ErrUnsupported)

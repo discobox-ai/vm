@@ -110,25 +110,19 @@ const (
 	OpCommit Op = "commit"
 	// OpUpgrade gives a stopped VM a new root (Driver.Upgrade).
 	OpUpgrade Op = "upgrade"
-	// OpReach is how a member of the pool reaches its host (Driver.Reach),
-	// with the credential the driver minted for it where the host's front
-	// checks one: the allow-list that grants it decides who gets one. The
-	// host is the serving driver's (machine.Config.Host), which a client
-	// never names.
-	OpReach Op = "reach"
 	// OpSetEgress changes an existing VM's egress fence.
 	OpSetEgress Op = "set-egress"
 	// OpRevokeCredential revokes one credential, by the ID it was minted
 	// with (Driver.RevokeCredential). The driver refuses an ID it did not
-	// mint for the pool or its host; the allow-list that grants OpService or
-	// OpReach is what lets a client hold one.
+	// mint for the pool; the allow-list that grants OpService is what lets
+	// a client hold one.
 	OpRevokeCredential Op = "revoke-credential" //nolint:gosec // G101: an operation's name, not a credential
 )
 
 // Ops is every operation, in the order the protocol lists them.
 var Ops = []Op{
 	OpCapabilities, OpCreate, OpGet, OpList, OpRemove, OpStart, OpState, OpStop,
-	OpPause, OpService, OpExec, OpCopy, OpInfo, OpDial, OpCommit, OpUpgrade, OpReach, OpSetEgress, OpRevokeCredential,
+	OpPause, OpService, OpExec, OpCopy, OpInfo, OpDial, OpCommit, OpUpgrade, OpSetEgress, OpRevokeCredential,
 }
 
 // Field is a field of machine.InstanceSpec a client may set at create

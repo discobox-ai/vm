@@ -2,7 +2,6 @@ package archil
 
 import (
 	"context"
-	"runtime"
 	"strings"
 	"testing"
 
@@ -80,61 +79,5 @@ func TestRevokeCredentialRefusesStrangers(t *testing.T) {
 	}
 	if len(f.honoredTokens(sb.ID)) == 0 {
 		t.Error("a refused revoke revoked the token")
-	}
-}
-
-// A member's credential is minted on its host's sandbox by Reach, and
-// revoking it by handle retires it alone: committing or destroying the
-// member does not, and the host's other tokens stay.
-func TestRevokeMembersReachCredential(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("the fake Archil reads the driver's lines with sh")
-	}
-	ctx := context.Background()
-	f := newFakeAPI(t, t.TempDir())
-	provider := f.driver(t, "provider", "")
-	host, err := provider.Create(ctx, machine.InstanceSpec{Name: "pool1"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = provider.Destroy(context.Background(), host) })
-	hs, err := provider.sandboxOf(ctx, host)
-	if err != nil {
-		t.Fatal(err)
-	}
-	d := f.memberDriver(t, "pool1", machine.PoolHost{Pool: "provider", Name: "pool1"})
-	m, err := d.Create(ctx, machine.InstanceSpec{Name: "build"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	// A token the host serves its running sandboxes with, which is not the
-	// build's.
-	svc, err := provider.Service(ctx, host)
-	if err != nil {
-		t.Fatal(err)
-	}
-	reach, err := d.Reach(ctx, m)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if reach.Credential == nil || reach.Credential.ID == "" {
-		t.Fatalf("a member's reach has no credential handle: %+v", reach.Credential)
-	}
-	before := len(f.honoredTokens(hs.ID))
-	if err := d.RevokeCredential(ctx, reach.Credential.ID); err != nil {
-		t.Fatal(err)
-	}
-	if got := len(f.honoredTokens(hs.ID)); got != before-1 {
-		t.Errorf("host's honored tokens %d -> %d, want exactly one fewer", before, got)
-	}
-	if err := d.Destroy(ctx, m); err != nil {
-		t.Fatal(err)
-	}
-	if err := d.RevokeCredential(ctx, reach.Credential.ID); err != nil {
-		t.Errorf("revoke again after the member is gone: %v", err)
-	}
-	// The host's own listener credential outlives it.
-	if err := provider.RevokeCredential(ctx, svc.Credential.ID); err != nil {
-		t.Error(err)
 	}
 }

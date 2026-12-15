@@ -40,7 +40,7 @@ nothing on the host, and the guest runs systemd (ADR 26-11-20-447):
   sandbox lacks the root-only label and the disk
   `dvm-<pool>--<name>--data` exists. Each cold start mounts it at
   `/.discobox/data`, and Service, SetEgress and the guest's operations are as
-  any VM's; it can be a pool's host. Destroy deletes it after the sandboxes,
+  any VM's. Destroy deletes it after the sandboxes,
   so a destroy refused for forks keeps it, and with no sandbox left it is
   kept. Upgrade makes the new sandbox, without the root-only label, deletes
   the old one, and only then starts the new one once with the disk mounted (a
@@ -55,8 +55,7 @@ nothing on the host, and the guest runs systemd (ADR 26-11-20-447):
   fenced and stopped, if the VM has no other. Once Destroy has deleted the
   VM's sandbox it deletes the disk though its caller gives up, since no retry
   would find it.
-  Commit, being the source of a VM or a root, and being a pool's member are
-  refused. A sandbox that records a mount and has lost its disk is not cold
+  Commit and being the source of a VM or a root are refused. A sandbox that records a mount and has lost its disk is not cold
   started. The `dataDisk` setting of a configuration made before is retired (ADR 26-12-10-516):
   accepted, and ignored.
 - **A fresh VM** is a sandbox of `Config.Base`, an OCI image, or of
@@ -249,23 +248,6 @@ nothing on the host, and the guest runs systemd (ADR 26-11-20-447):
   the clean that lost its connection is run again. The driver does not reattach to a process:
   the protocol it ports has no attach message, and the lease (below) stops
   renewing with the connection.
-- **A pool with a host is held at Archil's edge** (`pool.go`, ADR
-  26-12-01-532 §4; `Capabilities.Members`: linux). A member is fenced to
-  its host's 7302 hostname alone, with DNS closed, and its ingress URL
-  off. Archil gives that hostname only with a minted token, so a member's
-  create, once its refusals are behind it, mints one for a minute, reads
-  the hostname, and revokes it at once. Members use their root disk.
-  VMs with a data disk cannot join the member boundary because Archil
-  allows its own storage hosts to a sandbox with a mount. `Reach` is the
-  host's `Service`, a token minted for the member, with `Address`, the
-  hostname as the process's own resolver has it (the member resolves
-  nothing), and `TLSTerminated`, since Archil's front and its egress by
-  name both terminate TLS; a failure after the mint revokes the token. A
-  host upgraded or made again is at a new hostname its members' fences do
-  not name. `Reach` refuses them until `SetEgress` changes the fence to
-  the current hostname alone with DNS closed. Both require a member with
-  ingress off and no data volume. The host is found by its labels in its
-  own pool, read-only.
 - **The machine is fenced at Archil's edge** (ADR 26-11-17-311), where the
   guest's root reaches nothing (`edge.go`):
   - **No port is exposed**, and every sandbox is made with
@@ -278,9 +260,8 @@ nothing on the host, and the guest runs systemd (ADR 26-11-20-447):
     ingress URL is withheld where it was asked off.
   - **One token is revoked by its handle** (ADR 26-12-08-286): a credential's
     `ID` is `<sandbox>:<token>`, and `RevokeCredential` deletes that token
-    alone, for the VM's sandbox or, for a member's `Reach`, the host's. A
-    sandbox that is neither the pool's nor its host is refused; one gone is
-    nothing to do.
+    alone, on the VM's sandbox. A sandbox that is not the pool's is
+    refused; one gone is nothing to do.
   - **A token never outlives its machine:** Destroy, Commit, and Upgrade
     revoke the sandbox's tokens before they delete or freeze it, and a fork's
     are revoked at Create (and by a failed Create's undo), since Archil documents

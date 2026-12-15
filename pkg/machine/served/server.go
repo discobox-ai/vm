@@ -70,7 +70,6 @@ func Handler(driver machine.Driver, opts Options) (http.Handler, error) {
 	mux.HandleFunc("POST /v1/vms/{name}/upgrade", s.vm(OpUpgrade, s.upgrade))
 	mux.HandleFunc("GET /v1/vms/{name}/service", s.vm(OpService, s.service))
 	mux.HandleFunc("GET /v1/vms/{name}/listen", s.vm(OpStart, s.listen))
-	mux.HandleFunc("GET /v1/vms/{name}/reach", s.vm(OpReach, s.reach))
 	mux.HandleFunc("PUT /v1/vms/{name}/egress", s.vm(OpSetEgress, s.setEgress))
 	mux.HandleFunc("DELETE /v1/credentials/{id}", s.op(OpRevokeCredential, s.revokeCredential))
 	mux.HandleFunc("GET /v1/vms/{name}/guest", s.guestOps)
@@ -165,11 +164,6 @@ func (s *server) capabilities() machine.Capabilities {
 		// What the driver gives is what an instance gets, whatever a client
 		// may ask; FieldURLs only lets it ask of an optional one.
 		URLs: caps.URLs,
-		// Which members the driver holds, and whether its host holds the
-		// account, are facts of the provider, not requests (ADR
-		// 26-12-01-532 §2).
-		Members:     caps.Members,
-		HostAccount: caps.HostAccount,
 	}
 	switch {
 	case caps.Bare == machine.BareAlways:
@@ -444,15 +438,6 @@ func (s *server) setEgress(w http.ResponseWriter, r *http.Request, inst machine.
 		return
 	}
 	writeJSON(w, http.StatusOK, got)
-}
-
-func (s *server) reach(w http.ResponseWriter, r *http.Request, inst machine.Instance) {
-	reach, err := s.driver.Reach(r.Context(), inst)
-	if err != nil {
-		writeError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, reach)
 }
 
 func (s *server) revokeCredential(w http.ResponseWriter, r *http.Request) {

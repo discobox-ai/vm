@@ -878,12 +878,6 @@ func (*Driver) Listen(context.Context, machine.Instance) (string, error) {
 // servicePortKey is guest.ServicePort as the daemon's API names a port.
 var servicePortKey = fmt.Sprintf("%d/tcp", guest.ServicePort)
 
-// Reach is ErrUnsupported: the driver holds no pool's boundary
-// (Capabilities.Members), so no pool of it has a host (ADR 26-12-01-532 §4).
-func (*Driver) Reach(context.Context, machine.Instance) (machine.Reach, error) {
-	return machine.Reach{}, fmt.Errorf("docker: a pool with a host: %w", machine.ErrUnsupported)
-}
-
 // RevokeCredential is ErrUnsupported: the driver mints no credential.
 func (*Driver) RevokeCredential(context.Context, string) error {
 	return fmt.Errorf("docker: no credential to revoke: %w", machine.ErrUnsupported)
