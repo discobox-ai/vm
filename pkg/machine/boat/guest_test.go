@@ -104,6 +104,31 @@ func TestACloseWhoseKillFailsSaysSoEveryTime(t *testing.T) {
 	}
 }
 
+// TestAKillWithNoPidfileFails: a process that wrote no pidfile may start
+// yet, so a kill that finds none says so, and Close with it, rather than
+// answer the process gone: a copy over exec takes a Close's nil as the
+// process gone, and cleans up under it.
+func TestAKillWithNoPidfileFails(t *testing.T) {
+	_, _, _, m := running(t)
+	gm, ok := m.(*guestMachine)
+	if !ok {
+		t.Fatalf("Attach returned a %T", m)
+	}
+	if err := gm.killProcess(pidDir + "/never-started"); err == nil {
+		t.Fatal("a kill of a process that wrote no pidfile answered it gone")
+	}
+	if runtime.GOOS == "windows" {
+		return
+	}
+	if _, err := exec.LookPath("sh"); err != nil {
+		return
+	}
+	kill := exec.CommandContext(t.Context(), "sh", "-c", killScript, "sh", filepath.Join(t.TempDir(), "absent")) //nolint:gosec // G204: the test's own command
+	if err := kill.Run(); err == nil || kill.ProcessState.ExitCode() != killNoPidfile {
+		t.Fatalf("killScript with no pidfile: %v, want exit %d", err, killNoPidfile)
+	}
+}
+
 // TestAMachineHoldsNoConnectionBetweenCalls: each operation dials, and its
 // connection closes once it ends (REVIEW.md).
 func TestAMachineHoldsNoConnectionBetweenCalls(t *testing.T) {

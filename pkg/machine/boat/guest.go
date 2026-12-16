@@ -57,10 +57,16 @@ exec setsid -w sh -c 'echo "$$ $(cut -d" " -f22 /proc/$$/stat)" >"$0"; (exec "$@
 	// the recorded start time: a session's ID is not reused while it has a
 	// process, so only a process of another start time at that ID means
 	// the session ended and its ID was taken since. It waits a moment for
-	// a process just started to write the pidfile.
+	// a process just started to write the pidfile, and exits
+	// killNoPidfile with none by then: the process may start yet, so it is
+	// not known gone. A pidfile is also gone once a kill removed it (a
+	// retry after a first try's answer was lost) or a later Exec swept it
+	// (its session ended), so a process already gone can read as one that
+	// may still run. That errs safe: a copy then leaves its stage to the
+	// guest's own cleanup rather than remove it under a live process.
 	killScript = `f=$1 i=0
 while [ ! -s "$f" ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i+1)); done
-[ -s "$f" ] || exit 0
+[ -s "$f" ] || exit 3
 read -r sid started <"$f"
 now=$(cut -d" " -f22 "/proc/$sid/stat" 2>/dev/null)
 if [ -z "$now" ] || [ "$now" = "$started" ]; then pkill -KILL -s "$sid"; fi
@@ -69,6 +75,9 @@ rm -f -- "$f"`
 	// syncScript flushes the guest's writes before a stop.
 	syncScript = `sync`
 )
+
+// killNoPidfile is killScript's exit when no pidfile appeared.
+const killNoPidfile = 3
 
 // pidDir holds the guest's pidfiles (execScript), on a tmpfs that a stop
 // clears.
@@ -227,7 +236,11 @@ func (m *guestMachine) killOnce(ctx context.Context, pid string) error {
 		if user != "root" {
 			argv = []string{"sudo", "-n"}
 		}
-		done <- session.Run(commandLine(append(argv, "sh", "-c", killScript, "sh", pid)))
+		err = session.Run(commandLine(append(argv, "sh", "-c", killScript, "sh", pid)))
+		if exit, ok := errors.AsType[*ssh.ExitError](err); ok && exit.ExitStatus() == killNoPidfile {
+			err = errors.New("no pidfile was written, so the process may start yet")
+		}
+		done <- err
 	}()
 	defer func() {
 		mu.Lock()
