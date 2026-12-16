@@ -137,7 +137,8 @@ A `vX.Y.Z` tag, or `vX.Y.Z-alpha.N` / `-rc.N` for a prerelease, is one
 version three ways (ADR 26-11-13-679): the module embedders require, what
 `disco-vm --version` prints (linked into `internal/version`), and the tag of
 the agent index (above). The guest image (`linux/v*`) and the libkrun runtime
-(`krun/v*`) keep their own lines, pinned in code by digest.
+(`krun/v*`) keep their own lines, pinned in code by digest. CI's prebuilt kernel
+and runtime (below) are not a release line.
 
 The tag's `Release` workflow runs `go tool task release:build` on a Mac and
 on Linux, then `release:publish`:
@@ -180,6 +181,56 @@ binary runs a vz VM as installed, and since it carries its linux agent, a
 Linux guest on vz and a Docker guest too, with `DISCO_VM_AGENT` unset. Each
 channel installs the one file, whose SHA-256 and signature cover the agent
 it carries.
+
+## CI's prebuilt krun kernel and runtime
+
+The krun kernel (`pkg/guest/linux/krun-kernel`, its own build context) and
+the libkrun runtime (`pkg/machine/libkrun/runtime`) are the slow builds of
+CI's `libkrun` job, so CI reuses each by the hash of its inputs (ADR
+26-12-15-101). They are CI's alone: nothing in disco-vm pins or pulls them,
+and the release lines above stay pinned by digest.
+
+- **The key** is the SHA-256 of a short text: the artifact and a key format
+  version, a hash of every file in its build context (path, executable bit,
+  content), its target and build platforms, and its bake target, the JSON
+  the Taskfile keeps in `KRUN_KERNEL_TARGET` or `KRUN_RUNTIME_TARGET`. The
+  build passes buildx that same variable, so an argument added to the build
+  is in the key. `go tool task prebuilt:keys` prints both keys and their
+  text. Ubuntu's live pockets are outside the key: the weekly run covers
+  them.
+- **The package** is `ghcr.io/discobox-ai/disco-vm-ci`, public, one
+  single-layer `linux/amd64` image per key, tagged `<artifact>-<key>`.
+- **Only main publishes** (`.github/workflows/prebuilt.yml`). Boot looks
+  each key up with a read token and decides, once, to pull or build each;
+  it stops there on a push when both are published. It runs `test:libkrun`
+  on that decision (`PREBUILT=plan`) and uploads what it built from source.
+  Push holds `packages: write`, builds and boots nothing, and pushes each
+  key still absent; a tag is written once and never overwritten. The weekly
+  run builds both from source whatever their keys and pushes nothing, and
+  Report opens an issue when it fails. A bad prebuilt is repaired by an
+  owner deleting its version from the package and running the workflow by
+  hand; bumping the key format version repairs every key.
+- **Pulling is opt-in.** `build:krun-runtime` and `build:linux-guest`
+  (amd64) each decide through `internal/cmd/disco-vm-prebuilt take`: with
+  `PREBUILT` unset, as everywhere but CI, they build from source; with
+  `PREBUILT=lookup`, as `ci.yml`'s `libkrun` job sets it, they pull the
+  image of their key, or build from source when it is absent or the
+  registry keeps failing. A lookup is present, absent (manifest unknown, or
+  to an authenticated lookup the package unknown), or an error, never read
+  as absent. The log names each key and whether it was pulled or built.
+- **One graph.** Built from source, the kernel is a target of the guest
+  image's bake graph, which takes it as its `krun-kernel` context, so the
+  kernel and the root build in parallel, and the same graph exports the
+  kernel to `build/krun-kernel`. Pulled, the guest's build takes that
+  directory as the context. An arm64 guest takes an empty directory.
+- **A directory says what it holds.** Each target empties `build/krun-kernel`
+  or `build/krun-runtime` first and writes `.prebuilt.json` last, with the
+  key and whether it was pulled or built; the guest's build and
+  `test:libkrun` refuse one whose key is not the current one.
+- **Releases never take a prebuilt.** A `krun/v*` release builds with
+  `PREBUILT` unset and `RUNTIME_VERSION` the tag, and `release:krun-runtime`
+  pushes from the same bake target the boot built; `linux/v*` builds the
+  kernel on Depot with `--no-cache`, in the image's graph.
 
 ## The engine keeps no state, and a driver keeps it in its provider
 

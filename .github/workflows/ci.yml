@@ -115,7 +115,10 @@ jobs:
           target: release:build
 
   # The libkrun driver booted (ADR 26-11-03-530 §9): its runtime and the
-  # guest image's libkrun kernel built and verified from the checkout, then
+  # guest image's libkrun kernel, each the image main published for its key
+  # (prebuilt.yml, ADR 26-12-15-101), or built from source when there is none
+  # or the registry keeps failing, so a change to either input is built and
+  # booted here; the guest's root always builds from source. Then
   # machinetest and internal/e2e on them. Then the published runtime
   # libkrun.DefaultRuntime pins, and the default guest image, pulled by
   # digest from ghcr.io and booted through the command line: a red last step
@@ -132,6 +135,8 @@ jobs:
         with:
           target: ci:kvm
       - uses: ./.github/actions/task
+        env:
+          PREBUILT: lookup
         with:
           target: test:libkrun
       - uses: ./.github/actions/task

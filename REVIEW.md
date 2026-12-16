@@ -153,6 +153,22 @@
   turns Go's shared cache off for a tag (repostd `ci.shared-cache`). A
   release target that reads a shared cache publishes whatever layers a pull
   request left in it. (#145.)
+- **The krun kernel's and the libkrun runtime's builds pass buildx nothing
+  outside their bake target's variable** but the output, the tag, the push,
+  and the metadata file: `build:linux-guest`, `krun-runtime:source`, and
+  `release:krun-runtime` read `KRUN_KERNEL_TARGET` or `KRUN_RUNTIME_TARGET`,
+  which the prebuilt's key hashes. An argument passed beside the variable is
+  outside the key, so a pull request that changes it boots the prebuilt of
+  the old key and reports it tested; an argument the release adds that the
+  boot lacked pushes a build that never booted. A file the build reads
+  lives in the build context, which the key hashes whole. (ADR
+  26-12-15-101.)
+- **Nothing outside CI pulls a prebuilt, and no job that writes
+  `disco-vm-ci` builds or boots.** Only `ci.yml`'s `libkrun` job and the
+  prebuilt workflow's Boot set `PREBUILT`; a release never does. Push holds
+  `packages: write` and runs only the push of layers Boot staged, on a
+  GitHub-hosted runner, out of Depot's Go cache that pull requests write.
+  (ADR 26-12-15-101 §§4, 5.)
 - **A new function goes after the previous function's closing brace, never
   between another's doc comment and its `func`.** Inserted there, it takes
   that function's doc comment as its own and leaves the other with none;

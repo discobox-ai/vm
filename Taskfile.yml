@@ -32,6 +32,23 @@ vars:
   UBUNTU_ARGS: --build-arg UBUNTU_IMAGE={{.UBUNTU_IMAGE}}
   # The Depot project the Linux guest image's release builds in.
   DEPOT_PROJECT: bbqjs4tj1g
+  # The bake targets of the krun kernel and the libkrun runtime: every
+  # argument of their builds but the output, tag, and push, in one variable
+  # each, which the build and the key of its prebuilt both read (ADR
+  # 26-12-15-101 §2). An argument goes here or nowhere, so it is in the key
+  # with no second edit. RUNTIME_VERSION (a krun/vN tag, in a release) is
+  # what the runtime's runtime.json says, dev by default.
+  KRUN_KERNEL_TARGET: '{"context":"pkg/guest/linux/krun-kernel","platforms":["linux/amd64"],"args":{"UBUNTU_IMAGE":"{{.UBUNTU_IMAGE}}"}}'
+  KRUN_RUNTIME_TARGET: '{"context":"pkg/machine/libkrun/runtime","platforms":["linux/amd64"],"args":{"UBUNTU_IMAGE":"{{.UBUNTU_IMAGE}}","RUNTIME_VERSION":"{{trimPrefix "krun/" (.RUNTIME_VERSION | default "dev")}}"}}'
+  # Each as internal/cmd/disco-vm-prebuilt takes it: its name, the
+  # directory its build writes, and its bake target.
+  KRUN_KERNEL: krun-kernel build/krun-kernel '{{.KRUN_KERNEL_TARGET}}'
+  KRUN_RUNTIME: krun-runtime build/krun-runtime '{{.KRUN_RUNTIME_TARGET}}'
+  PREBUILT_TOOL: go run ./internal/cmd/disco-vm-prebuilt
+  # The Linux guest image's bake file: its kernel built in the same graph
+  # unless a build sets linux-guest.contexts.krun-kernel to a directory, a
+  # pulled kernel's or an empty one.
+  LINUX_GUEST_BAKE: '{"target":{"krun-kernel":{{.KRUN_KERNEL_TARGET}},"linux-guest":{"context":"pkg/guest/linux","args":{"UBUNTU_IMAGE":"{{.UBUNTU_IMAGE}}"},"contexts":{"krun-kernel":"target:krun-kernel"}}}}'
 
 tasks:
   default:
@@ -108,12 +125,19 @@ tasks:
   # architecture: assembled and verified inside the build, so a broken one
   # fails here and not as a blank console. Boot the result on vz by naming the
   # directory as the base: `disco-vm run $PWD/build/linux-guest/arm64`.
+  #
+  # An amd64 image carries the krun kernel (ADR 26-12-15-101 §§1, 5): the
+  # prebuilt of its key where PREBUILT allows it and there is one, read only
+  # when build/krun-kernel records that key; otherwise built from source in
+  # the image's own bake graph, beside the root, and exported to
+  # build/krun-kernel from the same graph, so that directory is the kernel
+  # the image carries. Another architecture's takes an empty directory.
   build:linux-guest:
-    desc: Build the Linux guest image's artifacts for linux/GUEST_ARCH (this host's unless set) into build/linux-guest/GUEST_ARCH
+    desc: Build the Linux guest image's artifacts for linux/GUEST_ARCH (this host's unless set) into build/linux-guest/GUEST_ARCH, its amd64 krun kernel into build/krun-kernel (prebuilt where PREBUILT allows it)
     vars:
       GUEST_ARCH: '{{.GUEST_ARCH | default ARCH}}'
-    # Its krun-kernel stage runs on the build platform, so a cross build
-    # needs the base for this host too.
+    # The kernel builds on the build platform, so a cross build needs the
+    # base for this host too.
     deps:
       - task: pull:ubuntu
         vars:
@@ -122,7 +146,28 @@ tasks:
         vars:
           PLATFORM: linux/{{ARCH}}
     cmds:
-      - docker buildx build --platform linux/{{.GUEST_ARCH}} {{.UBUNTU_ARGS}} --output type=local,dest=build/linux-guest/{{.GUEST_ARCH}} pkg/guest/linux
+      - mkdir -p build
+      - echo '{{.LINUX_GUEST_BAKE}}' > build/linux-guest-{{.GUEST_ARCH}}.bake.json
+      - |
+        set -eu
+        set -- --set linux-guest.platform=linux/{{.GUEST_ARCH}} --set linux-guest.output=type=local,dest=build/linux-guest/{{.GUEST_ARCH}}
+        if [ "{{.GUEST_ARCH}}" != amd64 ]; then
+          rm -rf build/linux-guest-empty
+          mkdir -p build/linux-guest-empty
+          set -- "$@" --set linux-guest.contexts.krun-kernel=build/linux-guest-empty linux-guest
+        else
+          {{.PREBUILT_TOOL}} take -mode "${PREBUILT:-}" {{.KRUN_KERNEL}}
+          if [ -f build/krun-kernel/.prebuilt.json ]; then
+            {{.PREBUILT_TOOL}} check {{.KRUN_KERNEL}}
+            set -- "$@" --set linux-guest.contexts.krun-kernel=build/krun-kernel linux-guest
+          else
+            set -- "$@" --set krun-kernel.output=type=local,dest=build/krun-kernel linux-guest krun-kernel
+          fi
+        fi
+        docker buildx bake -f build/linux-guest-{{.GUEST_ARCH}}.bake.json "$@"
+        if [ "{{.GUEST_ARCH}}" = amd64 ] && [ ! -f build/krun-kernel/.prebuilt.json ]; then
+          {{.PREBUILT_TOOL}} built {{.KRUN_KERNEL}}
+        fi
 
   # The Linux guest image for linux/arm64 and linux/amd64 as its release
   # builds it: one Depot build, each architecture on a builder of its own,
@@ -155,53 +200,116 @@ tasks:
       - mkdir -p build/linux-guest
       - task: depot:linux-guest
         vars:
-          ARGS: --no-cache --tag {{.IMAGE}} --push --metadata-file build/linux-guest/metadata.json
+          ARGS: --no-cache --set linux-guest.tags={{.IMAGE}} --push --metadata-file build/linux-guest/metadata.json
       - 'echo "pin linuximage.DefaultBase to {{.IMAGE}}@$(sed -n ''s/.*"containerimage.digest": *"\([^"]*\)".*/\1/p'' build/linux-guest/metadata.json)"'
 
+  # Both architectures in one bake graph, the krun kernel built from source
+  # in it once, for amd64, which the arm64 image ignores (ADR 26-12-15-101
+  # §1).
   depot:linux-guest:
     internal: true
     cmds:
-      - depot build --project {{.DEPOT_PROJECT}} --platform linux/arm64,linux/amd64 {{.UBUNTU_ARGS}} {{.ARGS}} pkg/guest/linux
+      - mkdir -p build
+      - echo '{{.LINUX_GUEST_BAKE}}' > build/linux-guest-depot.bake.json
+      - depot bake --project {{.DEPOT_PROJECT}} -f build/linux-guest-depot.bake.json --set linux-guest.platform=linux/arm64,linux/amd64 {{.ARGS}} linux-guest
 
   # disco-vm's libkrun runtime (pkg/machine/libkrun/runtime, ADR
   # 26-11-03-530 §3): libkrun, passt, and the launcher, with the libc they
   # load, verified in its build by running the launcher through its own loader
   # in an empty filesystem. Name it to the driver with
-  # DISCO_VM_KRUN_RUNTIME=$PWD/build/krun-runtime.
-  # RUNTIME_VERSION (a krun/vN tag, in a release) is what runtime.json says,
-  # dev by default; a release builds with the same one, so it pushes the
-  # build this boots from the cache.
+  # DISCO_VM_KRUN_RUNTIME=$PWD/build/krun-runtime. It is the prebuilt of its
+  # key where PREBUILT allows it and there is one (ADR 26-12-15-101 §5), and
+  # otherwise built from source; build/krun-runtime records which, and its key.
   build:krun-runtime:
-    desc: Build the libkrun runtime for linux/amd64 into build/krun-runtime
-    vars:
-      VERSION: '{{trimPrefix "krun/" (.RUNTIME_VERSION | default "dev")}}'
+    desc: Build the libkrun runtime for linux/amd64 into build/krun-runtime (prebuilt where PREBUILT allows it)
+    cmds:
+      - '{{.PREBUILT_TOOL}} take -mode "${PREBUILT:-}" {{.KRUN_RUNTIME}}'
+      - task: krun-runtime:source
+        if: '[ ! -f build/krun-runtime/.prebuilt.json ]'
+
+  krun-runtime:source:
+    internal: true
     deps:
       - task: pull:ubuntu
         vars:
           PLATFORM: linux/amd64
     cmds:
-      - docker buildx build --platform linux/amd64 {{.UBUNTU_ARGS}} --build-arg RUNTIME_VERSION={{.VERSION}} --output type=local,dest=build/krun-runtime pkg/machine/libkrun/runtime
+      - mkdir -p build
+      - echo '{"target":{"krun-runtime":{{.KRUN_RUNTIME_TARGET}}}}' > build/krun-runtime.bake.json
+      - docker buildx bake -f build/krun-runtime.bake.json --set krun-runtime.output=type=local,dest=build/krun-runtime krun-runtime
+      - '{{.PREBUILT_TOOL}} built {{.KRUN_RUNTIME}}'
 
   # The libkrun runtime's release, on its own line: a krun/vN tag pushes
   # ghcr.io/discobox-ai/disco-vm-krun:vN and prints the digest to pin as
   # libkrun.DefaultRuntime. Run after test:libkrun with RUNTIME_VERSION set
-  # to the tag, it pushes the build that booted, from the cache.
+  # to the tag and PREBUILT unset, it pushes the build that booted, from the
+  # cache: it reads the build's own bake target, and adds only the tag, the
+  # push, and the metadata file (ADR 26-12-15-101 §6).
   release:krun-runtime:
-    desc: Push the libkrun runtime for linux/amd64 as ghcr.io/discobox-ai/disco-vm-krun:TAG (CI, on a krun/v* tag; needs GITHUB_TOKEN and GITHUB_ACTOR)
+    desc: Push the libkrun runtime for linux/amd64 as ghcr.io/discobox-ai/disco-vm-krun:TAG (CI, on a krun/v* tag after test:libkrun, with RUNTIME_VERSION the tag; needs GITHUB_TOKEN and GITHUB_ACTOR)
     requires:
       vars: [TAG]
     vars:
-      VERSION: '{{trimPrefix "krun/" .TAG}}'
       IMAGE: ghcr.io/discobox-ai/disco-vm-krun:{{trimPrefix "krun/" .TAG}}
+    preconditions:
+      - sh: |
+          case '{{.KRUN_RUNTIME_TARGET}}' in *'"RUNTIME_VERSION":"{{trimPrefix "krun/" .TAG}}"'*) ;; *) exit 1 ;; esac
+        msg: set RUNTIME_VERSION in the environment to the tag released, as test:libkrun booted it, so runtime.json says it
+      - sh: '[ -z "${PREBUILT:-}" ]'
+        msg: a release builds the runtime from source; unset PREBUILT
     deps:
       - task: pull:ubuntu
         vars:
           PLATFORM: linux/amd64
     cmds:
       - printenv GITHUB_TOKEN | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-      - mkdir -p build/krun-runtime
-      - docker buildx build --platform linux/amd64 {{.UBUNTU_ARGS}} --build-arg RUNTIME_VERSION={{.VERSION}} --tag {{.IMAGE}} --push --metadata-file build/krun-runtime.metadata.json pkg/machine/libkrun/runtime
+      - mkdir -p build
+      - echo '{"target":{"krun-runtime":{{.KRUN_RUNTIME_TARGET}}}}' > build/krun-runtime.bake.json
+      - docker buildx bake -f build/krun-runtime.bake.json --set krun-runtime.tags={{.IMAGE}} --push --metadata-file build/krun-runtime.metadata.json krun-runtime
       - 'echo "pin libkrun.DefaultRuntime to {{.IMAGE}}@$(sed -n ''s/.*"containerimage.digest": *"\([^"]*\)".*/\1/p'' build/krun-runtime.metadata.json)"'
+
+  # The keys of the krun kernel's and the libkrun runtime's prebuilts (ADR
+  # 26-12-15-101 §2), each with the text it hashes.
+  prebuilt:keys:
+    desc: Print the krun kernel's and the libkrun runtime's keys, each after the text it hashes
+    cmds:
+      - '{{.PREBUILT_TOOL}} key -v {{.KRUN_KERNEL}}'
+      - '{{.PREBUILT_TOOL}} key -v {{.KRUN_RUNTIME}}'
+
+  # The prebuilt workflow (ADR 26-12-15-101 §4), main's alone. Boot's one
+  # decision: each key looked up with the job's packages: read token, so a
+  # package not yet made reads as absent and any error fails the job; with
+  # ALL=true, the weekly run, each one built and nothing looked up. Boot's
+  # test:libkrun then runs with PREBUILT=plan, and the step's output names
+  # what it builds, empty to stop at once.
+  prebuilt:plan:
+    desc: Write build/prebuilt.plan.json, a pull for each of the krun kernel and runtime whose key is published and a build for each other, looked up with GITHUB_TOKEN, or a build for each with ALL=true (CI, the prebuilt workflow's Boot job)
+    cmds:
+      - mkdir -p build
+      - |
+        set -eu
+        builds=$({{.PREBUILT_TOOL}} plan {{if eq .ALL "true"}}-all{{else}}-auth{{end}} {{.KRUN_KERNEL}} {{.KRUN_RUNTIME}})
+        if [ -n "${GITHUB_OUTPUT:-}" ]; then echo "build=$builds" >> "$GITHUB_OUTPUT"; fi
+
+  # What Boot booted and built, for Push: the plan and one layer of each
+  # artifact it built from source, refused unless its directory records the
+  # planned key.
+  prebuilt:stage:
+    desc: Write build/prebuilt, the plan and a layer of each prebuilt Boot built from source and booted (CI, the prebuilt workflow's Boot job)
+    cmds:
+      - '{{.PREBUILT_TOOL}} stage -out build/prebuilt {{.KRUN_KERNEL}} {{.KRUN_RUNTIME}}'
+
+  # Push holds packages: write and runs no build: it pushes each staged
+  # layer whose key is still the checkout's and whose tag is absent.
+  prebuilt:push:
+    desc: Push each layer in build/prebuilt whose tag is absent as ghcr.io/discobox-ai/disco-vm-ci:ARTIFACT-KEY (CI, the prebuilt workflow's Push job; needs GITHUB_TOKEN and GITHUB_ACTOR)
+    cmds:
+      - '{{.PREBUILT_TOOL}} push -auth -in build/prebuilt {{.KRUN_KERNEL}} {{.KRUN_RUNTIME}}'
+
+  prebuilt:report:
+    desc: Open an issue saying the weekly build of the krun kernel and runtime from source failed, or comment on the one still open (CI, the prebuilt workflow's Report job; needs GITHUB_TOKEN)
+    cmds:
+      - '{{.PREBUILT_TOOL}} report'
 
   # disco-vm's agent, published per module version (discobox ADR
   # 26-11-11-963 §10, ADR 26-11-13-318 §3): the static linux disco-vm for
@@ -372,7 +480,9 @@ tasks:
   # internal/e2e, on the runtime and the guest image built from the checkout
   # unless DISCO_VM_KRUN_RUNTIME and DISCO_VM_LIBKRUN_BASE name others
   # (DISCO_VM_LIBKRUN_BASE=default is the pinned guest image). Each shim, and
-  # every guest's agent, is the static build.
+  # every guest's agent, is the static build. The runtime and the guest's
+  # krun kernel are prebuilt where PREBUILT allows it: CI sets it, nothing
+  # else does (ADR 26-12-15-101 §5).
   test:libkrun:
     desc: Run the libkrun conformance suite and internal/e2e on this Linux amd64 host (needs /dev/kvm)
     platforms: [linux/amd64]
@@ -389,6 +499,10 @@ tasks:
       DISCO_VM_LIBKRUN_BASE:
         sh: echo "${DISCO_VM_LIBKRUN_BASE:-{{.ROOT_DIR}}/build/linux-guest/amd64}"
     cmds:
+      # The runtime its build left, refused unless it records the current
+      # key (ADR 26-12-15-101 §5); the guest's build checked its kernel.
+      - cmd: '{{.PREBUILT_TOOL}} check {{.KRUN_RUNTIME}}'
+        if: '[ "$DISCO_VM_KRUN_RUNTIME" = "{{.ROOT_DIR}}/build/krun-runtime" ]'
       - go test -count=1 -timeout 30m -v ./pkg/machine/libkrun
       - DISCO_VM_DRIVER=libkrun go test -count=1 -timeout 30m -v ./internal/e2e
 

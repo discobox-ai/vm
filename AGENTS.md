@@ -53,6 +53,11 @@ share, their configuration, keys, and runs against the real provider, is in
 - `internal/release`: what a release publishes beside its binaries (checksums,
   the stamped `install.sh` and `install.ps1`, the Homebrew formula), and
   `internal/cmd/disco-vm-release`, the repo-only tool that publishes it.
+  Its GitHub client also opens the prebuilt workflow's failure issue.
+- `internal/prebuilt`: CI's prebuilt krun kernel and libkrun runtime, keyed
+  by the hash of their inputs (ADR 26-12-15-101), and
+  `internal/cmd/disco-vm-prebuilt`, the repo-only tool the Taskfile's
+  `build:*` and `prebuilt:*` targets run.
 - `scripts/codesign-exec`: the `go test -exec` wrapper vz tests need.
 - `docs`: driver briefs (`docs/drivers`) and ADRs (`docs/adr`).
 - `DESIGN.md` / `REVIEW.md`: package-local design and review notes.

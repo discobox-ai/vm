@@ -1,0 +1,113 @@
+# CI's prebuilt krun kernel and libkrun runtime (ADR 26-12-15-101 §4): the
+# only workflow meant to write ghcr.io/discobox-ai/disco-vm-ci, and only from
+# main. ci.yml's libkrun job pulls the image of each key and builds from
+# source a key this has not published; a release never takes one.
+#
+# Boot decides, once, which artifacts it pulls and which it builds, by
+# looking each key up with a read token; on a push or a manual run it stops
+# there when both are published. It boots what it decided and uploads what
+# it built from source. Push, holding packages: write, pushes those layers
+# and runs no build and boots nothing. The weekly run builds both from
+# source whatever their keys, so a source that no longer builds on Ubuntu's
+# newer packages fails within a week; it pushes nothing, and Report opens an
+# issue when it fails. Each job runs on GitHub's own runner: Boot for
+# /dev/kvm, and Push and Report because Depot's runners share a Go build
+# cache that pull requests write, which a job holding a write token must not
+# read. Each step is one Taskfile target.
+name: Prebuilt
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+  schedule:
+    - cron: "23 4 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  boot:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      build: ${{ steps.plan.outputs.build }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/task
+        with:
+          target: ci:kvm
+      - id: plan
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ALL: ${{ github.event_name == 'schedule' }}
+        run: nix develop -c go tool task prebuilt:plan
+      - if: steps.plan.outputs.build != ''
+        uses: ./.github/actions/task
+        env:
+          PREBUILT: plan
+        with:
+          target: test:libkrun
+      - if: steps.plan.outputs.build != '' && github.event_name != 'schedule'
+        uses: ./.github/actions/task
+        with:
+          target: prebuilt:stage
+      - if: steps.plan.outputs.build != '' && github.event_name != 'schedule'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: prebuilt
+          path: build/prebuilt/
+          retention-days: 1
+          if-no-files-found: error
+
+  push:
+    needs: boot
+    if: github.ref == 'refs/heads/main' && github.event_name != 'schedule' && needs.boot.outputs.build != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    # Two pushes of one key take turns, and each looks its key up again
+    # before it writes.
+    concurrency:
+      group: prebuilt-push
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: prebuilt
+          path: build/prebuilt
+      - uses: ./.github/actions/task
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          target: prebuilt:push
+
+  report:
+    needs: boot
+    if: always() && github.ref == 'refs/heads/main' && github.event_name == 'schedule' && needs.boot.result == 'failure'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/task
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          target: prebuilt:report
