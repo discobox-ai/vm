@@ -25,9 +25,10 @@ import (
 // A boxd guest's operations are boxd's Exec, with nothing of disco-vm's in
 // the guest. Exec runs a shell command as boxd's own user, who has
 // passwordless sudo, so every operation is one command line: sudo to the
-// account the request names (root by default, as an agent would run it),
-// env for its directory and variables, and the request's argv, each word
-// quoted for the shell. A copy is tar over that Exec (execcopy, ADR
+// account the request names (root by default, as an agent would run it), sh
+// with envScript, which reads the request's variables from the first line of
+// stdin, env for its directory and variables, and the request's argv, each
+// word quoted for the shell. A copy is tar over that Exec (execcopy, ADR
 // 26-12-16-612). A shutdown is
 // systemd's, which the shutdown hook and the API finish.
 
@@ -83,7 +84,12 @@ const execVar = "DISCO_VM_EXEC"
 const processKillLimit = 30 * time.Second
 
 // command is the line Exec runs for req, with token in execVar, after the
-// request's own variables so none of them replaces it.
+// request's own variables so none of them replaces it. The request's
+// variables are not on it: sudo writes its command line to the guest's
+// journal (COMMAND=...), and the variables it lets through too (ENV=...,
+// boxd's sudo 1.9.15, 2026-12-16), so they come on the command's stdin
+// (envLine), ahead of the request's own input, and envScript, run by sh
+// under sudo, reads them there and gives them to env.
 func command(req machine.ExecRequest, token string) string {
 	user, dir := req.User, req.Dir
 	if user == "" {
@@ -92,17 +98,40 @@ func command(req machine.ExecRequest, token string) string {
 	if dir == "" {
 		dir = "/"
 	}
-	// env's options end at "--", before the variables: once it has read one,
-	// everything after is the variables and the command, and a "--" there
-	// would be the command.
-	words := append([]string{"sudo", "-n", "-H", "-u", user, "--", "env", "-C", dir, "--"}, req.Env...)
-	words = append(words, execVar+"="+token)
-	words = append(words, req.Argv...)
+	words := append([]string{"sudo", "-n", "-H", "-u", user, "--", "sh", "-c", envScript, "sh", dir, execVar + "=" + token}, req.Argv...)
 	quoted := make([]string, len(words))
 	for i, w := range words {
 		quoted[i] = quote(w)
 	}
 	return strings.Join(quoted, " ")
+}
+
+// envScript runs, with sh, under sudo: $1 is the directory, and the rest the
+// token's word and the argv. It reads one line of stdin, envLine's, which
+// sh's read takes a byte at a time from a pipe, so the request's input is
+// left whole after it. The line's words, each a quoted K=V, go before the
+// rest, and env runs them: its options end at "--", before the variables,
+// since once it has read one, everything after is the variables and the
+// command, and a "--" there would be the command. Its own variables (d, nl,
+// v) are not exported. A stdin that ends before the line's newline runs
+// nothing, exit 127, rather than the command without its variables.
+const envScript = `d=$1
+shift
+nl='
+'
+IFS= read -r v || { echo "disco-vm: no variables line on stdin" >&2; exit 127; }
+eval "set -- $v"' "$@"'
+exec env -C "$d" -- "$@"`
+
+// envLine is the line envScript reads: each of env, a K=V, one quoted word,
+// a newline in it written "$nl" so that the line is one line, and a newline
+// at its end.
+func envLine(env []string) []byte {
+	words := make([]string, len(env))
+	for i, kv := range env {
+		words[i] = strings.ReplaceAll(quote(kv), "\n", `'"$nl"'`)
+	}
+	return []byte(strings.Join(words, " ") + "\n")
 }
 
 // quote makes s one shell word.
@@ -140,6 +169,12 @@ func startExec(ctx context.Context, api boxdapi.BoxdApiClient, vm string, req ma
 	}
 	token := rand.Text()
 	if err := stream.Send(&boxdapi.ExecChunk{VmId: vm, Command: command(req, token)}); err != nil {
+		cancel()
+		return nil, execError(err, false)
+	}
+	// envScript's line comes first on stdin, before the request's own
+	// input, which Write sends only once this returns.
+	if err := stream.Send(&boxdapi.ExecChunk{Data: envLine(req.Env), Stdin: true}); err != nil {
 		cancel()
 		return nil, execError(err, false)
 	}
