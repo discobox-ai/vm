@@ -164,8 +164,10 @@ copy-of-a-copy ones included, and nothing left behind.
   that then fails installs it again. The address is `sshEndpoint`, or else
   `machineIp` at port 22, dialed through the embedder's dialer
   (`Config.Dialer()`), with the pinned key's host key algorithms.
-- **A connection per operation.** Each `Exec`, copy or `Info` opens its
-  own SSH connection, which closes when it ends, so a handed-out machine
+- **A connection per operation.** Each `Exec`, `Info`, and each process
+  of a copy opens its own SSH connection, which closes when it ends: a
+  copy out is one, and a copy in larger than one part is a stage, a
+  session per part, and an unpack, each dialed. So a handed-out machine
   holds none between calls (root `REVIEW.md`), and one refused session
   can't end another's. A session that fails to start is not tried again,
   as its command may have reached the server. `Attach` reads Boat alone,
