@@ -336,3 +336,54 @@ func (g *GitHub) PutFile(ctx context.Context, repo, path, message string, conten
 	g.logf("committed %s to %s", path, repo)
 	return true, nil
 }
+
+// Report comments body on repo's open issue titled title that author
+// opened, or opens one with that title and body when none is open, so a
+// failure that repeats stays on one issue. author is the login of the
+// token's own account, such as github-actions[bot]: anyone can open an issue
+// of a public repository, and one a stranger titled alike is not ours to
+// comment on. It returns the issue's URL.
+func (g *GitHub) Report(ctx context.Context, repo, author, title, body string) (string, error) {
+	if err := CheckRepo(repo); err != nil {
+		return "", err
+	}
+	type issue struct {
+		Number      int64           `json:"number"`
+		Title       string          `json:"title"`
+		HTMLURL     string          `json:"html_url"`
+		PullRequest json.RawMessage `json:"pull_request"`
+		User        struct {
+			Login string `json:"login"`
+		} `json:"user"`
+	}
+	if author == "" {
+		return "", errors.New("report: no author to match the issue by")
+	}
+	for page := 1; page <= 10; page++ {
+		var issues []issue
+		path := fmt.Sprintf("/repos/%s/issues?state=open&creator=%s&per_page=100&page=%d", repo, url.QueryEscape(author), page)
+		if err := g.doJSON(ctx, http.MethodGet, path, nil, &issues); err != nil {
+			return "", err
+		}
+		for _, is := range issues {
+			if is.Title != title || is.PullRequest != nil || is.User.Login != author {
+				continue
+			}
+			path := fmt.Sprintf("/repos/%s/issues/%d/comments", repo, is.Number)
+			if err := g.doJSON(ctx, http.MethodPost, path, map[string]string{"body": body}, nil); err != nil {
+				return "", err
+			}
+			g.logf("commented on %s", is.HTMLURL)
+			return is.HTMLURL, nil
+		}
+		if len(issues) < 100 {
+			break
+		}
+	}
+	var opened issue
+	if err := g.doJSON(ctx, http.MethodPost, "/repos/"+repo+"/issues", map[string]string{"title": title, "body": body}, &opened); err != nil {
+		return "", err
+	}
+	g.logf("opened %s", opened.HTMLURL)
+	return opened.HTMLURL, nil
+}

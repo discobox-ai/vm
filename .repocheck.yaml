@@ -5,3 +5,6 @@ waivers:
   - rule: ci.runners
     path: .github/workflows/krun-runtime.yml
     reason: a libkrun runtime release boots the pinned guest on KVM, and publishes that build, in one job (ADR 26-11-03-530 §3), and GitHub's own ubuntu-24.04 runners expose /dev/kvm which Depot's are not known to
+  - rule: ci.runners
+    path: .github/workflows/prebuilt.yml
+    reason: its Boot job boots the krun kernel and runtime it publishes on KVM (ADR 26-12-15-101 §4), which GitHub's own ubuntu-24.04 runners expose and Depot's are not known to; its Push and Report jobs hold write tokens, and Depot's runners share a Go build cache that pull requests write

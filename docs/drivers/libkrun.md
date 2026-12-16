@@ -76,9 +76,10 @@ The guest is the Linux guest image (`pkg/guest/linux`, pulled through
 libkrun boots the image's `krun/vmlinux`, not Ubuntu's kernel, the one
 exception to the guest booting Ubuntu's own:
 
-- It is built from libkrunfw's kernel source and patches (5.6.2, Linux
-  6.12.109) and libkrunfw's x86_64 configuration, with `krun-kernel.config`
-  merged over it: an initrd (zstd), autofs, ext4 ACLs, the full PID space
+- It is built in its own build context, `pkg/guest/linux/krun-kernel`, from
+  libkrunfw's kernel source and patches (5.6.2, Linux 6.12.109) and
+  libkrunfw's x86_64 configuration, with `krun-kernel.config` merged over
+  it: an initrd (zstd), autofs, ext4 ACLs, the full PID space
   (`BASE_SMALL` off), no `dummy0`, nf_tables with connection tracking, and
   the buddy hard-lockup detector, which libkrunfw leaves out and the command
   line's `nmi_watchdog=panic,1` needs to reset a wedged guest. The build fails
@@ -89,6 +90,9 @@ exception to the guest booting Ubuntu's own:
   i8042) takes as the VM's exit.
 - A kernel update is a `linux/v*` guest release. A VM keeps the kernel it was
   made with, as its bundle's `vmlinux`.
+- CI takes the kernel, and the runtime, prebuilt by the hash of their inputs
+  where main has published one, and builds them from source otherwise (the
+  root `DESIGN.md`, CI's prebuilt krun kernel and runtime).
 
 A VM is a bundle in its instance's directory (see the package doc):
 `vmlinux`, `initrd.img`, `disk.img` (the root, raw ext4, grown sparse to
@@ -168,7 +172,11 @@ never half-closes:
 amd64 guest image. It then runs `machinetest` (`TestConformance`, gated on
 `DISCO_VM_LIBKRUN_BASE`) and `internal/e2e` with `DISCO_VM_DRIVER=libkrun`,
 both on the checkout's runtime build, as a `krun/v*` release must boot its
-new build before its pin moves. `go tool task test:libkrun:pinned` boots the
+new build before its pin moves. With `PREBUILT=lookup`, as CI's `libkrun`
+job sets it, the runtime and the guest's kernel are the images main
+published for the checkout's keys where there are some, and built from
+source otherwise; unset, as on a developer's machine and in a release, both
+build from source. `go tool task test:libkrun:pinned` boots the
 published one: `internal/e2e`'s `TestPinnedRuntime` runs the command line
 with no runtime directory and the default base, in an empty root, so it
 pulls `DefaultRuntime` and `DefaultBase` by digest. It checks that the one
