@@ -55,9 +55,14 @@ machines and snapshots (the root
   `ListVms` lists it destroying or, once a step has found it, not at all;
   otherwise it fails naming the machine as left, or as possibly left.
 - **The guest's operations are Exec streams.** Each is one command line run
-  as boxd's own user: `sudo -n -H -u USER -- env -C DIR -- K=V...
+  as boxd's own user: `sudo -n -H -u USER -- sh -c envScript sh DIR
   DISCO_VM_EXEC=TOKEN ARGV...`, every word quoted, root unless the request
-  names a user. Stdin, stdout, stderr and the exit code are Exec's own; the
+  names a user. `envScript` reads one line from stdin, the request's
+  variables as quoted words (`envLine`, which `startExec` sends before any of
+  the request's input), and runs `env -C DIR -- K=V... DISCO_VM_EXEC=TOKEN
+  ARGV...`. The variables never reach sudo: it writes its command line
+  (`COMMAND=`) and every variable it lets through (`ENV=`, so
+  `--preserve-env` is no way round it) to the guest's journal. Stdin, stdout, stderr and the exit code are Exec's own; the
   driver asks for no TTY.
 - **A process's Close confirms its kill** (ADR 26-12-09-731). boxd's API
   has no kill, and cancelling the stream, which ends the command, is not

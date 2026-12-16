@@ -962,6 +962,9 @@ func (f *fakeAPI) Exec(stream grpc.BidiStreamingServer[boxdapi.ExecChunk, boxdap
 		}
 	}()
 
+	if err := readEnvLine(stdin, &req); err != nil {
+		return exit(127, fmt.Sprintf("fake boxd: %v", err))
+	}
 	root := f.root(v)
 	// The copy scripts, staged copies' included, under the root.
 	var copyErr strings.Builder
@@ -1048,31 +1051,47 @@ func isScript(req machine.ExecRequest, text string) bool {
 }
 
 // parseCommand reads back a line command made, which is all the driver sends
-// through sudo.
+// through sudo. Its Env is the token's alone: the request's variables are on
+// stdin (readEnvLine).
 func parseCommand(line string) (machine.ExecRequest, error) {
 	words, err := shellWords(line)
 	if err != nil {
 		return machine.ExecRequest{}, err
 	}
-	if len(words) < 11 || !slices.Equal(words[:4], []string{"sudo", "-n", "-H", "-u"}) || !slices.Equal(words[5:8], []string{"--", "env", "-C"}) || words[9] != "--" {
+	if len(words) < 13 || !slices.Equal(words[:4], []string{"sudo", "-n", "-H", "-u"}) ||
+		!slices.Equal(words[5:10], []string{"--", "sh", "-c", envScript, "sh"}) ||
+		!strings.HasPrefix(words[11], execVar+"=") {
 		return machine.ExecRequest{}, fmt.Errorf("unknown command %q", line)
 	}
-	req := machine.ExecRequest{User: words[4], Dir: words[8]}
-	rest := words[10:]
-	// As env reads them: a word with "=" is a variable, until the first
-	// that is not.
-	for len(rest) > 0 && strings.Contains(rest[0], "=") {
-		req.Env, rest = append(req.Env, rest[0]), rest[1:]
+	return machine.ExecRequest{User: words[4], Dir: words[10], Env: []string{words[11]}, Argv: words[12:]}, nil
+}
+
+// readEnvLine reads envScript's line from stdin a byte at a time, as sh's
+// read does, leaving the rest for the command, and gives its variables ahead
+// of req's, the token's, as envScript gives them to env.
+func readEnvLine(stdin io.Reader, req *machine.ExecRequest) error {
+	var line []byte
+	b := make([]byte, 1)
+	for {
+		if _, err := io.ReadFull(stdin, b); err != nil {
+			return fmt.Errorf("no variables line on stdin: %w", err)
+		}
+		if b[0] == '\n' {
+			break
+		}
+		line = append(line, b[0])
 	}
-	if len(rest) == 0 {
-		return machine.ExecRequest{}, fmt.Errorf("no argv in %q", line)
+	vars, err := shellWords(string(line))
+	if err != nil {
+		return err
 	}
-	req.Argv = rest
-	return req, nil
+	req.Env = append(vars, req.Env...)
+	return nil
 }
 
 // shellWords splits a line the way sh does for words that are single-quoted
-// or backslash-escaped, which is how quote writes them.
+// or backslash-escaped, which is how quote writes them, and for envLine's
+// "$nl", a newline.
 func shellWords(line string) ([]string, error) {
 	var words []string
 	var word strings.Builder
@@ -1091,6 +1110,11 @@ func shellWords(line string) ([]string, error) {
 			}
 			word.WriteString(line[i+1 : i+1+end])
 			i += end + 1
+			inWord = true
+		case strings.HasPrefix(line[i:], `"$nl"`):
+			// envLine's newline, envScript's $nl.
+			word.WriteByte('\n')
+			i += len(`"$nl"`) - 1
 			inWord = true
 		case c == '\\' && i+1 < len(line):
 			word.WriteByte(line[i+1])

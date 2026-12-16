@@ -62,3 +62,11 @@
   refuses any size there (fra, 2026-12-01); the fake refuses it too, and a
   copy is resized after its restore. Record what boxd answered in the proto
   and make the fake answer the same.
+- **Nothing a request carries goes through sudo but its argv.** sudo writes
+  its command line (`COMMAND=`) and each variable it lets through
+  (`ENV=`, `--preserve-env` included) to the guest's journal, which pool
+  admins read. A request's variables go on the command's stdin, ahead of its
+  input (`envLine`). A test's stand-in sudo records its environment as well
+  as its arguments. (vm#354: `env K=V` on sudo's line logged every exec's
+  variables, and moving them to `--preserve-env` still logged them, as
+  `ENV=`.)

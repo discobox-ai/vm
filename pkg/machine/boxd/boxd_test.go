@@ -2,6 +2,7 @@ package boxd
 
 import (
 	"archive/tar"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -400,20 +401,124 @@ func TestCopyFromMissing(t *testing.T) {
 }
 
 // TestCommand checks that a request becomes one line the guest's shell reads
-// back word for word, quotes and all, run through sudo as root by default.
+// back word for word, quotes and all, run through sudo as root by default,
+// and that its variables are on the line envLine sends on stdin instead.
 func TestCommand(t *testing.T) {
-	req := machine.ExecRequest{Argv: []string{"sh", "-c", `echo "it's $HOME"`, "a b"}, Env: []string{"K=it's"}, Dir: "/tmp/a dir", User: "alice"}
+	req := machine.ExecRequest{Argv: []string{"sh", "-c", `echo "it's $HOME"`, "a b"}, Env: []string{"K=it's", "L=a\nb"}, Dir: "/tmp/a dir", User: "alice"}
 	got := command(req, "TOKEN")
-	want := `'sudo' '-n' '-H' '-u' 'alice' '--' 'env' '-C' '/tmp/a dir' '--' 'K=it'\''s' 'DISCO_VM_EXEC=TOKEN' 'sh' '-c' 'echo "it'\''s $HOME"' 'a b'`
+	want := `'sudo' '-n' '-H' '-u' 'alice' '--' 'sh' '-c' ` + quote(envScript) + ` 'sh' '/tmp/a dir' 'DISCO_VM_EXEC=TOKEN' 'sh' '-c' 'echo "it'\''s $HOME"' 'a b'`
 	if got != want {
 		t.Fatalf("command:\n got %s\nwant %s", got, want)
 	}
+	line := envLine(req.Env)
+	if want := `'K=it'\''s' 'L=a'"$nl"'b'` + "\n"; string(line) != want {
+		t.Fatalf("variables line:\n got %q\nwant %q", line, want)
+	}
 	back, err := parseCommand(got)
+	if err == nil {
+		err = readEnvLine(bytes.NewReader(line), &back)
+	}
 	if err != nil || !slices.Equal(back.Argv, req.Argv) || !slices.Equal(back.Env, append(req.Env, "DISCO_VM_EXEC=TOKEN")) || back.Dir != req.Dir || back.User != req.User {
 		t.Fatalf("read back %+v, %v", back, err)
 	}
-	if def := command(machine.ExecRequest{Argv: []string{"true"}}, "TOKEN"); def != `'sudo' '-n' '-H' '-u' 'root' '--' 'env' '-C' '/' '--' 'DISCO_VM_EXEC=TOKEN' 'true'` {
+	if def := command(machine.ExecRequest{Argv: []string{"true"}}, "TOKEN"); def != `'sudo' '-n' '-H' '-u' 'root' '--' 'sh' '-c' `+quote(envScript)+` 'sh' '/' 'DISCO_VM_EXEC=TOKEN' 'true'` {
 		t.Fatalf("default command: %s", def)
+	}
+	if def := envLine(nil); string(def) != "\n" {
+		t.Fatalf("no variables: %q", def)
+	}
+}
+
+// TestCommandKeepsVariablesOffSudosLine checks that an exec's variables
+// reach its process without being in sudo's own command line or its
+// environment, which sudo writes to the guest's journal (COMMAND=..., and
+// ENV=... for a variable it lets through). The line runs through a real
+// shell, with envLine on its stdin as startExec sends it, and a sudo on PATH
+// that records its arguments and environment and then runs what follows its
+// "--".
+func TestCommandKeepsVariablesOffSudosLine(t *testing.T) {
+	needGuestShell(t)
+	bin := t.TempDir()
+	logged := filepath.Join(bin, "sudo.log")
+	sudo := "#!/bin/sh\n{ printf '%s\\n' \"$*\"; env; } >" + quote(logged) + "\nwhile [ \"$1\" != -- ]; do shift; done\nshift\nexec \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "sudo"), []byte(sudo), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const secret = "s3cret-value"
+	req := machine.ExecRequest{Argv: []string{"sh", "-c", `printf '%s %s' "$API_TOKEN" "$DISCO_VM_EXEC"`}, Env: []string{"API_TOKEN=" + secret}, User: "root"}
+	cmd := exec.CommandContext(t.Context(), "sh", "-c", command(req, "TOKEN")) //nolint:gosec // G204: the test's own line
+	cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	cmd.Stdin = bytes.NewReader(envLine(req.Env))
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if got := string(out); got != secret+" TOKEN" {
+		t.Fatalf("process saw %q, want %q", got, secret+" TOKEN")
+	}
+	line, err := os.ReadFile(logged)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(line), secret) {
+		t.Fatalf("sudo's command line or environment, which it logs, holds the variable: %s", strings.TrimSpace(string(line)))
+	}
+}
+
+// TestCommandCarriesVariables checks, through a real shell and a sudo that
+// passes on its environment, that envScript gives the process each variable
+// unchanged, whatever its value holds, in the request's directory, with the
+// token after the request's own so a DISCO_VM_EXEC of the request's does not
+// replace it, none of envScript's own variables, and the request's input
+// whole after envLine's line; and that without the line it runs nothing.
+func TestCommandCarriesVariables(t *testing.T) {
+	needGuestShell(t)
+	bin := t.TempDir()
+	sudo := "#!/bin/sh\nwhile [ \"$1\" != -- ]; do shift; done\nshift\nexec \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "sudo"), []byte(sudo), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(t.TempDir(), "a dir")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	odd := "it's /a %s \"$HOME\" \"$nl\" `x` \\\nline two\n"
+	req := machine.ExecRequest{
+		Argv: []string{"sh", "-c", `printf '%s|%s|%s|%s|%s|' "$ODD" "$EMPTY" "$DISCO_VM_EXEC" "${v-unset}${d-unset}${nl-unset}" "$PWD"; cat`},
+		Env:  []string{"ODD=" + odd, "EMPTY=", "DISCO_VM_EXEC=theirs"},
+		Dir:  dir,
+	}
+	const input = "first line\nsecond line\n"
+	cmd := exec.CommandContext(t.Context(), "sh", "-c", command(req, "TOKEN")) //nolint:gosec // G204: the test's own line
+	cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	cmd.Stdin = io.MultiReader(bytes.NewReader(envLine(req.Env)), strings.NewReader(input))
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if got, want := string(out), odd+"||TOKEN|unsetunsetunset|"+dir+"|"+input; got != want {
+		t.Fatalf("process saw %q, want %q", got, want)
+	}
+
+	// A stdin that ends before the line's newline runs nothing.
+	cmd = exec.CommandContext(t.Context(), "sh", "-c", command(req, "TOKEN")) //nolint:gosec // G204: the test's own line
+	cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	cmd.Stdin = strings.NewReader("'ODD=cut short'")
+	out, err = cmd.Output()
+	if exitErr, ok := errors.AsType[*exec.ExitError](err); !ok || exitErr.ExitCode() != 127 || len(out) != 0 {
+		t.Fatalf("no variables line: output %q, %v; want nothing, exit 127", out, err)
+	}
+}
+
+// needGuestShell skips a test that runs command's line here unless this is
+// Linux with an sh, as a boxd guest is: the line needs GNU env's -C.
+func needGuestShell(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS != "linux" {
+		t.Skip("command's line runs in a Linux guest")
+	}
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("no sh")
 	}
 }
 
