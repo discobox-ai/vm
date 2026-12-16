@@ -10,8 +10,9 @@
 #
 #   ubuntu-pin.sh check        fail unless UBUNTU_IMAGE is one dated resolute
 #                              image by digest, every Dockerfile builds on it
-#                              alone, and every copy of the mirror list setup
-#                              is the same text
+#                              alone, every copy of the mirror list setup is
+#                              the same text, and every apt step runs
+#                              apt-get-retry, never a bare apt-get
 #   ubuntu-pin.sh bump [TAG]   move UBUNTU_IMAGE to ubuntu:TAG
 #                              (resolute-YYYYMMDD[.N]), by default the newest
 #                              dated resolute image
@@ -47,9 +48,11 @@ check() {
   # A Dockerfile builds on scratch, on an earlier stage, or on the pin through
   # UBUNTU_IMAGE, which it declares with no default so a build outside the
   # Taskfile fails; every stage on the pin writes the mirror list before its
-  # first apt-get (a stage built on an earlier one inherits the list). Its apt
-  # reads resolute alone: no other release, no snapshot, no apt pin or PPA, no
-  # index allowed past its age, and no source but the mirror list.
+  # first apt-get (a stage built on an earlier one inherits the list), and
+  # every apt step goes through the apt-get-retry the same block writes, since
+  # a bare apt-get fails on a mirror that is down or mid-sync. Its apt reads
+  # resolute alone: no other release, no snapshot, no apt pin or PPA, no index
+  # allowed past its age, and no source but the mirror list.
   local dockerfile bad
   while IFS= read -r dockerfile; do
     bad=$(awk '
@@ -78,11 +81,13 @@ check() {
       # The mirror list, and the Ubuntu sources, are written by the one setup
       # block every copy shares (compared below), and nowhere else; the
       # moving pockets age out through Valid-Until-Max inside it.
-      /case "[$][(]dpkg --print-architecture[)]" in/ { block = 1; aged = 0 }
+      /case "[$][(]dpkg --print-architecture[)]" in/ { block = 1; aged = 0; retry = 0 }
       block && /Valid-Until-Max: [0-9]+/ { aged = 1 }
+      block && /> \/usr\/local\/sbin\/apt-get-retry \\$/ { retry = 1 }
       block && /echo "apt reads / {
         block = 0
         if (!aged) printf "%s:%d: the mirror list setup gives the -updates and -security pockets no Valid-Until-Max\n", FILENAME, FNR
+        if (!retry) printf "%s:%d: the mirror list setup writes no /usr/local/sbin/apt-get-retry\n", FILENAME, FNR
         listed = 1
         if (current != "") stages[current] = 1
         next
@@ -95,9 +100,32 @@ check() {
       /[Tt]rusted(: | *=)|allow-insecure|allow-unauthenticated|AllowInsecureRepositories|AllowDowngradeToInsecure|AllowWeakRepositories/ {
         printf "%s:%d: an apt source trusted without its signature: %s\n", FILENAME, FNR, $0
       }
-      /apt-get (update|install|upgrade|full-upgrade)/ && !listed {
+      /apt-get(-retry)? (update|install|upgrade|full-upgrade|dist-upgrade)/ && !listed {
         printf "%s:%d: apt-get before the stage writes the mirror list\n", FILENAME, FNR
         listed = 1
+      }
+      # apt runs as apt-get-retry update, install or full-upgrade, its
+      # command on the same line, or as apt-get clean, and in no other way:
+      # whatever else apt-get or apt does (an option before the command, the
+      # command on the next line, build-dep, source, download) reads the
+      # mirrors with no retry.
+      {
+        rest = $0
+        while (match(rest, /apt-get(-retry)?/)) {
+          before = RSTART > 1 ? substr(rest, RSTART - 1, 1) : ""
+          word = substr(rest, RSTART, RLENGTH)
+          rest = substr(rest, RSTART + RLENGTH)
+          if (before ~ /[A-Za-z0-9_.-]/ || rest ~ /^[A-Za-z0-9_-]/) continue
+          if (word == "apt-get-retry") {
+            if (rest !~ /^ +(update|install|full-upgrade)([ ;]|$)/)
+              printf "%s:%d: apt-get-retry runs update, install or full-upgrade, named on its line: %s\n", FILENAME, FNR, $0
+          } else if (rest !~ /^ +clean([ ;]|$)/) {
+            printf "%s:%d: a bare apt-get; run apt-get-retry update, install or full-upgrade: %s\n", FILENAME, FNR, $0
+          }
+        }
+      }
+      /(^|[^A-Za-z0-9_.-])apt +[-a-z]/ {
+        printf "%s:%d: apt, which is for people; run apt-get-retry update, install or full-upgrade: %s\n", FILENAME, FNR, $0
       }
       /(^|[^A-Za-z_])(sid|trixie|bookworm|forky|noble|jammy|focal|oracular|plucky|questing)([^A-Za-z_-]|$)/ {
         printf "%s:%d: names a release other than resolute: %s\n", FILENAME, FNR, $0

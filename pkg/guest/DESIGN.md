@@ -86,7 +86,11 @@ with disco-vm's content:
   `linuximage.DefaultBase` is `linux/v3`, built from this source.
 - **A general Ubuntu machine** with systemd, nftables, and nothing else: no
   Docker, nothing of discobox's. A caller shapes it through exec and copy, as
-  discobox applies its pool-agent bundle (discobox ADR 26-10-23-551).
+  discobox applies its pool-agent bundle (discobox ADR 26-10-23-551). Its
+  apt keeps the build's mirror list, and `/usr/local/sbin/apt-get-retry`,
+  which the build's apt steps ran through, stays beside it; nothing in the
+  guest calls it (the root DESIGN.md, Ubuntu). The published `linux/v3`
+  predates the script.
 - **nftables**, so a caller can fence the guest's network before it comes
   up (discobox ADR 26-11-11-963 §6): the `nft` tool, the kernel's nf_tables
   with connection tracking (a module of Ubuntu's kernel, built into

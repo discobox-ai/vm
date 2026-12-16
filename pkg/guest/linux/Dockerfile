@@ -56,6 +56,77 @@ RUN set -eu \
         'Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg' 'Valid-Until-Max: 604800' \
         > /etc/apt/sources.list.d/ubuntu.sources \
     && printf '%s\n' 'Acquire::Retries "5";' 'Acquire::http::Timeout "5";' > /etc/apt/apt.conf.d/80-disco-vm-apt \
+    && printf '%s\n' \
+        '#!/bin/sh' \
+        '# apt-get-retry update | install | full-upgrade ARGS: apt-get, riding out an Ubuntu mirror that is down or mid-sync (disco-vm, DESIGN.md, Ubuntu).' \
+        'set -u' \
+        'list=${APT_RETRY_LIST:-/etc/apt/mirrors/ubuntu.list}' \
+        'helper=${APT_RETRY_HELPER:-/usr/lib/apt/apt-helper}' \
+        'attempts=${APT_RETRY_ATTEMPTS:-3}' \
+        'limit=${APT_RETRY_LIMIT:-150}' \
+        'pause=${APT_RETRY_WAIT:-10}' \
+        'case "${1-}" in update | install | full-upgrade) ;; *) echo "usage: apt-get-retry update | install | full-upgrade ARGS..." >&2; exit 2 ;; esac' \
+        'suite=$(sed -n "s/^VERSION_CODENAME=//p" /etc/os-release)' \
+        'tmp=$(mktemp -d)' \
+        'cp "$list" "$tmp/list"' \
+        'restore() { cp "$tmp/list" "$list"; rm -rf "$tmp"; }' \
+        'trap restore EXIT' \
+        'trap "exit 130" INT TERM' \
+        'order() {' \
+        '  : >"$tmp/up"' \
+        '  : >"$tmp/down"' \
+        '  cut -f1 "$tmp/list" | grep . | while read -r mirror; do' \
+        '    if timeout 5 "$helper" -o Acquire::Retries=0 -o APT::Sandbox::User=root download-file "$mirror/dists/$suite/InRelease" "$tmp/InRelease" >/dev/null 2>&1; then' \
+        '      echo "$mirror" >>"$tmp/up"' \
+        '    else' \
+        '      echo "$mirror" >>"$tmp/down"' \
+        '    fi' \
+        '    rm -f "$tmp/InRelease"' \
+        '  done' \
+        '  if [ -s "$tmp/up" ]; then' \
+        '    while read -r mirror; do echo "apt-get-retry: $mirror did not serve $suite InRelease within 5s; attempt $1 leaves it out" >&2; done <"$tmp/down"' \
+        '  else' \
+        '    echo "apt-get-retry: no mirror served $suite InRelease within 5s; attempt $1 reads them all" >&2' \
+        '    cut -f1 "$tmp/list" | grep . >"$tmp/up"' \
+        '  fi' \
+        '  skip=$((($1 - 1) % $(wc -l <"$tmp/up")))' \
+        '  { tail -n +$((skip + 1)) "$tmp/up"; head -n "$skip" "$tmp/up"; } | { i=0; while read -r mirror; do i=$((i + 1)); printf "%s\tpriority:%d\n" "$mirror" "$i"; done; } >"$list"' \
+        '  echo "apt-get-retry: attempt $1 of $attempts reads $(cut -f1 "$list" | paste -sd" " -)" >&2' \
+        '}' \
+        'retry() {' \
+        '  n=1' \
+        '  refresh=' \
+        '  while :; do' \
+        '    order "$n"' \
+        '    step=$1' \
+        '    if [ -n "$refresh" ]; then' \
+        '      step=update' \
+        '      timeout --kill-after=10 "$limit" apt-get update --error-on=any && step=$1 && timeout --kill-after=10 "$limit" apt-get "$@" && return 0' \
+        '    else' \
+        '      timeout --kill-after=10 "$limit" apt-get "$@" && return 0' \
+        '    fi' \
+        '    status=$?' \
+        '    why="failed with status $status"' \
+        '    [ "$status" -ne 124 ] || why="took over ${limit}s"' \
+        '    echo "apt-get-retry: apt-get $step $why, attempt $n of $attempts" >&2' \
+        '    if [ "$1" != update ]; then refresh=1; [ "$step" = update ] || [ "$status" -ne 124 ] || refresh=; fi' \
+        '    [ "$n" -lt "$attempts" ] || return "$status"' \
+        '    sleep $((pause * n))' \
+        '    n=$((n + 1))' \
+        '  done' \
+        '}' \
+        'if [ "$1" = update ]; then' \
+        '  retry update --error-on=any' \
+        '  exit' \
+        'fi' \
+        'step=$1' \
+        'shift' \
+        'retry "$step" --download-only "$@" || exit' \
+        'restore' \
+        'trap - EXIT' \
+        'exec apt-get "$step" "$@"' \
+        > /usr/local/sbin/apt-get-retry \
+    && chmod 0755 /usr/local/sbin/apt-get-retry \
     && echo "apt reads $first, then $second, then $third"
 
 FROM ubuntu AS rootfs
@@ -72,9 +143,9 @@ RUN printf '%s\n' \
 # initramfs-tools is named because Ubuntu's default initramfs generator is
 # dracut, and the initrd below is built from initramfs-tools' module list.
 RUN cat /etc/apt/mirrors/ubuntu.list \
-    && apt-get update \
-    && apt-get -y full-upgrade \
-    && apt-get install -y --no-install-recommends \
+    && apt-get-retry update \
+    && apt-get-retry full-upgrade -y \
+    && apt-get-retry install -y --no-install-recommends \
         ca-certificates \
         dbus \
         e2fsprogs \
@@ -176,9 +247,9 @@ FROM ubuntu AS assemble
 ARG TARGETARCH
 # 3cpio is verify's, which reads the initrd's archives with it.
 RUN cat /etc/apt/mirrors/ubuntu.list \
-    && apt-get update \
-    && apt-get -y full-upgrade \
-    && apt-get install -y --no-install-recommends 3cpio e2fsprogs gzip initramfs-tools-core lz4 xz-utils zstd \
+    && apt-get-retry update \
+    && apt-get-retry full-upgrade -y \
+    && apt-get-retry install -y --no-install-recommends 3cpio e2fsprogs gzip initramfs-tools-core lz4 xz-utils zstd \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=rootfs / /rootfs
