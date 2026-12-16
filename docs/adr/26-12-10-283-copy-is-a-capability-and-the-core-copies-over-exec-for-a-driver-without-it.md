@@ -9,7 +9,8 @@
   archil's copies; and
   [26-12-03-271](26-12-03-271-a-daytona-vm-is-a-v2-linux-sandbox-running-systemd-as-archil-does.md)
   §5, daytona's copies; §3's copy in as one process, and §7's guest
-  requirements, superseded by [26-12-11-517](26-12-11-517-a-large-copy-in-is-staged-in-parts-each-tried-again-on-errunavailable.md))
+  requirements, superseded by [26-12-11-517](26-12-11-517-a-large-copy-in-is-staged-in-parts-each-tried-again-on-errunavailable.md);
+  §§1, 3, 4, 8, and 9's copy capability, exported copy functions, and host spool superseded by [26-12-16-612](26-12-16-612-every-driver-copies-with-its-own-methods-and-one-without-a-copy-api-streams-the-copy-over-its-exec-with-a-shared-helper.md))
 - **Date**: 2026-12-10
 
 Accepted by the owner by merging #317, 2026-12-10.

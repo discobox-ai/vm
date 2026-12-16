@@ -2,7 +2,8 @@
 
 - **Status**: Proposed (its copy in run by each driver with no agent
   superseded by
-  [26-12-10-283](26-12-10-283-copy-is-a-capability-and-the-core-copies-over-exec-for-a-driver-without-it.md))
+  [26-12-10-283](26-12-10-283-copy-is-a-capability-and-the-core-copies-over-exec-for-a-driver-without-it.md);
+  its tar spooled on the host before the guest sees any of it, superseded by [26-12-16-612](26-12-16-612-every-driver-copies-with-its-own-methods-and-one-without-a-copy-api-streams-the-copy-over-its-exec-with-a-shared-helper.md))
 - **Date**: 2026-12-03
 
 ## Context
