@@ -40,6 +40,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"net/http/cookiejar"
 	neturl "net/url"
 	"os"
 	"os/exec"
@@ -1231,7 +1232,14 @@ func get(ctx context.Context, url, credential string) (string, error) {
 	if header, token, ok := strings.Cut(credential, ": "); ok {
 		req.Header.Set(header, token)
 	}
-	resp, err := http.DefaultClient.Do(req)
+	// A jar of its own, as a browser keeps: an edge may answer the URL's
+	// token with a redirect that drops it and sets a cookie in its place
+	// (Boat's), which the redirect must carry.
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		return "", err
+	}
+	resp, err := (&http.Client{Jar: jar}).Do(req)
 	if err != nil {
 		return "", err
 	}

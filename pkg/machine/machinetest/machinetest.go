@@ -2538,7 +2538,11 @@ func checkServiceURLs(ctx context.Context, t *testing.T, reach machine.URLCapabi
 	defer cancel()
 	conn, err := machine.DialURL(dialCtx, service.IngressURL)
 	if err != nil {
-		t.Fatalf("connect to the ingress URL %s of a running instance: %v", service.IngressURL, err)
+		msg := err.Error()
+		if c := service.Credential; c != nil && c.InURL() && c.Token != "" {
+			msg = strings.ReplaceAll(msg, c.Token, "<token>")
+		}
+		t.Fatalf("connect to the ingress URL %s of a running instance: %s", redactURL(service.IngressURL, service.Credential), msg)
 	}
 	_ = conn.Close()
 }
