@@ -7,10 +7,14 @@
 # no ACPI, so a power-off is a reset, its one way out). libkrun boots no
 # kernel without libkrunfw's patches, so it cannot boot Ubuntu's.
 #
-# Built for linux/amd64 alone (libkrun on arm64 is deferred, ADR 26-11-03-530
-# §10), on the build platform, cross-compiling when that is not amd64. The
-# final stage is krun/vmlinux and krun/version, which the guest image
-# (../Dockerfile) carries as its amd64 krun/. Build through go tool task,
+# Built for linux/amd64 (libkrun on arm64 is deferred, ADR 26-11-03-530 §10),
+# on the build platform, cross-compiling when that is not amd64. The final
+# stage is krun/vmlinux and krun/version, which the guest image
+# (../Dockerfile) carries as its amd64 krun/. Another target platform installs
+# and builds nothing and is empty: the two-platform Depot build gives the
+# kernel the guest's platforms, since buildx takes a target as another's
+# context only when both build on the same builders, and Depot builds each
+# platform on its own. Build through go tool task,
 # which passes UBUNTU_IMAGE: build:linux-guest builds it in the guest's own
 # bake graph, or takes CI's prebuilt of its key.
 # UBUNTU_IMAGE has no default, so the Taskfile names it alone (the check
@@ -45,17 +49,21 @@ RUN set -eu \
         > /etc/apt/sources.list.d/ubuntu.sources \
     && printf '%s\n' 'Acquire::Retries "5";' 'Acquire::http::Timeout "5";' > /etc/apt/apt.conf.d/80-disco-vm-apt \
     && echo "apt reads $first, then $second, then $third"
+# Another target platform installs nothing (see above).
 RUN cat /etc/apt/mirrors/ubuntu.list \
-    && apt-get update \
-    && apt-get -y full-upgrade \
-    && apt-get install -y --no-install-recommends \
-        bc bison ca-certificates curl flex gcc libc6-dev libelf-dev libssl-dev make patch python3 xz-utils \
-        $([ "$BUILDARCH" = amd64 ] || echo gcc-x86-64-linux-gnu) \
-    && apt-get clean \
-    && rm -rf /var/lib/apt/lists/*
+    && if [ "$TARGETARCH" = amd64 ]; then \
+        apt-get update \
+        && apt-get -y full-upgrade \
+        && apt-get install -y --no-install-recommends \
+            bc bison ca-certificates curl flex gcc libc6-dev libelf-dev libssl-dev make patch python3 xz-utils \
+            $([ "$BUILDARCH" = amd64 ] || echo gcc-x86-64-linux-gnu) \
+        && apt-get clean \
+        && rm -rf /var/lib/apt/lists/*; \
+    fi
 COPY krun-kernel.config krun-kernel-poweroff.patch /src/
 RUN set -eux; \
-    [ "$TARGETARCH" = amd64 ] || { echo "krun kernel: built for linux/amd64 alone, not $TARGETARCH" >&2; exit 1; }; \
+    mkdir -p /out; \
+    [ "$TARGETARCH" = amd64 ] || exit 0; \
     cd /src; \
     curl -fsSL -o libkrunfw.tar.gz "https://github.com/containers/libkrunfw/archive/refs/tags/v${LIBKRUNFW_VERSION}.tar.gz"; \
     echo "$LIBKRUNFW_SHA256  libkrunfw.tar.gz" | sha256sum -c -; \

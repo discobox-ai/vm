@@ -222,7 +222,11 @@ and the release lines above stay pinned by digest.
   image's bake graph, which takes it as its `krun-kernel` context, so the
   kernel and the root build in parallel, and the same graph exports the
   kernel to `build/krun-kernel`. Pulled, the guest's build takes that
-  directory as the context. An arm64 guest takes an empty directory.
+  directory as the context. An arm64 guest built alone takes an empty
+  directory. The two-platform Depot build gives the kernel the guest's
+  platforms, since buildx takes a target as another's context only when
+  both build on the same builders and Depot builds each platform on its
+  own; the kernel's arm64 variant installs and builds nothing.
 - **A directory says what it holds.** Each target empties `build/krun-kernel`
   or `build/krun-runtime` first and writes `.prebuilt.json` last, with the
   key and whether it was pulled or built; the guest's build and

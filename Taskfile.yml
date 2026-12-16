@@ -205,13 +205,16 @@ tasks:
 
   # Both architectures in one bake graph, the krun kernel built from source
   # in it once, for amd64, which the arm64 image ignores (ADR 26-12-15-101
-  # §1).
+  # §1). Depot builds each platform on its own builder, and buildx takes a
+  # target as another's context only when both build on the same builders,
+  # so the kernel gets the guest's platforms here; its arm64 variant builds
+  # nothing.
   depot:linux-guest:
     internal: true
     cmds:
       - mkdir -p build
       - echo '{{.LINUX_GUEST_BAKE}}' > build/linux-guest-depot.bake.json
-      - depot bake --project {{.DEPOT_PROJECT}} -f build/linux-guest-depot.bake.json --set linux-guest.platform=linux/arm64,linux/amd64 {{.ARGS}} linux-guest
+      - depot bake --project {{.DEPOT_PROJECT}} -f build/linux-guest-depot.bake.json --set linux-guest.platform=linux/arm64,linux/amd64 --set krun-kernel.platform=linux/arm64,linux/amd64 {{.ARGS}} linux-guest
 
   # disco-vm's libkrun runtime (pkg/machine/libkrun/runtime, ADR
   # 26-11-03-530 §3): libkrun, passt, and the launcher, with the libc they
