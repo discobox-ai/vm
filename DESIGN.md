@@ -182,6 +182,27 @@ Linux guest on vz and a Docker guest too, with `DISCO_VM_AGENT` unset. Each
 channel installs the one file, whose SHA-256 and signature cover the agent
 it carries.
 
+## Modules are fetched once, before anything builds
+
+A CI job starts with no modules (Depot Cache holds only Go's build cache),
+and the module proxy now and then resets a stream mid-download (vm#361).
+The go command retries nothing, so `mod:download` runs `go mod download`
+first, through `internal/cmd/disco-vm-moddownload`: it retries with a
+backoff when the output names a transport failure (a reset stream, a
+dropped connection, a 5xx), and fails at once on anything else, a checksum
+mismatch or a missing version among them. With no arguments it fetches
+every module go.mod requires, the tools' (golangci-lint, repocheck) too.
+
+Every Taskfile target whose own commands run Go, but `go tool task`,
+depends on `mod:download` (`run: once`, so a target depending on it waits
+for it), and `TestTaskfileDownloadsFirst` fails a target that runs Go
+without it. The tool imports only the standard library, so `go run` builds
+it with no module to fetch. `push:agent` builds each commit it releases
+from a worktree of that commit, whose go.mod can differ, so it runs the
+tool there too, with `-dir`. Two fetches stay unretried: task's own build,
+by `go tool task` in the repostd-managed CI action, before any target
+runs, and what `go mod tidy` fetches beyond go.mod.
+
 ## CI's prebuilt krun kernel and runtime
 
 The krun kernel (`pkg/guest/linux/krun-kernel`, its own build context) and
