@@ -1,10 +1,12 @@
 # 26-12-15-101 — CI takes the krun kernel and runtime prebuilt by the hash of their inputs, and only main publishes them
 
-- **Status**: Proposed (would supersede in part, since they have shipped:
+- **Status**: Accepted (supersedes in part, since they have shipped:
   [26-11-03-530](26-11-03-530-libkrun-runs-linux-vms-through-a-launcher-in-a-runtime-pulled-by-digest-that-brings-its-own-libc.md)
   §5, the kernel built in a stage of the guest image's build; and §9, the
   libkrun CI job booting a runtime and a kernel built in the same run)
 - **Date**: 2026-12-15
+
+Accepted by merging #349, 2026-12-16.
 
 ## Context
 
