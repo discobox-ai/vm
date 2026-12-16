@@ -62,6 +62,8 @@ share, their configuration, keys, and runs against the real provider, is in
   runs, which fetches every module before anything builds, retrying when
   the module proxy fails in transit.
 - `scripts/codesign-exec`: the `go test -exec` wrapper vz tests need.
+- `test/ubuntuapt`: the test of `apt-get-retry`, which every Ubuntu stage's
+  mirror list setup writes.
 - `docs`: driver briefs (`docs/drivers`) and ADRs (`docs/adr`).
 - `DESIGN.md` / `REVIEW.md`: package-local design and review notes.
 

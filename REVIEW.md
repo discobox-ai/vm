@@ -136,7 +136,18 @@
   list.** A new stage starts `FROM ${UBUNTU_IMAGE}`, an earlier stage, or
   `scratch`, and one on the image copies the mirror list setup block
   unchanged before its first `apt-get`; a change to the block, a mirror
-  included, is made to every copy at once. `check:ubuntu` refuses the rest,
+  included, is made to every copy at once. Its apt steps run
+  `apt-get-retry update`, `install` or `full-upgrade`, never a bare
+  `apt-get`: a mirror mid-sync fails a bare one on every mirror at once
+  (#364). `apt-get-retry` rewrites the mirror list for each attempt and puts
+  it back before it exits; it reorders or leaves out entries and never adds
+  one. Keep it that way. `check:ubuntu` reads Dockerfiles a line at a time,
+  so it refuses every `apt-get` but `apt-get-retry` and `apt-get clean`
+  rather than listing the bad forms: its first rule matched only
+  `apt-get [flags] update|install`, and an option with a value
+  (`-o Acquire::Retries=3`), the command on the next line, `apt` or
+  `build-dep` went through. A new apt rule gets a fixture in
+  `test/ubuntuapt/check_test.go`. `check:ubuntu` refuses the rest,
   but not a stage that installs a package it does not need, or a guest
   change that drops what discobox's guest found Ubuntu needs (initramfs-tools
   over dracut, the masked logind varlink socket). (The root DESIGN.md,
