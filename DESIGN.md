@@ -207,9 +207,10 @@ and the release lines above stay pinned by digest.
   Push holds `packages: write`, builds and boots nothing, and pushes each
   key still absent; a tag is written once and never overwritten. The weekly
   run builds both from source whatever their keys and pushes nothing, and
-  Report opens an issue when it fails. A bad prebuilt is repaired by an
-  owner deleting its version from the package and running the workflow by
-  hand; bumping the key format version repairs every key.
+  Report opens an issue when it doesn't succeed, timed out or cancelled
+  included. A bad prebuilt is repaired by an owner deleting its version
+  from the package and running the workflow by hand; bumping the key format
+  version repairs every key.
 - **Pulling is opt-in.** `build:krun-runtime` and `build:linux-guest`
   (amd64) each decide through `internal/cmd/disco-vm-prebuilt take`: with
   `PREBUILT` unset, as everywhere but CI, they build from source; with

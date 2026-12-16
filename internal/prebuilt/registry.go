@@ -137,8 +137,9 @@ func (r *Registry) Retry(ctx context.Context, what string, f func() error) error
 
 // Pull writes the files of the artifact's image for key into dir, which it
 // empties first, and returns the image's digest. The image must be one
-// layer, for the artifact's platform; the layer's digest is checked as it
-// is read.
+// layer, for the artifact's platform. The layer is read to its end, where
+// go-containerregistry checks its size and digest against the manifest, and
+// a layer that fails the check leaves dir empty.
 func (r *Registry) Pull(ctx context.Context, a Artifact, key string) (string, error) {
 	t, err := a.target()
 	if err != nil {
@@ -178,8 +179,14 @@ func (r *Registry) Pull(ctx context.Context, a Artifact, key string) (string, er
 	if err := Empty(a.Dir); err != nil {
 		return "", err
 	}
-	if err := Extract(rc, a.Dir); err != nil {
-		return "", fmt.Errorf("pulling %s: %w", ref, err)
+	// The tar's end comes before the gzip trailer and the blob's end, and
+	// the digest is checked only at the blob's end, so read on to it.
+	err = Extract(rc, a.Dir)
+	if err == nil {
+		_, err = io.Copy(io.Discard, rc)
+	}
+	if err != nil {
+		return "", errors.Join(fmt.Errorf("pulling %s: %w", ref, err), Empty(a.Dir))
 	}
 	return digest.String(), nil
 }
@@ -332,7 +339,7 @@ func Extract(r io.Reader, dir string) error {
 			if err != nil {
 				return err
 			}
-			_, err = io.Copy(f, tr) //nolint:gosec // G110: the registry's digest bounds the layer
+			_, err = io.Copy(f, tr) //nolint:gosec // G110: a layer main pushed, whose size and digest Pull checks at its end
 			if err := errors.Join(err, f.Close()); err != nil {
 				return err
 			}

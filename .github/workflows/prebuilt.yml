@@ -10,10 +10,11 @@
 # and runs no build and boots nothing. The weekly run builds both from
 # source whatever their keys, so a source that no longer builds on Ubuntu's
 # newer packages fails within a week; it pushes nothing, and Report opens an
-# issue when it fails. Each job runs on GitHub's own runner: Boot for
-# /dev/kvm, and Push and Report because Depot's runners share a Go build
-# cache that pull requests write, which a job holding a write token must not
-# read. Each step is one Taskfile target.
+# issue when Boot doesn't succeed, timed out or cancelled included. Each job
+# runs on GitHub's own runner: Boot for /dev/kvm, and Push and Report
+# because Depot's runners share a Go build cache that pull requests write,
+# which a job holding a write token must not read. Each step is one Taskfile
+# target.
 name: Prebuilt
 
 on:
@@ -96,7 +97,7 @@ jobs:
 
   report:
     needs: boot
-    if: always() && github.ref == 'refs/heads/main' && github.event_name == 'schedule' && needs.boot.result == 'failure'
+    if: always() && github.ref == 'refs/heads/main' && github.event_name == 'schedule' && needs.boot.result != 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:

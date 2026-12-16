@@ -197,7 +197,7 @@ func report(ctx context.Context) error {
 	}
 	runURL := env("GITHUB_SERVER_URL", "https://github.com") + "/" + repo + "/actions/runs/" + run
 	gh := &release.GitHub{API: env("GITHUB_API_URL", "https://api.github.com"), Token: token, Log: os.Stderr}
-	body := "The weekly run of the prebuilt workflow builds the krun kernel and the libkrun runtime from source, whatever their keys, and boots them (`go tool task test:libkrun`). It failed: " + runURL + "\n\n" +
+	body := "The weekly run of the prebuilt workflow builds the krun kernel and the libkrun runtime from source, whatever their keys, and boots them (`go tool task test:libkrun`). It didn't succeed (it failed, timed out or was canceled): " + runURL + "\n\n" +
 		"The run builds from Ubuntu's live pockets, so a kernel or runtime that no longer builds on Ubuntu's newer packages fails here first. A flaky boot fails it too: the run's log says which. Pull requests and main go on taking the prebuilts of the current keys, and the next change to a kernel or runtime input builds from source as this run did.\n"
 	// GITHUB_TOKEN opens and comments as github-actions[bot].
 	_, err := gh.Report(ctx, repo, "github-actions[bot]", reportTitle, body)

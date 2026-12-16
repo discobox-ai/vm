@@ -5,12 +5,14 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -311,6 +313,63 @@ func TestWhatBootBuiltIsPushedOnceAndPulledAsItWas(t *testing.T) {
 	r, err := CheckCurrent(a, k)
 	if err != nil || r.How != HowPulled || !strings.HasPrefix(r.Digest, "sha256:") {
 		t.Fatalf("the record = %+v, %v; want pulled with its digest", r, err)
+	}
+}
+
+// tampering serves h, except that once on is set it changes the
+// modification time in the header of each gzip blob it serves. The blob
+// keeps its size, and inflates to the same files with a good CRC, so only
+// its digest tells it from the blob that was pushed.
+func tampering(h http.Handler, on *atomic.Bool) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, r)
+		body := rec.Body.Bytes()
+		if on.Load() && r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/blobs/") && len(body) > 10 && bytes.HasPrefix(body, []byte{0x1f, 0x8b}) {
+			body = bytes.Clone(body)
+			body[4] ^= 0xff
+		}
+		maps.Copy(w.Header(), rec.Header())
+		w.WriteHeader(rec.Code)
+		_, _ = w.Write(body)
+	})
+}
+
+func TestALayerItsDigestDoesNotNameIsNotTaken(t *testing.T) {
+	ctx := context.Background()
+	a := newContext(t)
+	k := key(t, a, BuildPlatform())
+	var on atomic.Bool
+	reg := authenticated(newRegistry(t, tampering(registry.New(), &on)))
+	stagePush(t, reg, a, k)
+	on.Store(true)
+
+	// go-containerregistry's verify.Error is internal, so its message is
+	// what tells the digest check from any other failure.
+	if _, err := reg.Pull(ctx, a, k); err == nil || !strings.Contains(err.Error(), "error verifying sha256 checksum") {
+		t.Fatalf("Pull = %v; want the digest check's error", err)
+	}
+	entries, err := os.ReadDir(a.Dir)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("after the refused pull the directory holds %v, %v; want it empty", entries, err)
+	}
+
+	var log bytes.Buffer
+	reg.Attempts = 1
+	built, err := Take(ctx, reg, a, ModeLookup, nil, &log)
+	if err != nil || !built {
+		t.Fatalf("Take = %v, %v; want a build", built, err)
+	}
+	if !strings.Contains(log.String(), "building from source: the pull kept failing") {
+		t.Fatalf("the log says %q; want the failed pull named", log.String())
+	}
+	if entries, err := os.ReadDir(a.Dir); err != nil || len(entries) != 0 {
+		t.Fatalf("a directory to build holds %v, %v; want it empty", entries, err)
+	}
+
+	plan := &Plan{Steps: []Step{{Artifact: a.Name, Key: k, Outcome: OutcomePull}}}
+	if _, err := Take(ctx, reg, a, ModePlan, plan, io.Discard); err == nil {
+		t.Fatal("under a plan, a layer that is not its digest was taken")
 	}
 }
 
