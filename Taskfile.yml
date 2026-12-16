@@ -66,6 +66,8 @@ tasks:
       CGO_ENABLED: "{{.CGO}}"
     vars:
       TAGS: '{{if eq OS "darwin"}}-tags carryagent{{end}}'
+    deps:
+      - mod:download
     cmds:
       - mkdir -p build
       - task: build:linux-agent
@@ -87,6 +89,8 @@ tasks:
     internal: true
     requires:
       vars: [AGENT, AGENT_ARCH]
+    deps:
+      - mod:download
     cmds:
       - go run ./internal/cmd/disco-vm-release carry -agent {{.AGENT}} -arch {{.AGENT_ARCH}} -dir cmd/disco-vm/carried
 
@@ -96,6 +100,8 @@ tasks:
     desc: Install disco-vm into GOBIN, static off macOS
     env:
       CGO_ENABLED: "{{.CGO}}"
+    deps:
+      - mod:download
     cmds:
       - go install -ldflags '{{.LDFLAGS}}' {{.MAIN}}
 
@@ -103,6 +109,8 @@ tasks:
     desc: Cross-compile a static linux disco-vm into build/linux-AGENT_ARCH/ (amd64 unless AGENT_ARCH says), the agent $DISCO_VM_AGENT names for a docker guest from another host, or a vz Linux guest
     vars:
       AGENT_ARCH: '{{.AGENT_ARCH | default "amd64"}}'
+    deps:
+      - mod:download
     cmds:
       - mkdir -p build/linux-{{.AGENT_ARCH}}
       - CGO_ENABLED=0 GOOS=linux GOARCH={{.AGENT_ARCH}} go build -ldflags '{{.LDFLAGS}}' -o build/linux-{{.AGENT_ARCH}}/disco-vm {{.MAIN}}
@@ -139,6 +147,7 @@ tasks:
     # The kernel builds on the build platform, so a cross build needs the
     # base for this host too.
     deps:
+      - mod:download
       - task: pull:ubuntu
         vars:
           PLATFORM: linux/{{.GUEST_ARCH}}
@@ -225,6 +234,8 @@ tasks:
   # otherwise built from source; build/krun-runtime records which, and its key.
   build:krun-runtime:
     desc: Build the libkrun runtime for linux/amd64 into build/krun-runtime (prebuilt where PREBUILT allows it)
+    deps:
+      - mod:download
     cmds:
       - '{{.PREBUILT_TOOL}} take -mode "${PREBUILT:-}" {{.KRUN_RUNTIME}}'
       - task: krun-runtime:source
@@ -233,6 +244,7 @@ tasks:
   krun-runtime:source:
     internal: true
     deps:
+      - mod:download
       - task: pull:ubuntu
         vars:
           PLATFORM: linux/amd64
@@ -275,6 +287,8 @@ tasks:
   # 26-12-15-101 §2), each with the text it hashes.
   prebuilt:keys:
     desc: Print the krun kernel's and the libkrun runtime's keys, each after the text it hashes
+    deps:
+      - mod:download
     cmds:
       - '{{.PREBUILT_TOOL}} key -v {{.KRUN_KERNEL}}'
       - '{{.PREBUILT_TOOL}} key -v {{.KRUN_RUNTIME}}'
@@ -287,6 +301,8 @@ tasks:
   # what it builds, empty to stop at once.
   prebuilt:plan:
     desc: Write build/prebuilt.plan.json, a pull for each of the krun kernel and runtime whose key is published and a build for each other, looked up with GITHUB_TOKEN, or a build for each with ALL=true (CI, the prebuilt workflow's Boot job)
+    deps:
+      - mod:download
     cmds:
       - mkdir -p build
       - |
@@ -299,6 +315,8 @@ tasks:
   # planned key.
   prebuilt:stage:
     desc: Write build/prebuilt, the plan and a layer of each prebuilt Boot built from source and booted (CI, the prebuilt workflow's Boot job)
+    deps:
+      - mod:download
     cmds:
       - '{{.PREBUILT_TOOL}} stage -out build/prebuilt {{.KRUN_KERNEL}} {{.KRUN_RUNTIME}}'
 
@@ -306,11 +324,15 @@ tasks:
   # layer whose key is still the checkout's and whose tag is absent.
   prebuilt:push:
     desc: Push each layer in build/prebuilt whose tag is absent as ghcr.io/discobox-ai/disco-vm-ci:ARTIFACT-KEY (CI, the prebuilt workflow's Push job; needs GITHUB_TOKEN and GITHUB_ACTOR)
+    deps:
+      - mod:download
     cmds:
       - '{{.PREBUILT_TOOL}} push -auth -in build/prebuilt {{.KRUN_KERNEL}} {{.KRUN_RUNTIME}}'
 
   prebuilt:report:
     desc: Open an issue saying the weekly build of the krun kernel and runtime from source failed, or comment on the one still open (CI, the prebuilt workflow's Report job; needs GITHUB_TOKEN)
+    deps:
+      - mod:download
     cmds:
       - '{{.PREBUILT_TOOL}} report'
 
@@ -331,7 +353,12 @@ tasks:
       SRC: '{{.SRC | default "."}}'
       REPOSITORY: '{{.REPOSITORY | default "ghcr.io/discobox-ai/disco-vm-agent"}}'
       PLATFORMS: linux/amd64 linux/arm64 darwin/arm64
+    deps:
+      - mod:download
     cmds:
+      # mod:download fetched this checkout's modules; SRC, a worktree of
+      # another commit when a release publishes it, can require others.
+      - go run ./internal/cmd/disco-vm-moddownload -dir {{.SRC}}
       - rm -rf build/agent-image
       - for: {var: PLATFORMS}
         cmd: CGO_ENABLED=0 GOOS={{dir .ITEM}} GOARCH={{base .ITEM}} go -C {{.SRC}} build -ldflags '-X github.com/discobox-ai/vm/internal/version.Version={{.MODULE_VERSION}}' -o {{.ROOT_DIR}}/build/agent-image/{{dir .ITEM}}-{{base .ITEM}}/disco-vm {{.MAIN}}
@@ -349,6 +376,8 @@ tasks:
       vars: [IMAGE, MODULE_VERSION]
     vars:
       PLATFORMS: '{{.PLATFORMS | default "linux/amd64 linux/arm64 darwin/arm64"}}'
+    deps:
+      - mod:download
     cmds:
       - |
         config=$(mktemp -d)
@@ -383,6 +412,8 @@ tasks:
     desc: Build this platform's release binaries of RELEASE_TAG into build/release (darwin/arm64 signed on a Mac; linux/amd64, linux/arm64, and windows/amd64 static on Linux)
     requires:
       vars: [RELEASE_TAG]
+    deps:
+      - mod:download
     cmds:
       - go run ./internal/cmd/disco-vm-release tag -tag {{.RELEASE_TAG}}
       - mkdir -p build/release
@@ -441,6 +472,8 @@ tasks:
       CGO_ENABLED: '{{if eq .TARGET_OS "darwin"}}1{{else}}0{{end}}'
       GOOS: "{{.TARGET_OS}}"
       GOARCH: "{{.TARGET_ARCH}}"
+    deps:
+      - mod:download
     cmds:
       - task: carry
         vars: { AGENT: "{{.CARRY}}", AGENT_ARCH: "{{.CARRY_ARCH}}" }
@@ -461,6 +494,8 @@ tasks:
     preconditions:
       - sh: 'case "{{.RELEASE_TAG}}" in *-*) ;; *) [ -n "${HOMEBREW_TAP_TOKEN:-}" ] ;; esac'
         msg: a full release updates the Homebrew tap; set HOMEBREW_TAP_TOKEN to a token that can write discobox-ai/homebrew-tap
+    deps:
+      - mod:download
     cmds:
       - go run ./internal/cmd/disco-vm-release assets -tag {{.RELEASE_TAG}} -dir build/release
       - go run ./internal/cmd/disco-vm-release publish -tag {{.RELEASE_TAG}} -dir build/release
@@ -490,6 +525,7 @@ tasks:
     desc: Run the libkrun conformance suite and internal/e2e on this Linux amd64 host (needs /dev/kvm)
     platforms: [linux/amd64]
     deps:
+      - mod:download
       - build
       - build:krun-runtime
       - task: build:linux-guest
@@ -518,6 +554,7 @@ tasks:
     desc: Boot a VM through the command line from the pinned libkrun runtime, pulled by digest into an empty root (needs /dev/kvm)
     platforms: [linux/amd64]
     deps:
+      - mod:download
       - build
     cmds:
       # Set and cleared here, over the caller's environment: Task's env does
@@ -532,6 +569,7 @@ tasks:
   test:boxd:
     desc: Run the boxd conformance suite and internal/e2e against boxd itself (needs BOXD_API_KEY or BOXD_TOKEN, and BOXD_REGION)
     deps:
+      - mod:download
       - build
     preconditions:
       - sh: '[ -n "${BOXD_API_KEY}${BOXD_TOKEN}" ]'
@@ -554,6 +592,7 @@ tasks:
   test:archil:
     desc: Run the archil conformance suite and internal/e2e against Archil itself (needs ARCHIL_API_KEY, ARCHIL_REGION, and DISCO_VM_ARCHIL_IMAGE, a base with systemd)
     deps:
+      - mod:download
       - build
     preconditions:
       - sh: '[ -n "${ARCHIL_API_KEY}" ]'
@@ -585,6 +624,8 @@ tasks:
         msg: set DAYTONA_REGION to the Daytona region to run VMs in, such as us-east
       - sh: '[ -n "${DISCO_VM_BASE}" ]'
         msg: set DISCO_VM_BASE to a base with systemd, which the conformance suite's VM fenced to nothing can't install
+    deps:
+      - mod:download
     cmds:
       - go test -count=1 -timeout 60m -v -run '^TestConformance$' ./pkg/machine/daytona
       - DISCO_VM_DRIVER=daytona go test -count=1 -timeout 90m -v ./internal/e2e
@@ -598,6 +639,8 @@ tasks:
     desc: Run the shared harness for one remote driver, failing any other (DRIVER=name; LIVE=1 with its key to run it against the provider too)
     requires:
       vars: [DRIVER]
+    deps:
+      - mod:download
     cmds:
       - LIVE='{{.LIVE}}' TEST_DRIVER_DIR={{shellQuote .USER_WORKING_DIR}} scripts/test-driver.sh '{{.DRIVER}}'
 
@@ -612,6 +655,8 @@ tasks:
     platforms: [linux]
     env:
       DISCO_VM_ARCHIL_CONTAINER_IMAGE: disco-vm-archil-container-base
+    deps:
+      - mod:download
     cmds:
       - docker build {{.UBUNTU_ARGS}} --tag disco-vm-archil-container-base pkg/machine/archil/testdata/container-base
       - go test -count=1 -timeout 20m -v -run '^TestSystemdInAContainer$' ./pkg/machine/archil
@@ -619,6 +664,8 @@ tasks:
   # disco-vm has nothing long-running to serve, so the loop only rebuilds.
   dev:
     desc: Rebuild build/disco-vm whenever its source changes
+    deps:
+      - mod:download
     cmds:
       - go tool watchnbuild -config .wnb.yaml
 
@@ -635,6 +682,8 @@ tasks:
   # see, hence -count=1.
   test:
     desc: Run tests with the race detector
+    deps:
+      - mod:download
     cmds:
       - go test {{.RACE}} {{.PACKAGES}}
       - DISCO_VM_FAKE_NO_COMMIT=1 go test -count=1 {{.RACE}} ./internal/e2e
@@ -649,6 +698,7 @@ tasks:
     desc: Run the vz conformance suites on this Mac (needs DISCO_VM_VZ_BASE, DISCO_VM_VZ_LINUX_BASE, or both)
     platforms: [darwin]
     deps:
+      - mod:download
       - build
     env:
       DISCO_VM_TEST_BINARY: '{{.ROOT_DIR}}/{{.BINARY}}'
@@ -663,6 +713,7 @@ tasks:
     desc: Run internal/e2e against vz on this Mac
     platforms: [darwin]
     deps:
+      - mod:download
       - build
     env:
       DISCO_VM_DRIVER: vz
@@ -672,11 +723,26 @@ tasks:
     cmds:
       - caffeinate -d go test -timeout 4h -v ./internal/e2e
 
+  # Every module go.mod requires, the tools' too, fetched before anything
+  # builds, so a CI job, which starts with no modules, fetches none
+  # unretried: the module proxy resetting a stream mid-download (vm#361) is
+  # retried with a backoff, and a checksum mismatch or a missing version
+  # fails at once. Every target whose own commands run Go (but `go tool
+  # task`) depends on it, which TestTaskfileDownloadsFirst holds; run once,
+  # a target depending on it waits for it.
+  mod:download:
+    desc: Download every module go.mod requires, retrying when the module proxy fails in transit
+    run: once
+    cmds:
+      - go run ./internal/cmd/disco-vm-moddownload
+
   build:lint-tool:
     desc: Build the golangci-lint binary checks use
     # Built to a known path rather than run through `go tool`, so a fresh
     # checkout does not depend on build-cache state.
     run: once
+    deps:
+      - mod:download
     cmds:
       - mkdir -p build/tools
       - go build -o build/tools/{{.LINT_BIN}} github.com/golangci/golangci-lint/v2/cmd/golangci-lint
@@ -693,6 +759,8 @@ tasks:
 
   check:vet:
     desc: Run go vet for every OS disco-vm ships on
+    deps:
+      - mod:download
     cmds:
       - for: [linux, darwin, windows]
         cmd: GOOS={{.ITEM}} go vet {{.PACKAGES}}
@@ -707,6 +775,8 @@ tasks:
 
   check:repo:
     desc: Check the repository against the discobox-ai standard
+    deps:
+      - mod:download
     cmds:
       - go tool repocheck
 
@@ -748,16 +818,22 @@ tasks:
 
   tidy:
     desc: Tidy go.mod/go.sum
+    deps:
+      - mod:download
     cmds:
       - go mod tidy
 
   generate:
     desc: Regenerate generated files
+    deps:
+      - mod:download
     cmds:
       - go generate {{.PACKAGES}}
 
   sync:
     desc: Rewrite repostd-managed files and the ADR index
+    deps:
+      - mod:download
     cmds:
       - go tool repocheck sync
 

@@ -58,6 +58,9 @@ share, their configuration, keys, and runs against the real provider, is in
   by the hash of their inputs (ADR 26-12-15-101), and
   `internal/cmd/disco-vm-prebuilt`, the repo-only tool the Taskfile's
   `build:*` and `prebuilt:*` targets run.
+- `internal/cmd/disco-vm-moddownload`: the repo-only tool `mod:download`
+  runs, which fetches every module before anything builds, retrying when
+  the module proxy fails in transit.
 - `scripts/codesign-exec`: the `go test -exec` wrapper vz tests need.
 - `docs`: driver briefs (`docs/drivers`) and ADRs (`docs/adr`).
 - `DESIGN.md` / `REVIEW.md`: package-local design and review notes.
