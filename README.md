@@ -33,10 +33,12 @@ embeds `pkg/engine` as a library.
 > [docs/drivers/archil.md](docs/drivers/archil.md)). The `daytona` driver
 > runs Linux VMs as Daytona sandboxes (see
 > [docs/drivers/daytona.md](docs/drivers/daytona.md)).
-> The `boat` driver passes the conformance suite against Boat itself, with
-> no egress fence yet; its URLs pass against a fake of Boat's API and were
-> checked by hand on Boat itself, where their conformance case has not yet
-> run (see [docs/drivers/boat.md](docs/drivers/boat.md)).
+> The `boat` driver runs Linux VMs as Boat sandboxes, with no egress fence
+> yet. It passed the conformance suite against Boat itself on 2026-12-08
+> and 2026-12-09, before its copies moved to tar over its exec and its
+> URLs were added; those pass against a fake of Boat's API, and its URLs
+> were checked by hand on Boat itself (see
+> [docs/drivers/boat.md](docs/drivers/boat.md)).
 
 List the drivers compiled into the current binary, then select one with the
 global `--driver` flag (or `DISCO_VM_DRIVER`):

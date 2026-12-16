@@ -224,6 +224,12 @@
   is a secret, Boat's one every holder shares and none can revoke, and a
   failure message reaches CI logs and bug reports (vm#290 review: five
   `TestURL` messages printed it whole).
+- **Every GET of a VM's URL in a test keeps its own cookie jar.** An edge
+  may answer a token with a redirect that drops it and sets a cookie in its
+  place (Boat's `_port_auth`), and a client with no jar follows it without
+  the cookie and is refused. `machinetest` and `internal/e2e` each give a
+  GET a jar of its own, none shared, so a cookie never stands in for a
+  token another GET was refused (vm#290 review: e2e's `get` had none).
 - **CI answers no label.** `.github/workflows/ci.yml` runs on no `labeled`
   or `unlabeled` event, and no job is gated on a pull request's labels. A
   label event can't be filtered by name, so every `status/*` or `priority/*`
