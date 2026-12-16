@@ -79,8 +79,9 @@ the URL, with no `Cookie` header in its place.
    driver installs its own key (a per-driver Ed25519 key, derived from
    nothing a user gives) with `POST .../sshkey`, pins the host key that
    call returns, and runs `Exec` as an SSH session, `CopyTo` and
-   `CopyFrom` as `tar` in one, and `Shutdown` as a `sync` and Boat's stop,
-   each on a connection of its own that closes when it ends. The host key
+   `CopyFrom` as `tar` over such sessions (`internal/execcopy`, ADR
+   26-12-16-612), and `Shutdown` as a `sync` and Boat's stop, each
+   session on a connection of its own that closes when it ends. The host key
    changes on every resume and fork, so it is never cached across a start.
    A process is killed as root by its session's ID, as `sudo` forwards no
    `SIGKILL`.
