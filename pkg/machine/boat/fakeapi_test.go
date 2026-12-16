@@ -27,7 +27,7 @@ import (
 
 	"github.com/discobox-ai/vm/pkg/guest"
 	"github.com/discobox-ai/vm/pkg/machine"
-	"github.com/discobox-ai/vm/pkg/machine/copyin"
+	"github.com/discobox-ai/vm/pkg/machine/internal/copyin"
 )
 
 // fakeKey is the API key the fake takes.
@@ -911,7 +911,6 @@ func (srv *fakeSSH) exec(line string, ch ssh.Channel) int {
 		return 127
 	}
 	root := srv.s.root
-	arg := func() string { return guest.Resolve(root, argv[len(argv)-1]) }
 	switch {
 	case len(argv) == 1 && argv[0] == "true":
 		return 0
@@ -921,26 +920,10 @@ func (srv *fakeSSH) exec(line string, ch ssh.Channel) int {
 		return 0
 	case isScript(argv, syncScript):
 		return 0
-	case isScript(argv, copyin.Script):
-		if err := copyin.Unpack(ch, arg()); err != nil {
-			_, _ = io.WriteString(stderr, err.Error())
-			return 2
-		}
-		return 0
-	case isScript(argv, copyOutScript):
-		path := arg()
-		if _, err := os.Lstat(path); err != nil {
-			_, _ = io.WriteString(stderr, err.Error())
-			return 1
-		}
-		var tarred bytes.Buffer
-		if err := guest.Pack(&tarred, path, false); err != nil {
-			_, _ = io.WriteString(stderr, err.Error())
-			return 2
-		}
-		_, _ = ch.Write([]byte{copyOutReady})
-		_, _ = ch.Write(tarred.Bytes())
-		return 0
+	}
+	// The copy scripts, staged copies' included, under the root.
+	if code, ok := copyin.Play(root, argv, ch, ch, stderr); ok {
+		return code
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
