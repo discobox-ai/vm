@@ -180,8 +180,8 @@ A caller copies with `Guest.CopyTo` and `CopyFrom`, on every driver: any
 directory, made, results the guest administrator's, the stream's modes and
 links, a directory already there keeping its mode, and no size a workspace
 would hit (ADR 26-12-16-612). hcs, vz, libkrun, docker, and fake copy through
-the agent. archil, boxd, and daytona have no copy of their provider's that
-meets this, so their methods call `internal/execcopy` over their own `Exec`.
+the agent. archil, boxd, daytona, and boat have no copy of their provider's
+that meets this, so their methods call `internal/execcopy` over their own `Exec`.
 A new driver does one or the other.
 
 `execcopy` runs as root in a Linux guest. A copy in reads the caller's tar
