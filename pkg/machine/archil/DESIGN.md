@@ -133,11 +133,10 @@ nothing on the host, and the guest runs systemd (ADR 26-11-20-447):
   returns its answer (ADR 26-12-09-731). Exec is one quoted command line with the
   request's directory, variables, and terminal, and `runuser` (util-linux:
   Alpine has none, so `-u` fails there) for another
-  account. Archil has no copy that meets `Guest`'s contract, so the driver
-  does not report `Capabilities.Copy`: `CopyTo` and `CopyFrom` are
-  `ErrUnsupported`, and the core copies over Exec (ADR 26-12-10-283), a
+  account. Archil has no copy that meets `Guest`'s contract, so `CopyTo` and
+  `CopyFrom` copy over Exec (`internal/execcopy`, ADR 26-12-16-612), a
   copy out a 512 KiB chunk at a time as the host asks, since Archil drops
-  output that outruns its connection. The fallback's processes ask for
+  output that outruns its connection. A copy's processes ask for
   `ExactOutput`, which Exec passes as its exact process: one fails at the
   first output Archil drops, and is killed. Any other exec whose output
   Archil drops runs to its end and fails once it exits. The copy out's tar

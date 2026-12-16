@@ -28,7 +28,7 @@ import (
 
 	"github.com/discobox-ai/vm/pkg/guest"
 	"github.com/discobox-ai/vm/pkg/machine"
-	"github.com/discobox-ai/vm/pkg/machine/copyin"
+	"github.com/discobox-ai/vm/pkg/machine/internal/copyin"
 )
 
 // fakeAPI is Daytona's v2 API and toolbox with no cloud behind them, as the
@@ -1654,7 +1654,7 @@ func (f *fakeAPI) run(ctx context.Context, s *fakeSandbox, req startRequest, std
 		_, _ = io.WriteString(stdout, "starting\n")
 		return 1, nil
 	}
-	// The core's copy scripts, staged copies' included, under the root.
+	// The copy scripts, staged copies' included, under the root.
 	if code, ok := copyin.Play(root, argv, stdin, stdout, stderr); ok {
 		return code, nil
 	}

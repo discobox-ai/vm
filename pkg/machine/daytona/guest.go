@@ -13,15 +13,15 @@ import (
 	"time"
 
 	"github.com/discobox-ai/vm/pkg/machine"
+	"github.com/discobox-ai/vm/pkg/machine/internal/execcopy"
 )
 
 // A daytona guest's operations are the toolbox's processes, with no agent
 // of disco-vm's in the guest (ADR 26-11-03-676), each entering systemd's
 // namespaces (systemd.go). A process runs as root, in the request's
-// directory, with its variables; another account is runuser's. The driver
-// has no copy of its own: the core copies over its processes
-// (Capabilities.Copy, ADR 26-12-10-283). A shutdown is a flush and Daytona's
-// stop.
+// directory, with its variables; another account is runuser's. A copy is
+// tar over such a process (execcopy, ADR 26-12-16-612). A shutdown is a
+// flush and Daytona's stop.
 
 // The script Info runs, with sh, as root.
 const (
@@ -126,15 +126,14 @@ func (e *execProcess) Close() error {
 	return e.closeErr
 }
 
-// CopyTo is unsupported: Daytona's file API does not meet Guest's
-// contract, and the core copies over Exec (Capabilities.Copy).
-func (m *guestMachine) CopyTo(context.Context, string, io.Reader) error {
-	return fmt.Errorf("daytona: copy in: %w", machine.ErrUnsupported)
+// CopyTo copies over Exec: Daytona has no file copy that meets Guest's contract.
+func (m *guestMachine) CopyTo(ctx context.Context, dir string, tarStream io.Reader) error {
+	return execcopy.CopyTo(ctx, m, dir, tarStream)
 }
 
-// CopyFrom is unsupported, as CopyTo is.
-func (m *guestMachine) CopyFrom(context.Context, string) (io.ReadCloser, error) {
-	return nil, fmt.Errorf("daytona: copy out: %w", machine.ErrUnsupported)
+// CopyFrom copies over Exec, as CopyTo does.
+func (m *guestMachine) CopyFrom(ctx context.Context, path string) (io.ReadCloser, error) {
+	return execcopy.CopyFrom(ctx, m, path)
 }
 
 func (m *guestMachine) Info(ctx context.Context) (machine.GuestInfo, error) {

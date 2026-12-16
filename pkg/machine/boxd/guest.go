@@ -19,6 +19,7 @@ import (
 
 	"github.com/discobox-ai/vm/pkg/machine"
 	"github.com/discobox-ai/vm/pkg/machine/boxd/internal/boxdapi"
+	"github.com/discobox-ai/vm/pkg/machine/internal/execcopy"
 )
 
 // A boxd guest's operations are boxd's Exec, with nothing of disco-vm's in
@@ -26,8 +27,8 @@ import (
 // passwordless sudo, so every operation is one command line: sudo to the
 // account the request names (root by default, as an agent would run it),
 // env for its directory and variables, and the request's argv, each word
-// quoted for the shell. The driver has no copy of its own: the core copies
-// over its Exec (Capabilities.Copy, ADR 26-12-10-283). A shutdown is
+// quoted for the shell. A copy is tar over that Exec (execcopy, ADR
+// 26-12-16-612). A shutdown is
 // systemd's, which the shutdown hook and the API finish.
 
 // execStream is the boxd Exec call.
@@ -288,15 +289,14 @@ func (p *process) kill() error {
 	return nil
 }
 
-// CopyTo is unsupported: boxd has no copy of its own, and the core copies
-// over Exec (Capabilities.Copy).
-func (m *vm) CopyTo(context.Context, string, io.Reader) error {
-	return fmt.Errorf("boxd: copy in: %w", machine.ErrUnsupported)
+// CopyTo copies over Exec: boxd has no file copy that meets Guest's contract.
+func (m *vm) CopyTo(ctx context.Context, dir string, tarStream io.Reader) error {
+	return execcopy.CopyTo(ctx, m, dir, tarStream)
 }
 
-// CopyFrom is unsupported, as CopyTo is.
-func (m *vm) CopyFrom(context.Context, string) (io.ReadCloser, error) {
-	return nil, fmt.Errorf("boxd: copy out: %w", machine.ErrUnsupported)
+// CopyFrom copies over Exec, as CopyTo does.
+func (m *vm) CopyFrom(ctx context.Context, path string) (io.ReadCloser, error) {
+	return execcopy.CopyFrom(ctx, m, path)
 }
 
 func (m *vm) Info(ctx context.Context) (machine.GuestInfo, error) {

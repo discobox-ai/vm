@@ -24,7 +24,7 @@ import (
 	"github.com/discobox-ai/vm/pkg/guest"
 	"github.com/discobox-ai/vm/pkg/machine"
 	"github.com/discobox-ai/vm/pkg/machine/boxd/internal/boxdapi"
-	"github.com/discobox-ai/vm/pkg/machine/copyin"
+	"github.com/discobox-ai/vm/pkg/machine/internal/copyin"
 )
 
 // fakeAPI is boxd's API with no cloud behind it. A machine is a directory
@@ -963,7 +963,7 @@ func (f *fakeAPI) Exec(stream grpc.BidiStreamingServer[boxdapi.ExecChunk, boxdap
 	}()
 
 	root := f.root(v)
-	// The core's copy scripts, staged copies' included, under the root.
+	// The copy scripts, staged copies' included, under the root.
 	var copyErr strings.Builder
 	if code, ok := copyin.Play(root, req.Argv, stdin, stdout, &copyErr); ok {
 		return exit(int32(code), copyErr.String()) //nolint:gosec // G115: a script's exit code

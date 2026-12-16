@@ -1,6 +1,6 @@
 //go:build linux
 
-package machine
+package execcopy
 
 import (
 	"archive/tar"
@@ -18,7 +18,7 @@ import (
 )
 
 // TestStagedCopyScriptsInSh runs the staged copy's scripts with the host's
-// sh, as a guest runs them, for the fallback's staged copy in (CopyPart): a stage in /var/tmp; each part's try a file of
+// sh, as a guest runs them, for the staged copy in (CopyPart): a stage in /var/tmp; each part's try a file of
 // its own, its SHA-256 printed; a try never opening a file that is there; a
 // late try's file left in the stage and not unpacked; the kept tries
 // unpacked in the order given into the destination, which then holds the
@@ -26,7 +26,7 @@ import (
 func TestStagedCopyScriptsInSh(t *testing.T) {
 	run := func(stdin io.Reader, text string, args ...string) (string, error) {
 		t.Helper()
-		cmd := exec.CommandContext(t.Context(), "sh", append([]string{"-c", text, "sh"}, args...)...) //nolint:gosec // G204: the fallback's own scripts
+		cmd := exec.CommandContext(t.Context(), "sh", append([]string{"-c", text, "sh"}, args...)...) //nolint:gosec // G204: the copy's own scripts
 		cmd.Stdin = stdin
 		var stderr bytes.Buffer
 		cmd.Stderr = &stderr
@@ -45,15 +45,11 @@ func TestStagedCopyScriptsInSh(t *testing.T) {
 		return out
 	}
 	buf, content := bigTar(t, 3*1000*1000+17)
-	in, err := CopyInStream(t.Context(), buf)
-	if err != nil {
+	var files, list bytes.Buffer
+	if err := Filter(t.Context(), buf, &files, &list); err != nil {
 		t.Fatal(err)
 	}
-	defer in.Close()
-	stream, err := io.ReadAll(in)
-	if err != nil {
-		t.Fatal(err)
-	}
+	stream := append(list.Bytes(), files.Bytes()...)
 	stage := must(nil, CopyStageScript)
 	t.Cleanup(func() { _ = os.RemoveAll(stage) })
 	if !strings.HasPrefix(stage, "/var/tmp/disco-vm-copy.") {
@@ -110,7 +106,7 @@ func TestStagedCopyScriptsInSh(t *testing.T) {
 		t.Logf("sh does not run a cat from PATH (%q): the failed cat is not checked", strings.TrimSpace(string(out)))
 	} else {
 		a = again()
-		cmd := exec.CommandContext(t.Context(), "sh", append([]string{"-c", CopyUnpackScript, "sh"}, a...)...) //nolint:gosec // G204: the fallback's own script
+		cmd := exec.CommandContext(t.Context(), "sh", append([]string{"-c", CopyUnpackScript, "sh"}, a...)...) //nolint:gosec // G204: the copy's own script
 		cmd.Env = env
 		if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), "could not be read") {
 			t.Fatalf("an unpack whose cat failed: %v: %s", err, out)

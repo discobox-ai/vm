@@ -27,7 +27,7 @@
   by binding a fixed port there first (`listenRDP`); only then is its
   sign-in stored.
 - **What wraps `ErrUnavailable` is retried by the staged copy**
-  (`copyRetry`, `pkg/machine/copy.go`). A change that makes more failures
+  (`copyRetry`, `pkg/machine/internal/execcopy/copy.go`). A change that makes more failures
   wrap it checks every caller there: each call must be safe to run again
   while the earlier one still runs, and a retry's own failure must not
   replace an unknown outcome with a definite one. A lost connection did
@@ -189,6 +189,11 @@
   to say so, and a second Close returns the first's answer (ADR
   26-12-09-731). A kill that cannot reach the guest is tested in the
   driver's own fake, since `machinetest` cannot make one.
+- **Every way a copy in fails can happen with a stage in the guest**, the
+  caller's own stream included: a copy over exec stages parts while it is
+  still reading (`execcopy.CopyTo`). A new failure returns through the one
+  deferred clean and runs no unpack. The host spool hid these until ADR
+  26-12-16-612, when no test failed the input.
 - **Every call of a staged copy in can run late.** A call a provider
   answered 502 may still run later (`ErrUnavailable` says only that it may
   not have been done). So each try of a part writes a new file under

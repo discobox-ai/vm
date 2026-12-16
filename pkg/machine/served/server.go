@@ -152,15 +152,11 @@ func (s *server) capabilities() machine.Capabilities {
 		MaxRunning:  caps.MaxRunning,
 		MaxMachines: caps.MaxMachines,
 		Agent:       caps.Agent,
-		// The server copies for a driver without Copy, over its Exec
-		// (guest.Relay), as the allow-list's copy, not its exec (ADR
-		// 26-12-10-283 §8).
-		Copy:     s.allowed(OpCopy),
-		Keys:     machine.KeyCapabilities{Mode: machine.KeysNone},
-		Ports:    caps.Ports && s.allowed(OpDial),
-		Commit:   caps.Commit && s.allowed(OpCommit) && s.field(FieldFrom),
-		Pause:    caps.Pause && s.allowed(OpPause),
-		Networks: caps.Networks && s.field(FieldNetworks),
+		Keys:        machine.KeyCapabilities{Mode: machine.KeysNone},
+		Ports:       caps.Ports && s.allowed(OpDial),
+		Commit:      caps.Commit && s.allowed(OpCommit) && s.field(FieldFrom),
+		Pause:       caps.Pause && s.allowed(OpPause),
+		Networks:    caps.Networks && s.field(FieldNetworks),
 		// What the driver gives is what an instance gets, whatever a client
 		// may ask; FieldURLs only lets it ask of an optional one.
 		URLs: caps.URLs,
@@ -486,9 +482,9 @@ func (s *server) guestOps(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
-	// The driver's own capabilities: the server copies for one without
-	// Copy over its Exec, whatever the allow-list says of exec.
-	relay := guest.Relay(m, s.driver.Capabilities())
+	// The driver's own copies: one that copies over its Exec does so
+	// whatever the allow-list says of exec.
+	relay := guest.Relay(m)
 	serveConn(conn, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		op, ok := guestOp(r)
 		if !ok || !s.allowed(op) {

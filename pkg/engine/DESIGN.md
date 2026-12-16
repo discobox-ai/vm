@@ -67,8 +67,7 @@ a loopback port picked at Create on fake, whose guests share the host's. A
 committed VM declares no service.
 
 At every start, before it returns, the engine writes that address with
-`machine.CopyTo` and its driver's capabilities, over exec for a driver
-without `Copy`, to its `guest.ServiceFile` (`/var/lib/disco-vm/service`, or
+the guest's `CopyTo`, to its `guest.ServiceFile` (`/var/lib/disco-vm/service`, or
 `C:\ProgramData\disco-vm\service`), on disk so it outlives a reboot in the
 guest. A program the caller copies in reads it, or calls
 `guest.ListenService()`, and listens there.

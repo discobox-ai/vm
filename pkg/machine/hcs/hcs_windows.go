@@ -60,7 +60,6 @@ func (*Hypervisor) Capabilities() machine.Capabilities {
 		Ports:       true,
 		AcrossPools: true,
 		Agent:       true,
-		Copy:        true,
 		Install:     []machine.OS{machine.Windows},
 		Commit:      true,
 		Pause:       true,

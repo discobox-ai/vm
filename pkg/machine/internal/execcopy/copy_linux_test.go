@@ -1,6 +1,6 @@
 //go:build linux
 
-package machine_test
+package execcopy_test
 
 import (
 	"archive/tar"
@@ -21,9 +21,11 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/discobox-ai/vm/pkg/machine"
+	"github.com/discobox-ai/vm/pkg/machine/internal/execcopy"
 )
 
 // busyboxTools are the tools the scripts run, linked to BusyBox.
@@ -86,19 +88,15 @@ func asRoot(t *testing.T, cmd *exec.Cmd) {
 	}
 }
 
-// streamOf is what CopyInStream makes of entries.
+// streamOf is what CopyInScript reads for entries: Filter's list, then its
+// tar.
 func streamOf(t *testing.T, entries []entry) []byte {
 	t.Helper()
-	s, err := machine.CopyInStream(t.Context(), bytes.NewReader(archive(t, entries)))
-	if err != nil {
+	var files, list bytes.Buffer
+	if err := execcopy.Filter(t.Context(), bytes.NewReader(archive(t, entries)), &files, &list); err != nil {
 		t.Fatal(err)
 	}
-	defer s.Close()
-	b, err := io.ReadAll(s)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return b
+	return append(list.Bytes(), files.Bytes()...)
 }
 
 func perm(t *testing.T, p string) os.FileMode {
@@ -122,7 +120,7 @@ func TestACutShortCopyInKeepsADirectorysMode(t *testing.T) {
 	// What reaches the guest before the kill: the list, opt/big's header,
 	// and the start of its body.
 	sent := full[:len(full)-len(big)/2]
-	for name, command := range tools(t, machine.CopyInScript) {
+	for name, command := range tools(t, execcopy.CopyInScript) {
 		t.Run(name, func(t *testing.T) {
 			dst := t.TempDir()
 			opt := filepath.Join(dst, "opt")
@@ -206,7 +204,7 @@ func TestScriptExtractsAsAnAgentDoes(t *testing.T) {
 		{name: "was-a-file/", mode: 0o755, typ: tar.TypeDir},
 		{name: "link", mode: 0o777, typ: tar.TypeSymlink, link: "opt/tool"},
 	}, many...))
-	for name, command := range tools(t, machine.CopyInScript) {
+	for name, command := range tools(t, execcopy.CopyInScript) {
 		t.Run(name, func(t *testing.T) {
 			dst := t.TempDir()
 			t.Cleanup(func() { // TempDir's removal can't enter a 0500 directory
@@ -276,7 +274,7 @@ func TestScriptExtractsAsAnAgentDoes(t *testing.T) {
 }
 
 // shGuest is a guest whose Exec runs its argv on this host, with PATH, when
-// set, as its only search path: the fallback's scripts run in it as they
+// set, as its only search path: the copy's scripts run in it as they
 // would in a Linux guest, as this host's user.
 type shGuest struct {
 	machine.Guest
@@ -290,7 +288,7 @@ func (g shGuest) Exec(_ context.Context, req machine.ExecRequest) (machine.Proce
 	if g.path != "" && argv[0] == "sh" {
 		argv = append([]string{filepath.Join(g.path, "sh")}, argv[1:]...)
 	}
-	cmd := exec.Command(argv[0], argv[1:]...) //nolint:gosec,noctx // G204: the fallback's own scripts; the process outlives ctx, as an Exec's does
+	cmd := exec.Command(argv[0], argv[1:]...) //nolint:gosec,noctx // G204: the copy's own scripts; the process outlives ctx, as an Exec's does
 	if g.path != "" {
 		cmd.Env = []string{"PATH=" + g.path}
 	}
@@ -361,7 +359,7 @@ func tree(t *testing.T, size int) ([]byte, []byte) {
 	}), big
 }
 
-// guests are the shGuests the fallback is run in: the host's tools, and
+// guests are the shGuests the copy is run in: the host's tools, and
 // BusyBox's where it is installed.
 func guests(t *testing.T) map[string]shGuest {
 	t.Helper()
@@ -372,18 +370,18 @@ func guests(t *testing.T) map[string]shGuest {
 	return gs
 }
 
-// TestTheFallbackCopiesARoundTrip copies a tree in and out over a guest's
-// Exec, as a driver without Capabilities.Copy is copied for: modes, a link,
+// TestTheExecCopyCopiesARoundTrip copies a tree in and out over a guest's
+// Exec, as a driver with no file-copy API does: modes, a link,
 // and a file of several chunks come back as they went in.
-func TestTheFallbackCopiesARoundTrip(t *testing.T) {
+func TestTheExecCopyCopiesARoundTrip(t *testing.T) {
 	for name, g := range guests(t) {
 		t.Run(name, func(t *testing.T) {
-			in, big := tree(t, 2*machine.CopyChunk+100)
+			in, big := tree(t, 2*execcopy.CopyChunk+100)
 			dir := filepath.Join(t.TempDir(), "made", "here")
-			if err := machine.CopyTo(t.Context(), machine.Capabilities{}, g, dir, bytes.NewReader(in)); err != nil {
+			if err := execcopy.CopyTo(t.Context(), g, dir, bytes.NewReader(in)); err != nil {
 				t.Fatal(err)
 			}
-			rc, err := machine.CopyFrom(t.Context(), machine.Capabilities{}, g, filepath.Join(dir, "tree"))
+			rc, err := execcopy.CopyFrom(t.Context(), g, filepath.Join(dir, "tree"))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -416,7 +414,7 @@ func TestTheFallbackCopiesARoundTrip(t *testing.T) {
 			if !maps.Equal(got, want) {
 				t.Errorf("copied out %v, want %v", got, want)
 			}
-			if rc, err := machine.CopyFrom(t.Context(), machine.Capabilities{}, g, filepath.Join(dir, "missing")); err == nil || !strings.Contains(err.Error(), "no such file") {
+			if rc, err := execcopy.CopyFrom(t.Context(), g, filepath.Join(dir, "missing")); err == nil || !strings.Contains(err.Error(), "no such file") {
 				if err == nil {
 					_ = rc.Close()
 				}
@@ -426,10 +424,10 @@ func TestTheFallbackCopiesARoundTrip(t *testing.T) {
 	}
 }
 
-// TestTheFallbackNamesMissingTools runs the fallback in a guest with sh and
+// TestTheExecCopyNamesMissingTools runs a copy in a guest with sh and
 // nothing else: both copies fail with ErrUnsupported, naming the tools,
 // before they change anything.
-func TestTheFallbackNamesMissingTools(t *testing.T) {
+func TestTheExecCopyNamesMissingTools(t *testing.T) {
 	sh, err := exec.LookPath("sh")
 	if err != nil {
 		t.Skip(err)
@@ -441,39 +439,39 @@ func TestTheFallbackNamesMissingTools(t *testing.T) {
 	g := shGuest{path: bin}
 	in, _ := tree(t, 10)
 	dir := filepath.Join(t.TempDir(), "never")
-	err = machine.CopyTo(t.Context(), machine.Capabilities{}, g, dir, bytes.NewReader(in))
+	err = execcopy.CopyTo(t.Context(), g, dir, bytes.NewReader(in))
 	if !errors.Is(err, machine.ErrUnsupported) || !strings.Contains(err.Error(), "tar mkdir chmod rm") {
 		t.Errorf("a copy in without tar: %v, want ErrUnsupported naming the tools", err)
 	}
 	if _, err := os.Stat(dir); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("a copy in without its tools made %s: %v", dir, err)
 	}
-	_, err = machine.CopyFrom(t.Context(), machine.Capabilities{}, g, bin)
+	_, err = execcopy.CopyFrom(t.Context(), g, bin)
 	if !errors.Is(err, machine.ErrUnsupported) || !strings.Contains(err.Error(), "dd") {
 		t.Errorf("a copy out without dd: %v, want ErrUnsupported naming the tools", err)
 	}
 }
 
-// TestTheFallbackCanceledMidwayKillsItsProcess cancels a copy out after its
+// TestTheExecCopyCanceledMidwayKillsItsProcess cancels a copy out after its
 // first chunk: the stream fails with the context's error, and the process
 // is killed rather than left to send the rest.
-func TestTheFallbackCanceledMidwayKillsItsProcess(t *testing.T) {
-	in, _ := tree(t, 16*machine.CopyChunk)
+func TestTheExecCopyCanceledMidwayKillsItsProcess(t *testing.T) {
+	in, _ := tree(t, 16*execcopy.CopyChunk)
 	dir := t.TempDir()
 	g := shGuest{}
-	if err := machine.CopyTo(t.Context(), machine.Capabilities{}, g, dir, bytes.NewReader(in)); err != nil {
+	if err := execcopy.CopyTo(t.Context(), g, dir, bytes.NewReader(in)); err != nil {
 		t.Fatal(err)
 	}
 	g.started = make(chan *shProcess, 1)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	rc, err := machine.CopyFrom(ctx, machine.Capabilities{}, g, filepath.Join(dir, "tree"))
+	rc, err := execcopy.CopyFrom(ctx, g, filepath.Join(dir, "tree"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer rc.Close()
 	p := <-g.started
-	if _, err := io.ReadFull(rc, make([]byte, machine.CopyChunk)); err != nil {
+	if _, err := io.ReadFull(rc, make([]byte, execcopy.CopyChunk)); err != nil {
 		t.Fatal(err)
 	}
 	cancel()
@@ -494,9 +492,9 @@ func TestCopyOutScriptFailsOnARead(t *testing.T) {
 		t.Fatal(err)
 	}
 	run := func(path string) (string, string, error) {
-		cmd := exec.CommandContext(t.Context(), "sh", "-c", machine.CopyOutScript, "sh", src) //nolint:gosec // G204: the script under test
+		cmd := exec.CommandContext(t.Context(), "sh", "-c", execcopy.CopyOutScript, "sh", src) //nolint:gosec // G204: the script under test
 		cmd.Env = append(os.Environ(), "PATH="+path)
-		cmd.Stdin = strings.NewReader(strconv.Itoa(machine.CopyChunk) + "\n")
+		cmd.Stdin = strings.NewReader(strconv.Itoa(execcopy.CopyChunk) + "\n")
 		var out, errOut bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &out, &errOut
 		err := cmd.Run()
@@ -522,7 +520,7 @@ func TestCopyOutScriptFailsOnARead(t *testing.T) {
 	}
 }
 
-// flakyGuest is a shGuest that records the processes the fallback starts
+// flakyGuest is a shGuest that records the processes a copy starts
 // and can fail a staged copy's part writes as Daytona's toolbox does on a
 // 502: the write takes some of the part, then fails with ErrUnavailable and
 // the process fails with it.
@@ -581,7 +579,7 @@ func (g *flakyGuest) Exec(ctx context.Context, req machine.ExecRequest) (machine
 		var try int
 		script := req.Argv[2]
 		switch script {
-		case machine.CopyUnpackScript:
+		case execcopy.CopyUnpackScript:
 			try = g.unpacks
 			g.unpacks++
 			g.unpack = req
@@ -590,11 +588,11 @@ func (g *flakyGuest) Exec(ctx context.Context, req machine.ExecRequest) (machine
 				req.Argv = slices.Clone(req.Argv)
 				req.Argv[2] = strings.Replace(req.Argv[2], "s=$s.unpack\n", "s=$s.unpack\n: > \"$s/held\"\nsleep 5\n", 1)
 			}
-		case machine.CopyCleanScript:
+		case execcopy.CopyCleanScript:
 			try = g.cleans
 			g.cleans++
 		}
-		if g.failStart != nil && (script == machine.CopyUnpackScript || script == machine.CopyCleanScript) {
+		if g.failStart != nil && (script == execcopy.CopyUnpackScript || script == execcopy.CopyCleanScript) {
 			if err := g.failStart(script, try); err != nil {
 				g.mu.Unlock()
 				return nil, err
@@ -664,28 +662,29 @@ func copiedBig(t *testing.T, dir string, big []byte) {
 	}
 }
 
-// TestTheFallbackStagesALargeCopy copies in a tree larger than two parts:
-// it is staged in three parts, each written by a process of its own, comes
+// TestTheExecCopyStagesALargeCopy copies in a tree larger than two parts:
+// it is staged in four parts, three of the tar and one of the list, each
+// written by a process of its own, comes
 // in whole, and leaves no stage. A copy of at most a part is one process.
-func TestTheFallbackStagesALargeCopy(t *testing.T) {
+func TestTheExecCopyStagesALargeCopy(t *testing.T) {
 	for name, sg := range guests(t) {
 		t.Run(name, func(t *testing.T) {
 			g := &flakyGuest{shGuest: sg}
-			in, big := tree(t, 2*machine.CopyPart+100)
+			in, big := tree(t, 2*execcopy.CopyPart+100)
 			dir := filepath.Join(t.TempDir(), "made")
-			if err := machine.CopyTo(t.Context(), machine.Capabilities{}, g, dir, bytes.NewReader(in)); err != nil {
+			if err := execcopy.CopyTo(t.Context(), g, dir, bytes.NewReader(in)); err != nil {
 				t.Fatal(err)
 			}
 			copiedBig(t, dir, big)
-			if want := map[int]int{0: 1, 1: 1, 2: 1}; !maps.Equal(g.tries, want) {
+			if want := map[int]int{0: 1, 1: 1, 2: 1, 3: 1}; !maps.Equal(g.tries, want) {
 				t.Errorf("parts written %v, want %v", g.tries, want)
 			}
 			leftStages(t, g)
 
 			small := &flakyGuest{shGuest: sg}
-			in, big = tree(t, machine.CopyPart/2)
+			in, big = tree(t, execcopy.CopyPart/2)
 			dir = filepath.Join(t.TempDir(), "small")
-			if err := machine.CopyTo(t.Context(), machine.Capabilities{}, small, dir, bytes.NewReader(in)); err != nil {
+			if err := execcopy.CopyTo(t.Context(), small, dir, bytes.NewReader(in)); err != nil {
 				t.Fatal(err)
 			}
 			copiedBig(t, dir, big)
@@ -696,11 +695,11 @@ func TestTheFallbackStagesALargeCopy(t *testing.T) {
 	}
 }
 
-// TestTheFallbackWritesAPartAgainAfterAnUnavailableWrite fails part 1's
+// TestTheExecCopyWritesAPartAgainAfterAnUnavailableWrite fails part 1's
 // first write with ErrUnavailable, as one 502 in a Daytona copy once failed
 // it whole: the part is written again to a new file, the half the failed try
 // left in the stage is never unpacked, and the copy comes in whole.
-func TestTheFallbackWritesAPartAgainAfterAnUnavailableWrite(t *testing.T) {
+func TestTheExecCopyWritesAPartAgainAfterAnUnavailableWrite(t *testing.T) {
 	for name, sg := range guests(t) {
 		t.Run(name, func(t *testing.T) {
 			g := &flakyGuest{shGuest: sg, fail: func(i, try int) error {
@@ -709,13 +708,13 @@ func TestTheFallbackWritesAPartAgainAfterAnUnavailableWrite(t *testing.T) {
 				}
 				return nil
 			}}
-			in, big := tree(t, 2*machine.CopyPart+100)
+			in, big := tree(t, 2*execcopy.CopyPart+100)
 			dir := filepath.Join(t.TempDir(), "made")
-			if err := machine.CopyTo(t.Context(), machine.Capabilities{}, g, dir, bytes.NewReader(in)); err != nil {
+			if err := execcopy.CopyTo(t.Context(), g, dir, bytes.NewReader(in)); err != nil {
 				t.Fatal(err)
 			}
 			copiedBig(t, dir, big)
-			if want := map[int]int{0: 1, 1: 2, 2: 1}; !maps.Equal(g.tries, want) {
+			if want := map[int]int{0: 1, 1: 2, 2: 1, 3: 1}; !maps.Equal(g.tries, want) {
 				t.Errorf("parts written %v, want %v", g.tries, want)
 			}
 			leftStages(t, g)
@@ -723,11 +722,45 @@ func TestTheFallbackWritesAPartAgainAfterAnUnavailableWrite(t *testing.T) {
 	}
 }
 
-// TestTheFallbackStopsTryingAPart fails a part's every write: with
+// TestTheExecCopyFailedMidStreamLeavesNothing fails the caller's stream, as
+// a read error and as a cut-off tar, after parts of it are staged: the copy
+// fails, nothing is unpacked, the destination is not made, and no stage is
+// left.
+func TestTheExecCopyFailedMidStreamLeavesNothing(t *testing.T) {
+	broken := errors.New("the source broke")
+	for name, sg := range guests(t) {
+		t.Run(name, func(t *testing.T) {
+			in, _ := tree(t, 3*execcopy.CopyPart)
+			cut := in[:2*execcopy.CopyPart+execcopy.CopyPart/2]
+			for how, c := range map[string]struct {
+				r    io.Reader
+				want error
+			}{
+				"read error": {io.MultiReader(bytes.NewReader(cut), iotest.ErrReader(broken)), broken},
+				"cut off":    {bytes.NewReader(cut), io.ErrUnexpectedEOF},
+			} {
+				g := &flakyGuest{shGuest: sg}
+				dir := filepath.Join(t.TempDir(), "made")
+				if err := execcopy.CopyTo(t.Context(), g, dir, c.r); !errors.Is(err, c.want) {
+					t.Errorf("%s: %v, want %v", how, err, c.want)
+				}
+				if len(g.tries) == 0 || g.unpacks != 0 {
+					t.Errorf("%s: %d parts staged and %d unpacks, want parts and no unpack", how, len(g.tries), g.unpacks)
+				}
+				if _, err := os.Stat(dir); !errors.Is(err, fs.ErrNotExist) {
+					t.Errorf("%s: the destination was made (%v)", how, err)
+				}
+				leftStages(t, g)
+			}
+		})
+	}
+}
+
+// TestTheExecCopyStopsTryingAPart fails a part's every write: with
 // ErrUnavailable it is tried four times, with any other error once. Either
 // way the copy fails with that error, makes no directory, and removes its
 // stage.
-func TestTheFallbackStopsTryingAPart(t *testing.T) {
+func TestTheExecCopyStopsTryingAPart(t *testing.T) {
 	other := errors.New("toolbox: 400 Bad Request")
 	for name, failWith := range map[string]error{"unavailable": errUnavailable, "other": other} {
 		t.Run(name, func(t *testing.T) {
@@ -737,9 +770,9 @@ func TestTheFallbackStopsTryingAPart(t *testing.T) {
 				}
 				return nil
 			}}
-			in, _ := tree(t, 2*machine.CopyPart+100)
+			in, _ := tree(t, 2*execcopy.CopyPart+100)
 			dir := filepath.Join(t.TempDir(), "never")
-			err := machine.CopyTo(t.Context(), machine.Capabilities{}, g, dir, bytes.NewReader(in))
+			err := execcopy.CopyTo(t.Context(), g, dir, bytes.NewReader(in))
 			if !errors.Is(err, failWith) {
 				t.Fatalf("the copy failed with %v, want %v", err, failWith)
 			}
@@ -758,22 +791,22 @@ func TestTheFallbackStopsTryingAPart(t *testing.T) {
 	}
 }
 
-// TestTheFallbackTriesTheUnpackAgain fails the unpack's first start with
+// TestTheExecCopyTriesTheUnpackAgain fails the unpack's first start with
 // ErrUnavailable, as a 502 from Daytona's gateway on the last call of a
 // copy: the unpack is started again and the copy comes in whole, where
 // one 502 there used to throw away a copy already uploaded.
-func TestTheFallbackTriesTheUnpackAgain(t *testing.T) {
+func TestTheExecCopyTriesTheUnpackAgain(t *testing.T) {
 	for name, sg := range guests(t) {
 		t.Run(name, func(t *testing.T) {
 			g := &flakyGuest{shGuest: sg, failStart: func(script string, try int) error {
-				if script == machine.CopyUnpackScript && try == 0 {
+				if script == execcopy.CopyUnpackScript && try == 0 {
 					return errUnavailable
 				}
 				return nil
 			}}
-			in, big := tree(t, 2*machine.CopyPart+100)
+			in, big := tree(t, 2*execcopy.CopyPart+100)
 			dir := filepath.Join(t.TempDir(), "made")
-			if err := machine.CopyTo(t.Context(), machine.Capabilities{}, g, dir, bytes.NewReader(in)); err != nil {
+			if err := execcopy.CopyTo(t.Context(), g, dir, bytes.NewReader(in)); err != nil {
 				t.Fatal(err)
 			}
 			copiedBig(t, dir, big)
@@ -785,17 +818,17 @@ func TestTheFallbackTriesTheUnpackAgain(t *testing.T) {
 	}
 }
 
-// TestTheFallbackKeepsALostUnpacksOutcomeUnknown: an unpack that ran, and
+// TestTheExecCopyKeepsALostUnpacksOutcomeUnknown: an unpack that ran, and
 // whose start was then reported unavailable, leaves a retry no stage to
 // claim. The copy is unavailable, its outcome unknown, not failed.
-func TestTheFallbackKeepsALostUnpacksOutcomeUnknown(t *testing.T) {
+func TestTheExecCopyKeepsALostUnpacksOutcomeUnknown(t *testing.T) {
 	for name, sg := range guests(t) {
 		t.Run(name, func(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), "made")
-			in, big := tree(t, 2*machine.CopyPart+100)
+			in, big := tree(t, 2*execcopy.CopyPart+100)
 			g := &flakyGuest{shGuest: sg}
 			g.failStart = func(script string, try int) error {
-				if script != machine.CopyUnpackScript || try != 0 {
+				if script != execcopy.CopyUnpackScript || try != 0 {
 					return nil
 				}
 				// The first unpack runs, though its caller never hears.
@@ -810,7 +843,7 @@ func TestTheFallbackKeepsALostUnpacksOutcomeUnknown(t *testing.T) {
 				_ = p.Close()
 				return errUnavailable
 			}
-			err := machine.CopyTo(t.Context(), machine.Capabilities{}, g, dir, bytes.NewReader(in))
+			err := execcopy.CopyTo(t.Context(), g, dir, bytes.NewReader(in))
 			if !errors.Is(err, machine.ErrUnavailable) {
 				t.Fatalf("a copy whose unpack was lost: %v, want ErrUnavailable", err)
 			}
@@ -823,18 +856,18 @@ func TestTheFallbackKeepsALostUnpacksOutcomeUnknown(t *testing.T) {
 	}
 }
 
-// TestTheFallbackKeepsALostUnpackUnknownThroughAFailedRetry: the retry's own
+// TestTheExecCopyKeepsALostUnpackUnknownThroughAFailedRetry: the retry's own
 // call failing, for another reason, says nothing of the lost unpack. One
 // whose script runs and fails does: the lost one never claimed the stage.
-func TestTheFallbackKeepsALostUnpackUnknownThroughAFailedRetry(t *testing.T) {
+func TestTheExecCopyKeepsALostUnpackUnknownThroughAFailedRetry(t *testing.T) {
 	refused := errors.New("connection refused")
 	for name, sg := range guests(t) {
 		t.Run(name, func(t *testing.T) {
-			in, _ := tree(t, 2*machine.CopyPart+100)
+			in, _ := tree(t, 2*execcopy.CopyPart+100)
 			unpacks := func(retry error) func(string, int) error {
 				return func(script string, try int) error {
 					switch {
-					case script != machine.CopyUnpackScript:
+					case script != execcopy.CopyUnpackScript:
 						return nil
 					case try == 0:
 						return errUnavailable
@@ -843,7 +876,7 @@ func TestTheFallbackKeepsALostUnpackUnknownThroughAFailedRetry(t *testing.T) {
 				}
 			}
 			g := &flakyGuest{shGuest: sg, failStart: unpacks(refused)}
-			err := machine.CopyTo(t.Context(), machine.Capabilities{}, g, filepath.Join(t.TempDir(), "made"), bytes.NewReader(in))
+			err := execcopy.CopyTo(t.Context(), g, filepath.Join(t.TempDir(), "made"), bytes.NewReader(in))
 			if !errors.Is(err, machine.ErrUnavailable) || !errors.Is(err, refused) || g.unpacks != 2 {
 				t.Errorf("a retry refused: %v after %d unpacks, want ErrUnavailable and the refusal after 2", err, g.unpacks)
 			}
@@ -853,7 +886,7 @@ func TestTheFallbackKeepsALostUnpackUnknownThroughAFailedRetry(t *testing.T) {
 				t.Fatal(err)
 			}
 			g = &flakyGuest{shGuest: sg, failStart: unpacks(nil)}
-			err = machine.CopyTo(t.Context(), machine.Capabilities{}, g, file, bytes.NewReader(in))
+			err = execcopy.CopyTo(t.Context(), g, file, bytes.NewReader(in))
 			if err == nil || errors.Is(err, machine.ErrUnavailable) {
 				t.Errorf("a retry whose unpack failed: %v, want that failure alone", err)
 			}
@@ -861,19 +894,19 @@ func TestTheFallbackKeepsALostUnpackUnknownThroughAFailedRetry(t *testing.T) {
 	}
 }
 
-// TestTheFallbackLeavesALostUnpacksStage cancels a copy while its second
+// TestTheExecCopyLeavesALostUnpacksStage cancels a copy while its second
 // unpack runs, the first lost: the first may still be reading the claimed
 // stage, so the clean leaves it.
-func TestTheFallbackLeavesALostUnpacksStage(t *testing.T) {
+func TestTheExecCopyLeavesALostUnpacksStage(t *testing.T) {
 	for name, sg := range guests(t) {
 		t.Run(name, func(t *testing.T) {
 			g := &flakyGuest{shGuest: sg, hold: true, failStart: func(script string, try int) error {
-				if script == machine.CopyUnpackScript && try == 0 {
+				if script == execcopy.CopyUnpackScript && try == 0 {
 					return errUnavailable
 				}
 				return nil
 			}}
-			in, _ := tree(t, 2*machine.CopyPart+100)
+			in, _ := tree(t, 2*execcopy.CopyPart+100)
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			go func() {
@@ -890,7 +923,7 @@ func TestTheFallbackLeavesALostUnpacksStage(t *testing.T) {
 					time.Sleep(10 * time.Millisecond)
 				}
 			}()
-			err := machine.CopyTo(ctx, machine.Capabilities{}, g, filepath.Join(t.TempDir(), "made"), bytes.NewReader(in))
+			err := execcopy.CopyTo(ctx, g, filepath.Join(t.TempDir(), "made"), bytes.NewReader(in))
 			if !errors.Is(err, context.Canceled) || !errors.Is(err, machine.ErrUnavailable) {
 				t.Fatalf("a copy canceled after a lost unpack: %v, want canceled and ErrUnavailable", err)
 			}
@@ -906,11 +939,11 @@ func TestTheFallbackLeavesALostUnpacksStage(t *testing.T) {
 	}
 }
 
-// TestTheFallbackRemovesAKilledUnpacksStage cancels a copy while its unpack
+// TestTheExecCopyRemovesAKilledUnpacksStage cancels a copy while its unpack
 // runs, once the unpack has claimed the stage: the driver kills it before
 // its own rm, and the clean removes the stage it claimed, where it used to
 // stay a day, until a later copy's sweep. The unpack is not tried again.
-func TestTheFallbackRemovesAKilledUnpacksStage(t *testing.T) {
+func TestTheExecCopyRemovesAKilledUnpacksStage(t *testing.T) {
 	for name, sg := range guests(t) {
 		t.Run(name, func(t *testing.T) {
 			g := &flakyGuest{shGuest: sg, hold: true}
@@ -930,8 +963,8 @@ func TestTheFallbackRemovesAKilledUnpacksStage(t *testing.T) {
 					time.Sleep(10 * time.Millisecond)
 				}
 			}()
-			in, _ := tree(t, 2*machine.CopyPart+100)
-			err := machine.CopyTo(ctx, machine.Capabilities{}, g, filepath.Join(t.TempDir(), "made"), bytes.NewReader(in))
+			in, _ := tree(t, 2*execcopy.CopyPart+100)
+			err := execcopy.CopyTo(ctx, g, filepath.Join(t.TempDir(), "made"), bytes.NewReader(in))
 			if !errors.Is(err, context.Canceled) {
 				t.Fatalf("the copy failed with %v, want it canceled", err)
 			}
@@ -943,10 +976,10 @@ func TestTheFallbackRemovesAKilledUnpacksStage(t *testing.T) {
 	}
 }
 
-// TestTheFallbackTriesTheCleanAgain fails a part for good, and the clean's
+// TestTheExecCopyTriesTheCleanAgain fails a part for good, and the clean's
 // first start with ErrUnavailable: the clean, safe to repeat, is started
 // again and removes the stage.
-func TestTheFallbackTriesTheCleanAgain(t *testing.T) {
+func TestTheExecCopyTriesTheCleanAgain(t *testing.T) {
 	other := errors.New("toolbox: 400 Bad Request")
 	g := &flakyGuest{
 		fail: func(i, _ int) error {
@@ -956,14 +989,14 @@ func TestTheFallbackTriesTheCleanAgain(t *testing.T) {
 			return nil
 		},
 		failStart: func(script string, try int) error {
-			if script == machine.CopyCleanScript && try == 0 {
+			if script == execcopy.CopyCleanScript && try == 0 {
 				return errUnavailable
 			}
 			return nil
 		},
 	}
-	in, _ := tree(t, 2*machine.CopyPart+100)
-	if err := machine.CopyTo(t.Context(), machine.Capabilities{}, g, filepath.Join(t.TempDir(), "never"), bytes.NewReader(in)); !errors.Is(err, other) {
+	in, _ := tree(t, 2*execcopy.CopyPart+100)
+	if err := execcopy.CopyTo(t.Context(), g, filepath.Join(t.TempDir(), "never"), bytes.NewReader(in)); !errors.Is(err, other) {
 		t.Fatalf("the copy failed with %v, want %v", err, other)
 	}
 	if g.cleans != 2 {

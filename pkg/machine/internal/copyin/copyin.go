@@ -1,7 +1,7 @@
-// Package copyin plays the core's copy fallback in Go, for a fake guest
-// whose root is a host directory (ADR 26-12-10-283): Unpack does what
-// machine.CopyInScript does with what machine.CopyInStream made, Out what
-// machine.CopyOutScript does, and Play answers any of the fallback's
+// Package copyin plays the copy over exec in Go, for a fake guest
+// whose root is a host directory (ADR 26-12-16-612): Unpack does what
+// execcopy.CopyInScript does with what execcopy.Filter made, Out what
+// execcopy.CopyOutScript does, and Play answers any of the copy's
 // scripts, a staged copy's included, under the guest's root. The fakes of
 // the drivers with no agent (archil, boxd, daytona) answer the scripts with
 // Play.
@@ -24,8 +24,8 @@ import (
 	"github.com/discobox-ai/vm/pkg/guest"
 )
 
-// Unpack does in Go what machine.CopyInScript does with what
-// machine.CopyInStream made: the list's missing directories are made with
+// Unpack does in Go what execcopy.CopyInScript does with what
+// execcopy.Filter made: the list's missing directories are made with
 // their modes, and the tar after it is guest.Unpack's.
 func Unpack(r io.Reader, dir string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -98,7 +98,7 @@ func fileMode(m uint32) fs.FileMode {
 	return mode
 }
 
-// Out does in Go what machine.CopyOutScript does for path: R once the path
+// Out does in Go what execcopy.CopyOutScript does for path: R once the path
 // is tarred, then a chunk for each count stdin asks for, after its size on a
 // line, a short one last. It returns the script's exit code, with its
 // error on stderr: 1 for a path that does not exist. The files are the host

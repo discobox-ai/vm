@@ -17,6 +17,7 @@ import (
 
 	"github.com/discobox-ai/vm/pkg/engine"
 	"github.com/discobox-ai/vm/pkg/machine"
+	"github.com/discobox-ai/vm/pkg/machine/internal/execcopy"
 )
 
 // TestFenceRules maps a fence to Daytona's policy and back: names to
@@ -1518,8 +1519,8 @@ func TestAWriteErrorFailsWait(t *testing.T) {
 	}
 }
 
-// TestACopyInSendsFullChunks: the core's copy in reaches the toolbox in
-// machine.CopyChunk pieces, not io.Copy's 32 KiB, since each piece is a call.
+// TestACopyInSendsFullChunks: a copy in reaches the toolbox in
+// execcopy.CopyChunk pieces, not io.Copy's 32 KiB, since each piece is a call.
 func TestACopyInSendsFullChunks(t *testing.T) {
 	f := newFakeAPI(t, t.TempDir())
 	d := f.driver(t, "p", "")
@@ -1547,13 +1548,13 @@ func TestACopyInSendsFullChunks(t *testing.T) {
 	f.mu.Lock()
 	before := f.stdinCalls
 	f.mu.Unlock()
-	if err := machine.CopyTo(ctx, d.Capabilities(), m, "/tmp/copy", &buf); err != nil {
+	if err := m.CopyTo(ctx, "/tmp/copy", &buf); err != nil {
 		t.Fatal(err)
 	}
 	f.mu.Lock()
 	calls := f.stdinCalls - before
 	f.mu.Unlock()
-	if want := size/machine.CopyChunk + 2; calls > want {
+	if want := size/execcopy.CopyChunk + 2; calls > want {
 		t.Fatalf("a %d-byte copy made %d stdin calls, want at most %d", size, calls, want)
 	}
 }

@@ -69,9 +69,8 @@ machines and snapshots (the root
   ten seconds (exit 3, since sudo and sh exit 1 for their own failures).
   Close is nil on 0 alone, and an exited process is not looked for. The
   driver's own boot, settle and shutdown commands only cancel their stream
-  (`abandon`). boxd has no copy of its own and does not report
-  `Capabilities.Copy`: `CopyTo` and `CopyFrom` are `ErrUnsupported`, and
-  the core copies over Exec (ADR 26-12-10-283), a copy out a 512 KiB chunk
+  (`abandon`). boxd has no copy of its own, so `CopyTo` and `CopyFrom` copy
+  over Exec (`internal/execcopy`, ADR 26-12-16-612), a copy out a 512 KiB chunk
   at a time from a tar spooled in the guest's `/var/tmp`. boxd's stream
   never drops output, so `ExactOutput` needs nothing of it. Info is
   `uname -m` and `hostname`. Boot and

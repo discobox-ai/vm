@@ -65,7 +65,6 @@ a `Capabilities` field, never a faked method:
 | install (`Install`: the OSes made from media) | windows: a retail ISO | darwin: an IPSW, or `latest` | **none** | **none** | **none** | the host's | **none** | **none** |
 | base (`Config.Base`: what a fresh VM starts from) | **none** | Linux: a guest image, `DefaultLinuxBase` by default | an image, boxd's default by default | an image; **none** unless configured | Linux: a guest image's libkrun kernel and root, `DefaultBase` by default | a name, `scratch` by default | an OCI image; Archil's default by default | an OCI image, pulled into the project once; Daytona's default image unless configured |
 | commit (`Commit`: `Driver.Commit` and `InstanceSpec.From`) | yes | yes | yes | yes | yes | yes, unless made with `NoCommit` (a test option) | yes | yes |
-| copy (`Copy`: `Guest.CopyTo` and `CopyFrom` meet the copy contract on their own) | yes, through the agent | yes, through the agent | **no**: the core copies over Exec | yes, through the agent | yes, through the agent | yes, through the agent | **no**: the core copies over Exec | **no**: the core copies over Exec |
 | sizes (`Definition.Sizes`: applies `InstanceSpec.CPUs` and `Memory`) | yes: the compute system's processors and memory, at every boot | yes: the configuration's CPU count and memory, at every boot | yes: `VmConfig` at create, and a boot resizes a machine of another size | yes: `docker update` (`NanoCpus`, `Memory`, no swap) before every start | yes: libkrun's vCPUs and memory, at every boot | yes: recorded at every boot (`fake.Size`) | yes: `vcpu_count` and `mem_size_mib` at create, and from a committed VM | yes: `cpu` and `cores_max`, `memory_mib` and `memory_max_mib`, at create; a copy keeps its source's |
 | a committed VM (`Commit`) | its record and disk, left in place | its record and bundle, left in place | a snapshot `dvm-<pool>--<name>`; the machine deleted | an image `disco-vm-vm:<pool>--<name>`; the container removed | its record and bundle, left in place | its record and tree, left in place | the stopped sandbox `dvm-<pool>--<name>`, nothing marks it committed | a fork of the stopped sandbox, labeled as the VM, the sandbox itself deleted (Daytona revokes no token, so old ones reach nothing) |
 | disks chain below the seam (`local.Hypervisor.Chains`) | yes: a copy is a differencing VHDX over the committed VM's | no | no | no | no: a reflink, else a sparse copy | no | yes: a copy forks the committed VM's sandbox, which Archil keeps while it has forks (`ErrInUse`) | no: a copy is a fork of the committed VM's disk, which stands on its own |
@@ -175,51 +174,49 @@ base, makes VMs only by copying, so reports `Commit`; `machinetest` asserts
 both. Every driver reports it today; fake's `NoCommit` is the one without,
 so the refusals, and the suite's paths that skip a commit, run on every OS.
 
-## Copy is a capability, and the core copies over exec for a driver without it
+## Every driver copies with its own methods
 
-`Capabilities.Copy` reports that a driver's `Guest.CopyTo` and `CopyFrom`
-meet the copy contract in `Guest`'s doc on their own: any directory, made,
-results the guest administrator's, the stream's modes and links, a
-directory already there keeping its mode, and no size a workspace would hit
-(ADR 26-12-10-283). It is reported, never probed. A driver without it
-returns `ErrUnsupported` from both and does nothing else, and one whose
-provider meets only part of the contract does not report it. hcs, vz,
-libkrun, docker, and fake copy through the agent and report it; archil,
-boxd, and daytona do not. A served client reports it where its server allows
-`copy`, whatever the served driver reports, since the server copies for it
-(`pkg/machine/served`).
+A caller copies with `Guest.CopyTo` and `CopyFrom`, on every driver: any
+directory, made, results the guest administrator's, the stream's modes and
+links, a directory already there keeping its mode, and no size a workspace
+would hit (ADR 26-12-16-612). hcs, vz, libkrun, docker, and fake copy through
+the agent. archil, boxd, and daytona have no copy of their provider's that
+meets this, so their methods call `internal/execcopy` over their own `Exec`.
+A new driver does one or the other.
 
-Every caller copies with `machine.CopyTo` and `CopyFrom` and its driver's
-capabilities: `disco-vm cp`, the engine's service file at every start
-(`guest.SetService`), `guest.Relay` (the shim's and served's), and
-`machinetest`. Without `Copy` they run the fallback (`copy.go`) over `Exec`,
-as root, in a Linux guest: a copy in spools the caller's tar on the host,
-sends its directories as a list that `CopyInScript` makes before `tar -x`
-sees the rest (ADR 26-12-03-849), and writes it 512 KiB at a time
-(`CopyChunk`). A copy in of more than 8 MiB (`CopyPart`) is staged: a
-stdin write that fails can't be sent again, since nothing says whether the
-guest got it. So each 8 MiB part is written by a process of its own to a
-new file in a stage in `/var/tmp`, its SHA-256 read back, and a part whose
-process fails with `ErrUnavailable` is written again by a new process to
-another file, up to four tries with a growing wait, as are the stage, the
-unpack of the tries read back right, and a failed copy's clean. The unpack
-and the clean claim the stage by `mv`, since a call answered 502 may still
-run; a killed unpack's claimed stage is the clean's to remove, unless an
-earlier try was lost and may still read it. After one, a retry that ran no
-unpack (`CopyStageClaimed`) keeps `ErrUnavailable`. It needs
-`find`, `sha256sum`, `mv`, and room for the copy in `/var/tmp` (ADR
-26-12-11-517). A copy out runs `CopyOutScript`, which tars the path into an
-unlinked file in `/var/tmp` and answers each count the host asks for with
-a chunk of at most that much, the host stopping at a short one, so no
-provider is sent output nobody asked for. Both ask for `ExactOutput`, so a
-provider that drops output fails them at once rather than leave the host
-waiting. Both scripts first check for their tools and exit
-`CopyMissingTools`, which the core reads as `ErrUnsupported` naming them. A
-copy out is bound to its context until its tar is read, and a reader that
-closes it early kills the process, unless the guest has sent its last
-chunk. An exec that fails with `ErrUnreachable` fails the copy with it, so
-the engine's start retries the service file. `copyin.Play` plays every
-fallback script under a fake guest's root, for the fakes without `Copy`.
+`execcopy` runs as root in a Linux guest. A copy in reads the caller's tar
+once and writes nothing on the host: it sends the directories as a list that
+`CopyInScript` makes before `tar -x` sees the rest (ADR 26-12-03-849), and
+writes 512 KiB at a time (`CopyChunk`). The list and the tar are each held up
+to 8 MiB (`CopyPart`). A copy whose two together fit is one process. A larger
+one is staged as it is read, because a stdin write that fails can't be sent
+again: nothing says whether the guest got it. So each full part is written by
+a process of its own to a new file in a stage in `/var/tmp`, its SHA-256 read
+back, and a part whose process fails with `ErrUnavailable` is written again by
+a new process to another file, up to four tries with a growing wait, as are
+the stage, the unpack of the tries read back right, and a failed copy's clean.
+The unpack takes the list's parts before the tar's, so no `tar -x` runs until
+the caller's stream has ended. The unpack and the clean claim the stage by
+`mv`, since a call answered 502 may still run; a killed unpack's claimed stage
+is the clean's to remove, unless an earlier try was lost and may still read
+it. After one, a retry that ran no unpack (`CopyStageClaimed`) keeps
+`ErrUnavailable`. It needs `find`, `sha256sum`, `mv`, and room for the copy in
+`/var/tmp` (ADR 26-12-11-517).
+
+A copy out runs `CopyOutScript`, which tars the path into an unlinked file in
+`/var/tmp` and answers each count the host asks for with a chunk of at most
+that much, the host stopping at a short one, so no provider is sent output
+nobody asked for. Both directions ask for `ExactOutput`, so a provider that
+drops output fails them at once rather than leave the host waiting. Both
+scripts first check for their tools and exit `CopyMissingTools`, which is
+`ErrUnsupported` naming them. A copy out is bound to its context until its tar
+is read, and a reader that closes it early kills the process, unless the guest
+has sent its last chunk. An exec that fails with `ErrUnreachable` fails the
+copy with it, so the engine's start retries the service file.
+
+`internal` keeps `execcopy` from discobox and any other caller.
+`internal/copyin.Play` plays every script under a fake guest's root, for the
+fakes of the drivers with no agent.
 
 ## A driver's configuration is its own
 

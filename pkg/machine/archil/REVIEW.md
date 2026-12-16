@@ -24,14 +24,14 @@
 - **Archil drops process output that outruns its connection.** It keeps a
   bounded buffer per process and skips ahead, so a 16 MB burst read at full
   speed arrived with 6 MB missing and exit 0. Bulk data out of a guest goes
-  a requested chunk at a time (the core's `machine.CopyOutScript`, as the
+  a requested chunk at a time (`execcopy.CopyOutScript`, as the
   SDK downloads a file), in an exact process (`ExactOutput`), and fails at
   the first gap a later frame shows, since it would
   otherwise wait for bytes that never come (a chunk whose tail was dropped
   shows none, and still waits: a chunk is kept well under the buffer Archil
   overran, about 1 MB, for that reason); a process whose connection ended
   without an exit is still killed in the guest; an exec whose output has a gap fails once it exits
-  rather than pass a short stream as whole. The fake that serves the core's
+  rather than pass a short stream as whole. The fake that serves the
   copy out drops part of a chunk to prove it (`TestCopyFrom`).
 - **A fork is always sent its labels.** Archil copies a source's labels to
   a fork given none, so a fork would carry its source's VM name and pool.
@@ -56,9 +56,9 @@
 - **A copy in never hands tar a directory entry.** GNU tar, as root, sets
   an existing directory an entry names to `0700` while it extracts and
   restores it only when it finishes, so a copy killed with SIGKILL (Archil's
-  kill) left `/opt` at `0700` for good (vm#259). `machine.CopyInStream`
-  takes the directories out and `machine.CopyInScript` makes the missing
-  ones itself; a change to either keeps `pkg/machine`'s kill test passing,
+  kill) left `/opt` at `0700` for good (vm#259). `execcopy.Filter`
+  takes the directories out and `execcopy.CopyInScript` makes the missing
+  ones itself; a change to either keeps `execcopy`'s kill test passing,
   with BusyBox too.
 - **A data disk is its VM's by the sandbox, never by name alone** (ADR
   26-12-09-454). Ask `ownedDisk` of the sandbox that is the VM: a root-only
