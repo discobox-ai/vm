@@ -254,6 +254,10 @@ func (p *sshProcess) Close() error {
 				p.closeErr = errors.New("boat: the guest's process has no kill, so it may still run")
 			} else {
 				p.closeErr = p.kill()
+				// A kill that failed while the process ended found it gone.
+				if p.closeErr != nil && p.exited.Load() {
+					p.closeErr = nil
+				}
 			}
 		}
 		_ = p.session.Close()
