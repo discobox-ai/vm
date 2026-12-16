@@ -1,6 +1,6 @@
 # 26-12-16-612 — Every driver copies with its own methods, and one without a copy API streams the copy over its exec with a shared helper
 
-- **Status**: Proposed (would supersede in part, since it has shipped:
+- **Status**: Accepted (supersedes in part:
   [26-12-10-283](26-12-10-283-copy-is-a-capability-and-the-core-copies-over-exec-for-a-driver-without-it.md)
   §1, `Capabilities.Copy` and the `ErrUnsupported` pair; §3, the fallback
   as the exported functions `machine.CopyTo` and `machine.CopyFrom`, and its
@@ -9,6 +9,7 @@
   [26-12-03-849](26-12-03-849-a-driver-with-no-agent-makes-the-directories-a-copy-in-names-before-tar-runs-and-tar-never-sees-one.md),
   its tar spooled on the host before the guest sees any of it)
 - **Date**: 2026-12-16
+- Accepted by merging #358, 2026-12-16
 
 ## Context
 
