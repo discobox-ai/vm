@@ -1,6 +1,7 @@
 package served_test
 
 import (
+	"archive/tar"
 	"bufio"
 	"bytes"
 	"context"
@@ -23,6 +24,7 @@ import (
 	"github.com/discobox-ai/vm/pkg/guest"
 	"github.com/discobox-ai/vm/pkg/machine"
 	"github.com/discobox-ai/vm/pkg/machine/fake"
+	"github.com/discobox-ai/vm/pkg/machine/internal/execcopy"
 	"github.com/discobox-ai/vm/pkg/machine/local"
 	"github.com/discobox-ai/vm/pkg/machine/machinetest"
 	"github.com/discobox-ai/vm/pkg/machine/served"
@@ -157,8 +159,8 @@ func TestAllowListRefuses(t *testing.T) {
 	c := client(t, dial, "v1")
 
 	caps := c.Capabilities()
-	if caps.Commit || caps.Pause || caps.Ports || caps.Copy || len(caps.Install) > 0 || caps.Keys.Mode != machine.KeysNone {
-		t.Fatalf("capabilities %+v, want commit, pause, ports, copy, volumes, install, and keys narrowed away", caps)
+	if caps.Commit || caps.Pause || caps.Ports || len(caps.Install) > 0 || caps.Keys.Mode != machine.KeysNone {
+		t.Fatalf("capabilities %+v, want commit, pause, ports, volumes, install, and keys narrowed away", caps)
 	}
 
 	inst, err := c.Create(ctx, machine.InstanceSpec{Name: "allowed", CPUs: 1})
@@ -203,16 +205,12 @@ func TestAllowListRefuses(t *testing.T) {
 	if _, err := m.Exec(ctx, machine.ExecRequest{Argv: []string{"true"}}); !errors.Is(err, served.ErrRefused) {
 		t.Fatalf("exec: %v, want ErrRefused", err)
 	}
-	// Copy refused, the client's own copies are unsupported, as a driver
-	// without Copy's are, and machine.CopyTo would copy over exec.
-	if err := m.CopyTo(ctx, "/scratch", bytes.NewReader(nil)); !errors.Is(err, served.ErrRefused) || !errors.Is(err, machine.ErrUnsupported) {
-		t.Fatalf("copy: %v, want ErrRefused and ErrUnsupported", err)
+	// Copy refused and exec refused too, there is no way to copy.
+	if err := m.CopyTo(ctx, "/scratch", bytes.NewReader(nil)); !errors.Is(err, served.ErrRefused) {
+		t.Fatalf("copy: %v, want ErrRefused", err)
 	}
-	if _, err := m.CopyFrom(ctx, "/etc"); !errors.Is(err, served.ErrRefused) || !errors.Is(err, machine.ErrUnsupported) {
-		t.Fatalf("copy out: %v, want ErrRefused and ErrUnsupported", err)
-	}
-	if err := machine.CopyTo(ctx, caps, m, "/scratch", bytes.NewReader(nil)); !errors.Is(err, served.ErrRefused) {
-		t.Fatalf("copy over a refused exec: %v, want ErrRefused", err)
+	if _, err := m.CopyFrom(ctx, "/etc"); !errors.Is(err, served.ErrRefused) {
+		t.Fatalf("copy out: %v, want ErrRefused", err)
 	}
 	// The server refuses them itself, to a client that asks anyway.
 	for _, req := range []string{
@@ -247,6 +245,113 @@ func TestAllowListRefuses(t *testing.T) {
 	}
 	if err := c.Destroy(ctx, inst); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// execCopies is a driver with no file-copy API of its own, as boxd's is:
+// its machines copy over their Exec. copies counts the copies asked of them.
+type execCopies struct {
+	machine.Driver
+	copies *atomic.Int32
+}
+
+func (d execCopies) Start(ctx context.Context, inst machine.Instance, opts machine.BootOptions) (machine.Machine, error) {
+	m, err := d.Driver.Start(ctx, inst, opts)
+	if err != nil {
+		return nil, err
+	}
+	return execCopied{m, d.copies}, nil
+}
+
+func (d execCopies) Attach(ctx context.Context, inst machine.Instance) (machine.Machine, error) {
+	m, err := d.Driver.Attach(ctx, inst)
+	if err != nil {
+		return nil, err
+	}
+	return execCopied{m, d.copies}, nil
+}
+
+type execCopied struct {
+	machine.Machine
+	copies *atomic.Int32
+}
+
+func (m execCopied) CopyTo(ctx context.Context, dir string, tarStream io.Reader) error {
+	m.copies.Add(1)
+	return execcopy.CopyTo(ctx, m.Machine, dir, tarStream)
+}
+
+func (m execCopied) CopyFrom(ctx context.Context, path string) (io.ReadCloser, error) {
+	m.copies.Add(1)
+	return execcopy.CopyFrom(ctx, m.Machine, path)
+}
+
+// A client whose server allows copy or exec copies, and the other alone is
+// enough (ADR 26-12-16-612 §6): with copy, the served driver copies, over
+// its own exec where that is how it copies, whatever the allow-list says of
+// exec; with exec alone, the client copies over the server's.
+func TestCopyNeedsCopyOrExec(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the fake's guests run on the host, and the exec copy needs a linux guest")
+	}
+	bin := agent(t)
+	for name, tc := range map[string]struct {
+		op     served.Op
+		server int32
+	}{
+		"copy": {served.OpCopy, 2},
+		"exec": {served.OpExec, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			copies := &atomic.Int32{}
+			dial := serve(t, execCopies{fakeDriver(t, bin, t.TempDir(), "p"), copies}, served.Options{
+				Version: "v1",
+				Allow:   []served.Op{served.OpCapabilities, served.OpCreate, served.OpStart, served.OpState, served.OpStop, served.OpRemove, tc.op},
+			})
+			c := client(t, dial, "v1")
+			inst, err := c.Create(ctx, machine.InstanceSpec{Name: "copied"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = c.Destroy(context.Background(), inst) })
+			m, err := c.Start(ctx, inst, machine.BootOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = m.Kill(context.Background()) })
+
+			var in bytes.Buffer
+			tw := tar.NewWriter(&in)
+			if err := tw.WriteHeader(&tar.Header{Name: "f", Mode: 0o644, Size: 1, Typeflag: tar.TypeReg}); err != nil {
+				t.Fatal(err)
+			}
+			_, _ = tw.Write([]byte("x"))
+			if err := tw.Close(); err != nil {
+				t.Fatal(err)
+			}
+			// The fake's processes are the host's, so the guest's path is a
+			// directory of the test's.
+			dir := t.TempDir()
+			if err := m.CopyTo(ctx, dir, &in); err != nil {
+				t.Fatalf("copy in: %v", err)
+			}
+			rc, err := m.CopyFrom(ctx, filepath.Join(dir, "f"))
+			if err != nil {
+				t.Fatalf("copy out: %v", err)
+			}
+			defer rc.Close()
+			tr := tar.NewReader(rc)
+			if _, err := tr.Next(); err != nil {
+				t.Fatal(err)
+			}
+			if b, err := io.ReadAll(tr); err != nil || string(b) != "x" {
+				t.Fatalf("copied out %q, %v", b, err)
+			}
+			if got := copies.Load(); got != tc.server {
+				t.Errorf("the served driver made %d copies, want %d", got, tc.server)
+			}
+		})
 	}
 }
 

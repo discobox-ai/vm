@@ -14,11 +14,11 @@ import (
 	"time"
 
 	"github.com/discobox-ai/vm/pkg/guest"
-	"github.com/discobox-ai/vm/pkg/machine"
+	"github.com/discobox-ai/vm/pkg/machine/internal/execcopy"
 )
 
-// Play answers argv if it runs one of the core's copy scripts
-// (machine.CopyScript of CopyInScript, CopyOutScript, or a staged copy's
+// Play answers argv if it runs one of the copy scripts
+// (execcopy.CopyScript of CopyInScript, CopyOutScript, or a staged copy's
 // CopyStageScript, CopyPartScript, CopyUnpackScript or CopyCleanScript),
 // as the script would in a guest whose root is the host directory root:
 // every guest path is resolved under it. It returns the script's exit code
@@ -34,7 +34,7 @@ func Play(root string, argv []string, stdin io.Reader, stdout, stderr io.Writer)
 		return code, true
 	}
 	switch argv[2] {
-	case machine.CopyInScript:
+	case execcopy.CopyInScript:
 		if len(args) != 1 {
 			return fail(2, errors.New("no directory"))
 		}
@@ -42,19 +42,19 @@ func Play(root string, argv []string, stdin io.Reader, stdout, stderr io.Writer)
 			return fail(2, err)
 		}
 		return 0, true
-	case machine.CopyOutScript:
+	case execcopy.CopyOutScript:
 		if len(args) != 1 {
 			return fail(2, errors.New("no path"))
 		}
 		return Out(at(args[0]), stdin, stdout, stderr), true
-	case machine.CopyStageScript:
+	case execcopy.CopyStageScript:
 		stage, err := makeStage(at("/var/tmp"))
 		if err != nil {
 			return fail(1, err)
 		}
 		_, _ = fmt.Fprintln(stdout, path.Join("/var/tmp", stage))
 		return 0, true
-	case machine.CopyPartScript:
+	case execcopy.CopyPartScript:
 		if len(args) != 2 {
 			return fail(2, errors.New("no stage and part"))
 		}
@@ -64,12 +64,12 @@ func Play(root string, argv []string, stdin io.Reader, stdout, stderr io.Writer)
 		}
 		_, _ = fmt.Fprintf(stdout, "%s  -\n", sum)
 		return 0, true
-	case machine.CopyUnpackScript:
+	case execcopy.CopyUnpackScript:
 		if len(args) < 2 {
 			return fail(2, errors.New("no stage and directory"))
 		}
 		return unpackStage(at(args[0]), at(args[1]), args[2:], stderr), true
-	case machine.CopyCleanScript:
+	case execcopy.CopyCleanScript:
 		if len(args) < 1 {
 			return fail(2, errors.New("no stage"))
 		}
@@ -133,7 +133,7 @@ func unpackStage(stage, dir string, parts []string, stderr io.Writer) int {
 	claimed := stage + ".unpack"
 	if err := os.Rename(stage, claimed); err != nil {
 		_, _ = io.WriteString(stderr, err.Error())
-		return machine.CopyStageClaimed
+		return execcopy.CopyStageClaimed
 	}
 	defer func() { _ = os.RemoveAll(claimed) }()
 	var readers []io.Reader

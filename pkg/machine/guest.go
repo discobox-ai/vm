@@ -18,10 +18,8 @@ import (
 // the driver's private channel), boxd through its own API, with nothing of
 // disco-vm's in the guest.
 //
-// A caller copies with the functions CopyTo and CopyFrom, not the methods:
-// a driver that reports Capabilities.Copy meets the copy contract below with
-// its methods, and for any other the core copies over Exec (ADR
-// 26-12-10-283).
+// A caller copies with CopyTo and CopyFrom, on every driver. One with no
+// file-copy API of its own makes them over its Exec (ADR 26-12-16-612).
 type Guest interface {
 	// Exec starts a process. ctx bounds starting it; the process lives until
 	// it exits or the Process is closed.
@@ -30,10 +28,7 @@ type Guest interface {
 	// it, keeping the stream's modes and links. What it unpacks is owned by
 	// the guest's administrator (root, SYSTEM). A directory already there
 	// keeps its mode, even if the copy is cut short. No size a workspace
-	// would reach is refused. A driver reports Capabilities.Copy only if its
-	// CopyTo and CopyFrom meet all of this, through its agent or its
-	// provider's API; one that does not returns ErrUnsupported from both and
-	// does nothing else, and a caller's copies run over Exec.
+	// would reach is refused.
 	CopyTo(ctx context.Context, dir string, tarStream io.Reader) error
 	// CopyFrom returns any guest path as a tar stream rooted at its base
 	// name, with no cap a workspace would reach. A path that does not exist
@@ -60,7 +55,7 @@ type ExecRequest struct {
 	User string `json:"user,omitempty"`
 	// ExactOutput asks that a process whose provider drops any of its
 	// output fail Wait at the first loss, with that as its error, and be
-	// killed: a caller that waits for output it asked for (CopyOutScript)
+	// killed: a caller that waits for output it asked for (a copy out over Exec)
 	// would otherwise wait forever. Without it, a driver whose provider may
 	// drop output lets the process run to its end and reports the loss then
 	// (archil). A driver whose exec never drops output meets it by doing
@@ -101,6 +96,11 @@ type GuestInfo struct {
 	Fake bool `json:"fake,omitempty"`
 }
 
+// StdinChunk is how much Run writes to a process's stdin at once: each write
+// may be a call to the provider (Daytona's toolbox, where 32 KiB writes ran a
+// copy at about 60 KB/s).
+const StdinChunk = 512 << 10
+
 // Run executes a process to completion: stdin is copied in and closed, output
 // copied out, and the exit code returned. Canceling ctx kills the process,
 // and Run's error is then ctx's, joined with Close's when the guest did not
@@ -119,10 +119,10 @@ func Run(ctx context.Context, g Guest, req ExecRequest, stdin io.Reader, stdout,
 	var readErr atomic.Pointer[error]
 	if stdin != nil {
 		go func() {
-			// A buffer of CopyChunk lets a reader that fills it (a copy's
-			// spool) send that much in one Write, which may be one call to
-			// the provider; one that reads less sends what it read.
-			if _, err := io.CopyBuffer(p, readsOf{stdin, &readErr}, make([]byte, CopyChunk)); err != nil {
+			// A buffer of StdinChunk lets a reader that fills it (a copy's
+			// parts) send that much in one Write; one that reads less sends
+			// what it read.
+			if _, err := io.CopyBuffer(p, readsOf{stdin, &readErr}, make([]byte, StdinChunk)); err != nil {
 				if rerr := readErr.Load(); rerr != nil {
 					_ = p.Close()
 					return

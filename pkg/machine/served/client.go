@@ -21,6 +21,7 @@ import (
 	"github.com/discobox-ai/vm/internal/netutil"
 	"github.com/discobox-ai/vm/pkg/guest"
 	"github.com/discobox-ai/vm/pkg/machine"
+	"github.com/discobox-ai/vm/pkg/machine/internal/execcopy"
 )
 
 // Config is what a client of a served driver is made with.
@@ -406,22 +407,31 @@ func (m *remoteMachine) Exec(ctx context.Context, req machine.ExecRequest) (mach
 	return m.Client.Exec(ctx, req)
 }
 
-// CopyTo is the server's copy, which it makes for a driver of its own
-// without Copy too. One the server refuses is unsupported here as well
-// (Capabilities.Copy is false), so machine.CopyTo copies over Exec instead.
+// CopyTo is the server's copy where it allows copy, and otherwise, where it
+// allows exec, the client's own over the server's exec (ADR 26-12-16-612
+// §6): a client that may exec as the guest's administrator can write any
+// file.
 func (m *remoteMachine) CopyTo(ctx context.Context, dir string, tarStream io.Reader) error {
-	if err := m.allow(OpCopy); err != nil {
-		return fmt.Errorf("%w: %w", err, machine.ErrUnsupported)
+	refusal := m.allow(OpCopy)
+	switch {
+	case refusal == nil:
+		return m.Client.CopyTo(ctx, dir, tarStream)
+	case m.allow(OpExec) == nil:
+		return execcopy.CopyTo(ctx, m, dir, tarStream)
 	}
-	return m.Client.CopyTo(ctx, dir, tarStream)
+	return refusal
 }
 
-// CopyFrom is the server's copy, refused as CopyTo is.
+// CopyFrom is the server's copy, or the client's over exec, as CopyTo is.
 func (m *remoteMachine) CopyFrom(ctx context.Context, path string) (io.ReadCloser, error) {
-	if err := m.allow(OpCopy); err != nil {
-		return nil, fmt.Errorf("%w: %w", err, machine.ErrUnsupported)
+	refusal := m.allow(OpCopy)
+	switch {
+	case refusal == nil:
+		return m.Client.CopyFrom(ctx, path)
+	case m.allow(OpExec) == nil:
+		return execcopy.CopyFrom(ctx, m, path)
 	}
-	return m.Client.CopyFrom(ctx, path)
+	return nil, refusal
 }
 
 func (m *remoteMachine) Info(ctx context.Context) (machine.GuestInfo, error) {

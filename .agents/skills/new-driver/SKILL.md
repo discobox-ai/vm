@@ -189,17 +189,18 @@ each field in `pkg/machine/machinetest/machinetest.go`; archil's
 A host-process guest runs as you, not root, so act out in Go what needs
 root:
 
-- The core's copy over exec runs its copy scripts (`machine.CopyInScript`,
-  `CopyOutScript`, and the staged ones a copy over `machine.CopyPart`
-  uses), and the suite checks the files are root's. Answer every one with
-  `copyin.Play(root, argv, stdin, stdout, stderr)` under the guest's root,
-  before running anything else, as daytona's fake does.
+- A driver that copies over exec runs `execcopy`'s scripts
+  (`execcopy.CopyInScript`, `CopyOutScript`, and the staged ones a copy over
+  `execcopy.CopyPart` uses), and the suite checks the files are root's.
+  Answer every one with `copyin.Play(root, argv, stdin, stdout, stderr)`
+  (`pkg/machine/internal/copyin`) under the guest's root, before running
+  anything else, as daytona's fake does.
 - A copy over exec needs its tools in the guest, so the driver's base must
   have them: `tar`, `mkdir`, `chmod`, `mktemp`, `dd`, `wc`, `cat`,
   `dirname`, `basename` and `rm`, and room in `/var/tmp`. One over
-  `machine.CopyPart` (8 MiB) is staged in parts there, which also needs
+  `execcopy.CopyPart` (8 MiB) is staged in parts there, which also needs
   `find`, `sha256sum` and `mv`. A missing tool fails the copy, the script
-  exiting `machine.CopyMissingTools` and naming it.
+  exiting `execcopy.CopyMissingTools` and naming it.
 - If your driver calls `machine.StepClock` (after a resume, say), the fake
   sees its `date -u -s`; answer it without setting the host's clock.
   Neither the core nor the suite calls it.
@@ -236,8 +237,10 @@ Check: the fake reproduces every surprise from step 2.
 - Everything goes through `Config.HTTPTransport()` / `Dialer()`; no
   `http.DefaultClient`, no `os.Getenv` outside config.
 - No fixed sleeps. Wait on the provider's state, always with a bound.
-- No copy of its own unless the provider has a copy API: without one,
-  don't declare `Copy`, and the core copies over exec.
+- `CopyTo` and `CopyFrom` work on every driver. Use the provider's copy API
+  where it keeps a tar's modes and links and a directory already there keeps
+  its mode. Without one, call `execcopy.CopyTo(ctx, m, dir, r)` and
+  `execcopy.CopyFrom(ctx, m, path)` (`pkg/machine/internal/execcopy`).
 - Give the service a URL (`Capabilities.URLs`, `Service`): `internal/e2e`
   TestURL fails without one even though `machinetest` allows none. Declare `URLs.Credential` only if the
   provider can mint a new token per `Service` call.

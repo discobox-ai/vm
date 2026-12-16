@@ -13,15 +13,16 @@ import (
 	"time"
 
 	"github.com/discobox-ai/vm/pkg/machine"
+	"github.com/discobox-ai/vm/pkg/machine/internal/execcopy"
 )
 
 // An archil guest's operations are Archil's process API, with no agent of
 // disco-vm's in the guest (ADR 26-11-03-676), each entering systemd's
 // namespaces (systemd.go, ADR 26-11-20-447). A process runs as root, in the
 // request's directory, with its variables, its argv one quoted command line;
-// another account is runuser's. The driver has no copy of its own: the core
-// copies over its processes (Capabilities.Copy, ADR 26-12-10-283). A
-// shutdown is a flush and Archil's stop.
+// another account is runuser's. A copy is
+// tar over such a process (execcopy, ADR 26-12-16-612). A shutdown is a
+// flush and Archil's stop.
 
 // The script Info runs, with sh, as root.
 const (
@@ -132,15 +133,14 @@ func (e *execProcess) Close() error {
 	return e.closeErr
 }
 
-// CopyTo is unsupported: Archil has no copy that meets Guest's contract,
-// and the core copies over Exec (Capabilities.Copy).
-func (m *guestMachine) CopyTo(context.Context, string, io.Reader) error {
-	return fmt.Errorf("archil: copy in: %w", machine.ErrUnsupported)
+// CopyTo copies over Exec: Archil has no file copy that meets Guest's contract.
+func (m *guestMachine) CopyTo(ctx context.Context, dir string, tarStream io.Reader) error {
+	return execcopy.CopyTo(ctx, m, dir, tarStream)
 }
 
-// CopyFrom is unsupported, as CopyTo is.
-func (m *guestMachine) CopyFrom(context.Context, string) (io.ReadCloser, error) {
-	return nil, fmt.Errorf("archil: copy out: %w", machine.ErrUnsupported)
+// CopyFrom copies over Exec, as CopyTo does.
+func (m *guestMachine) CopyFrom(ctx context.Context, path string) (io.ReadCloser, error) {
+	return execcopy.CopyFrom(ctx, m, path)
 }
 
 func (m *guestMachine) Info(ctx context.Context) (machine.GuestInfo, error) {

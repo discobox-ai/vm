@@ -188,17 +188,17 @@ driver was rewritten on it, along archil's lines.
   read an end of input, and fails it. A process's Close is SIGKILL through
   the toolbox, nil for one Daytona says is already terminal or gone, and
   every Close after the first returns its answer (ADR 26-12-09-731).
-- **Copies** are the core's, over the toolbox's processes: Daytona's file
-  API does not meet `Guest`'s copy contract, so the driver does not report
-  `Capabilities.Copy`, and its `CopyTo` and `CopyFrom` are `ErrUnsupported`
-  (ADR 26-12-10-283). The core writes a copy in's stdin in 512 KiB pieces
-  (`machine.CopyChunk`), each one toolbox call: io.Copy's 32 KiB writes took
+- **Copies** run over the toolbox's processes: Daytona's file API does not
+  meet `Guest`'s copy contract, so `CopyTo` and `CopyFrom` are
+  `internal/execcopy` over Exec (ADR 26-12-16-612). A copy in's stdin is
+  written in 512 KiB pieces (`execcopy.CopyChunk`), each one toolbox call:
+  io.Copy's 32 KiB writes took
   a discobox pool bundle in at about 60 KB/s (Dec 7, 2026). A copy in over
   8 MiB is staged in parts, each its own process, and a part whose write
   Daytona answers 502, 503 or 504 (`machine.ErrUnavailable`) is written
-  again (`machine.CopyPart`): one such answer in a pool bundle's 450 calls
+  again (`execcopy.CopyPart`): one such answer in a pool bundle's 450 calls
   failed the whole copy before (Dec 10, 2026). A copy out is a
-  chunk at a time as the core asks, so nothing is sent that Daytona might
+  chunk at a time as the host asks, so nothing is sent that Daytona might
   evict. An exec fails and is killed at the first eviction whether or not it
   asks for `ExactOutput`.
 - **The toolbox is called with a sandbox access token**, minted for that

@@ -191,3 +191,7 @@
   green while it asserts the old shape: daytona's move from a header to a
   signed URL left it expecting one URL across calls and a `401` (vm#300). A
   URL that holds its token is never named in a test's failure message.
+- **A change that replaces the code a proof-table ✅ ran relabels or demotes
+  that cell** (`DESIGN.md`). A dated run proves what ran then: say it ran the
+  older code, or mark the new one ⬜. A review found a new row carrying the
+  old path's runs as its own.

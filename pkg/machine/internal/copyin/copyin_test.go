@@ -9,7 +9,7 @@ import (
 	"runtime"
 	"testing"
 
-	"github.com/discobox-ai/vm/pkg/machine"
+	"github.com/discobox-ai/vm/pkg/machine/internal/execcopy"
 )
 
 type entry struct {
@@ -41,7 +41,7 @@ func archive(t *testing.T, entries []entry) []byte {
 	return b.Bytes()
 }
 
-// TestUnpackPlaysScript checks the fakes' Unpack as machine.CopyInScript behaves: a
+// TestUnpackPlaysScript checks the fakes' Unpack as execcopy.CopyInScript behaves: a
 // directory already there keeps its mode, a new one gets the archive's.
 func TestUnpackPlaysScript(t *testing.T) {
 	entries := []entry{
@@ -54,16 +54,15 @@ func TestUnpackPlaysScript(t *testing.T) {
 		entries = append(entries, entry{name: "a\nb/", mode: 0o700, typ: tar.TypeDir})
 		want["a\nb"] = 0o700
 	}
-	s, err := machine.CopyInStream(t.Context(), bytes.NewReader(archive(t, entries)))
-	if err != nil {
+	var files, list bytes.Buffer
+	if err := execcopy.Filter(t.Context(), bytes.NewReader(archive(t, entries)), &files, &list); err != nil {
 		t.Fatal(err)
 	}
-	defer s.Close()
 	dst := t.TempDir()
 	if err := os.Mkdir(filepath.Join(dst, "opt"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := Unpack(s, dst); err != nil {
+	if err := Unpack(io.MultiReader(&list, &files), dst); err != nil {
 		t.Fatal(err)
 	}
 	if b, err := os.ReadFile(filepath.Join(dst, "opt", "f")); err != nil || string(b) != "f" {

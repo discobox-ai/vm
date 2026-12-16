@@ -18,9 +18,8 @@ import (
 // start before upgrading, and a Client sees that as Exec's error; a
 // machine sentinel a process's Wait returns crosses in its FrameError
 // (errorPayload), which a Client sees as Wait's. Its copies are
-// machine.CopyTo's and CopyFrom's with caps, the guest's driver's: a driver
-// without Capabilities.Copy is copied for over its Exec.
-func Relay(g machine.Guest, caps machine.Capabilities) http.Handler {
+// the machine's CopyTo and CopyFrom.
+func Relay(g machine.Guest) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/health", func(w http.ResponseWriter, r *http.Request) {
 		if _, err := g.Info(r.Context()); err != nil {
@@ -38,7 +37,7 @@ func Relay(g machine.Guest, caps machine.Capabilities) http.Handler {
 		writeJSON(w, http.StatusOK, info)
 	})
 	mux.HandleFunc("GET /v1/files", func(w http.ResponseWriter, r *http.Request) {
-		stream, err := machine.CopyFrom(r.Context(), caps, g, r.URL.Query().Get("path"))
+		stream, err := g.CopyFrom(r.Context(), r.URL.Query().Get("path"))
 		if err != nil {
 			writeError(w, http.StatusNotFound, err)
 			return
@@ -50,7 +49,7 @@ func Relay(g machine.Guest, caps machine.Capabilities) http.Handler {
 		_, _ = io.Copy(w, stream)
 	})
 	mux.HandleFunc("PUT /v1/files", func(w http.ResponseWriter, r *http.Request) {
-		if err := machine.CopyTo(r.Context(), caps, g, r.URL.Query().Get("path"), r.Body); err != nil {
+		if err := g.CopyTo(r.Context(), r.URL.Query().Get("path"), r.Body); err != nil {
 			writeError(w, http.StatusBadRequest, err)
 			return
 		}

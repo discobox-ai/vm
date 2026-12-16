@@ -1,4 +1,9 @@
-package machine
+// Package execcopy copies files into and out of a guest over its Exec, for a
+// driver with no file-copy API of its own: such a driver's Guest.CopyTo and
+// CopyFrom call CopyTo and CopyFrom here (ADR 26-12-16-612). The guest is
+// Linux, with sh and the tools the scripts check for first, and every process
+// runs as its administrator. Callers of Guest never see this package.
+package execcopy
 
 import (
 	"archive/tar"
@@ -10,34 +15,29 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"path"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/discobox-ai/vm/pkg/machine"
 )
 
-// A copy reaches a guest through CopyTo and CopyFrom (ADR 26-12-10-283): a
-// driver that reports Capabilities.Copy copies with its own Guest methods,
-// and for any other the core copies over Exec, as the guest's administrator,
-// with CopyInScript and CopyOutScript. The fallback needs a Linux guest with
-// sh and the tools the scripts check for first.
-
-// CopyChunk is how much the fallback writes to a copy in's stdin at once,
+// CopyChunk is how much a copy writes to a copy in's stdin at once,
 // and asks of a copy out's tar at once: each write may be a call to the
 // provider (Daytona's toolbox, where 32 KiB writes ran a copy at about
 // 60 KB/s), and a provider may keep or pass little more output than a
 // reader asked for (Archil drops what outruns it; Daytona keeps 8 MiB).
-const CopyChunk = 512 << 10
+const CopyChunk = machine.StdinChunk
 
-// CopyMissingTools is the exit status of a fallback script that found a
+// CopyMissingTools is the exit status of a copy script that found a
 // tool it needs missing in the guest, before it changed anything; its
 // stderr names them. A guest's sh and sudo exit 1 for failures of their own.
 const CopyMissingTools = 97
 
 // copyNoShell is the exit status of a process whose command was not found:
-// with every tool checked first, a fallback that exits it had no sh.
+// with every tool checked first, a copy script that exits it had no sh.
 const copyNoShell = 127
 
 // CopyStageClaimed is the exit status of CopyUnpackScript when it cannot
@@ -55,7 +55,7 @@ for p in $W; do [ -d "$p" ] && [ -w "$p" ] || m="$m $p (writable)"; done
 if [ -n "$m" ]; then echo "the guest lacks what a copy needs:$m" >&2; exit 97; fi
 `
 
-// CopyInScript extracts what CopyInStream made into the directory $1, which
+// CopyInScript extracts what Filter made into the directory $1, which
 // it makes (ADR 26-12-03-849). It reads the list of directories a line at a
 // time (sh's read takes no more of a pipe than its line), leaves one already
 // there alone, and makes the missing ones with their modes; then tar
@@ -129,47 +129,55 @@ done`
 // copyOutReady is what CopyOutScript writes once its tar is made.
 const copyOutReady = 'R'
 
-// CopyScript is the request that runs a fallback script with sh, as the
+// CopyScript is the request that runs a copy script with sh, as the
 // guest's administrator, its args as $1 on (a copy's path first), failing at
 // the first output the provider loses (ExecRequest.ExactOutput).
-func CopyScript(script string, args ...string) ExecRequest {
-	return ExecRequest{Argv: append([]string{"sh", "-c", script, "sh"}, args...), ExactOutput: true}
+func CopyScript(script string, args ...string) machine.ExecRequest {
+	return machine.ExecRequest{Argv: append([]string{"sh", "-c", script, "sh"}, args...), ExactOutput: true}
 }
 
 // CopyTo extracts tarStream into the guest directory dir, creating it, as
-// Guest.CopyTo does: with g's own CopyTo where caps reports Copy, and
-// otherwise over g's Exec, with CopyInScript. The fallback reads tarStream
-// to its end on the host before the guest sees any of it. A copy in of up to
-// CopyPart is one process; a larger one is staged a part at a time
-// (copyStaged). An Exec that fails with ErrUnreachable fails the copy with
-// it, and a copy written again writes the same files, so a caller may repeat
-// it (UntilReachable).
-func CopyTo(ctx context.Context, caps Capabilities, g Guest, dir string, tarStream io.Reader) error {
-	if caps.Copy {
-		return g.CopyTo(ctx, dir, tarStream)
-	}
-	in, err := CopyInStream(ctx, tarStream)
-	if err != nil {
-		return fmt.Errorf("copy into %s: %w", dir, err)
-	}
-	defer in.Close()
-	// One byte past CopyPart tells a copy that fits from one that does not.
-	head, err := io.ReadAll(io.LimitReader(in, CopyPart+1))
-	switch {
-	case err != nil:
-		err = fmt.Errorf("reading the copy: %w", err)
-	case len(head) <= CopyPart:
-		err = runScript(ctx, g, CopyScript(CopyInScript, dir), bytes.NewReader(head), io.Discard)
-	default:
-		err = copyStaged(ctx, g, dir, io.MultiReader(bytes.NewReader(head), in))
-	}
-	if err != nil {
+// Guest.CopyTo does, over g's Exec, with CopyInScript. It reads tarStream
+// once, holding at most a part each of the tar and of the list of
+// directories Filter splits it into, and writes nothing on the host. A copy
+// whose two together are at most CopyPart is one process; a larger one is
+// staged in the guest a part at a time as it is read (CopyPart). Either way
+// no tar -x runs until tarStream has ended. An Exec that fails with
+// machine.ErrUnreachable fails the copy with it, and a copy written again
+// writes the same files, so a caller may repeat it (machine.UntilReachable).
+func CopyTo(ctx context.Context, g machine.Guest, dir string, tarStream io.Reader) error {
+	if err := copyTo(ctx, g, dir, tarStream); err != nil {
 		return fmt.Errorf("copy into %s: %w", dir, err)
 	}
 	return nil
 }
 
-// CopyPart is the most of a copy in that one process of the fallback takes.
+func copyTo(ctx context.Context, g machine.Guest, dir string, tarStream io.Reader) (err error) {
+	s := &staged{ctx: ctx, g: g}
+	defer func() {
+		if err != nil {
+			s.clean()
+		}
+	}()
+	list, files := &partBuffer{s: s}, &partBuffer{s: s}
+	if err := Filter(ctx, tarStream, files, list); err != nil {
+		return err
+	}
+	if s.stage == "" && len(list.buf)+len(files.buf) <= CopyPart {
+		in := io.MultiReader(bytes.NewReader(list.buf), bytes.NewReader(files.buf))
+		return runScript(ctx, g, CopyScript(CopyInScript, dir), in, io.Discard)
+	}
+	if err := list.flush(); err != nil {
+		return err
+	}
+	if err := files.flush(); err != nil {
+		return err
+	}
+	// The whole list goes in before any of the tar.
+	return s.unpack(append(append([]string{s.stage, dir}, list.parts...), files.parts...))
+}
+
+// CopyPart is the most of a copy in that one process takes.
 // A stdin write that fails can't be sent again, since nothing says whether
 // the guest got it, and it fails the process: a discobox pool bundle's copy
 // into Daytona, 170 MB in about 450 calls, failed whole on one 502 from
@@ -192,7 +200,7 @@ const (
 )
 
 // The staged copy's scripts, exported so a fake guest can play them
-// (pkg/machine/copyin). Any of their calls may run late, after the driver
+// (pkg/machine/internal/copyin). Any of their calls may run late, after the driver
 // was answered 502, so the unpack and the clean each claim the stage by
 // renaming it before they act, and only the one whose rename wins acts on
 // it.
@@ -243,78 +251,81 @@ if [ "${2-}" = unpack ]; then rm -rf -- "$1.unpack"; fi
 exit 0`
 )
 
-// copyStaged copies in what CopyInStream made, read from r, a part at a
-// time (CopyPart).
-func copyStaged(ctx context.Context, g Guest, dir string, r io.Reader) (err error) {
+// staged is a copy in's stage in the guest, made when the first part is
+// written, and its count of parts, which the list's and the tar's share.
+type staged struct {
+	ctx   context.Context //nolint:containedctx // it bounds the writes of one copy
+	g     machine.Guest
+	stage string
+	next  int
 	// killed says an unpack's process was started and killed, its kill
 	// confirmed, with no earlier try lost: the stage it claimed is the
 	// clean's to remove.
-	killed := false
-	// A stage made by a late try is an empty directory, which a later copy's
-	// sweep removes a day on, so making it again is safe.
-	var out bytes.Buffer
-	err = copyRetry(ctx, func() error {
-		out.Reset()
-		return runScript(ctx, g, CopyScript(CopyStageScript), nil, &out)
+	killed bool
+}
+
+// write writes b as the copy's next part and returns the name of the file it
+// is kept in.
+func (s *staged) write(b []byte) (string, error) {
+	if s.stage == "" {
+		// A stage made by a late try is an empty directory, which a later
+		// copy's sweep removes a day on, so making it again is safe.
+		var out bytes.Buffer
+		err := copyRetry(s.ctx, func() error {
+			out.Reset()
+			return runScript(s.ctx, s.g, CopyScript(CopyStageScript), nil, &out)
+		})
+		if err != nil {
+			return "", fmt.Errorf("staging: %w", err)
+		}
+		stage := strings.TrimSpace(out.String())
+		if !strings.HasPrefix(stage, "/var/tmp/disco-vm-copy.") || strings.ContainsAny(stage, "\n") {
+			return "", fmt.Errorf("staging: mktemp printed %q", stage)
+		}
+		s.stage = stage
+	}
+	name, err := copyPartTo(s.ctx, s.g, s.stage, s.next, b)
+	s.next++
+	return name, err
+}
+
+// clean removes the stage of a failed copy, if it made one.
+func (s *staged) clean() {
+	if s.stage == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(s.ctx), copyCleanLimit)
+	defer cancel()
+	args := []string{s.stage}
+	if s.killed {
+		args = append(args, "unpack")
+	}
+	// The clean is safe to repeat, and runs just after a call failed, when
+	// its own is likely to as well.
+	_ = copyRetry(ctx, func() error {
+		return runScript(ctx, s.g, CopyScript(CopyCleanScript, args...), nil, io.Discard)
 	})
-	if err != nil {
-		return fmt.Errorf("staging: %w", err)
-	}
-	stage := strings.TrimSpace(out.String())
-	if !strings.HasPrefix(stage, "/var/tmp/disco-vm-copy.") || strings.ContainsAny(stage, "\n") {
-		return fmt.Errorf("staging: mktemp printed %q", stage)
-	}
-	defer func() {
-		if err != nil {
-			cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), copyCleanLimit)
-			defer cancel()
-			clean := []string{stage}
-			if killed {
-				clean = append(clean, "unpack")
-			}
-			// The clean is safe to repeat, and runs just after a call
-			// failed, when its own is likely to as well.
-			_ = copyRetry(cctx, func() error {
-				return runScript(cctx, g, CopyScript(CopyCleanScript, clean...), nil, io.Discard)
-			})
-		}
-	}()
-	args := []string{stage, dir}
-	for i := 0; ; i++ {
-		// A buffer of its own for every part: a failed try's writer may
-		// still be sending from the last one.
-		part := make([]byte, CopyPart)
-		n, err := io.ReadFull(r, part)
-		if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
-			return fmt.Errorf("reading the copy: %w", err)
-		}
-		if n == 0 {
-			break
-		}
-		name, err := copyPartTo(ctx, g, stage, i, part[:n])
-		if err != nil {
-			return err
-		}
-		args = append(args, name)
-	}
-	// The unpack is tried again on ErrUnavailable, as the parts are: a try
-	// that never ran leaves the stage to the next, and of a late try and
-	// the next only the one whose mv claims the stage acts; the other's mv
-	// fails, which ends the tries. A try whose process was killed has
-	// claimed the stage or never will, so it ends them too. After a try
-	// that failed with ErrUnavailable, which may have run or still run,
-	// only a try whose script claimed the stage and exited speaks for the
-	// copy. Any other end of a later one (the stage found claimed, its own
-	// call failed) keeps the copy ErrUnavailable.
+}
+
+// unpack runs CopyUnpackScript with args. It is tried again on
+// ErrUnavailable, as the parts are: a try that never ran leaves the stage to
+// the next, and of a late try and the next only the one whose mv claims the
+// stage acts; the other's mv fails, which ends the tries. A try whose process
+// was killed has claimed the stage or never will, so it ends them too. After
+// a try that failed with ErrUnavailable, which may have run or still run,
+// only a try whose script claimed the stage and exited speaks for the copy.
+// Any other end of a later one (the stage found claimed, its own call failed)
+// keeps the copy ErrUnavailable.
+func (s *staged) unpack(args []string) error {
 	var lost error
-	err = copyRetry(ctx, func() error {
-		k, exited, err := copyUnpack(ctx, g, args)
+	err := copyRetry(s.ctx, func() error {
+		k, exited, err := copyUnpack(s.ctx, s.g, args)
 		// After a lost try, the claimed stage may be that one's, still in
 		// use: it is left to a later copy's sweep.
-		killed = killed || k && lost == nil
+		s.killed = s.killed || k && lost == nil
 		unheard := !exited || errors.Is(err, errStageClaimed)
 		switch {
-		case errors.Is(err, ErrUnavailable):
+		case errors.Is(err, machine.ErrUnavailable):
 			lost = err
 		case err != nil && lost != nil && unheard:
 			return final{fmt.Errorf("an earlier unpack may have run, or still run: %w (a later try: %w)", lost, err)}
@@ -328,6 +339,48 @@ func copyStaged(ctx context.Context, g Guest, dir string, r io.Reader) (err erro
 		err = f.err
 	}
 	return err
+}
+
+// partBuffer holds up to CopyPart of one of a copy in's streams, and writes
+// it to the stage once there is more.
+type partBuffer struct {
+	s     *staged
+	buf   []byte
+	parts []string
+}
+
+func (b *partBuffer) Write(p []byte) (int, error) {
+	n := len(p)
+	for len(p) > 0 {
+		if len(b.buf) == CopyPart {
+			if err := b.flush(); err != nil {
+				return n - len(p), err
+			}
+		}
+		k := min(len(p), CopyPart-len(b.buf))
+		// Past 1 MiB, take the part whole: append would grow past it.
+		if size := len(b.buf) + k; size > cap(b.buf) && size > 1<<20 {
+			b.buf = append(make([]byte, 0, CopyPart), b.buf...)
+		}
+		b.buf = append(b.buf, p[:k]...)
+		p = p[k:]
+	}
+	return n, nil
+}
+
+// flush writes what b holds as a part. The next one has a buffer of its own:
+// a failed try's writer may still be sending from the last.
+func (b *partBuffer) flush() error {
+	if len(b.buf) == 0 {
+		return nil
+	}
+	name, err := b.s.write(b.buf)
+	if err != nil {
+		return err
+	}
+	b.parts = append(b.parts, name)
+	b.buf = nil
+	return nil
 }
 
 // errStageClaimed is CopyUnpackScript exiting CopyStageClaimed.
@@ -344,7 +397,7 @@ func (f final) Error() string { return f.err.Error() }
 // the driver then confirmed its kill (Process.Close returned nil): the stage
 // it may have claimed is then the copy's to remove. An unpack whose start
 // failed may still run late, and keeps its claim.
-func copyUnpack(ctx context.Context, g Guest, args []string) (killed, exited bool, err error) {
+func copyUnpack(ctx context.Context, g machine.Guest, args []string) (killed, exited bool, err error) {
 	p, err := g.Exec(ctx, CopyScript(CopyUnpackScript, args...))
 	if err != nil {
 		return false, false, err
@@ -368,7 +421,7 @@ func copyUnpack(ctx context.Context, g Guest, args []string) (killed, exited boo
 
 // copyPartTo writes b as part i of the copy in stage, a new file every try,
 // and returns the name of the try whose SHA-256 was read back right.
-func copyPartTo(ctx context.Context, g Guest, stage string, i int, b []byte) (string, error) {
+func copyPartTo(ctx context.Context, g machine.Guest, stage string, i int, b []byte) (string, error) {
 	sum := sha256.Sum256(b)
 	want := hex.EncodeToString(sum[:])
 	try := 0
@@ -404,39 +457,39 @@ func copyRetry(ctx context.Context, op func() error) error {
 			case <-time.After(time.Duration(try) * copyBackoff):
 			}
 		}
-		if err = op(); err == nil || !errors.Is(err, ErrUnavailable) || ctx.Err() != nil {
+		if err = op(); err == nil || !errors.Is(err, machine.ErrUnavailable) || ctx.Err() != nil {
 			return err
 		}
 	}
 	return err
 }
 
-// runScript runs a fallback script with stdin (nil for none), its stdout to
+// runScript runs a copy script with stdin (nil for none), its stdout to
 // stdout, as the error of its run or its exit code.
-func runScript(ctx context.Context, g Guest, req ExecRequest, stdin io.Reader, stdout io.Writer) error {
+func runScript(ctx context.Context, g machine.Guest, req machine.ExecRequest, stdin io.Reader, stdout io.Writer) error {
 	var stderr bytes.Buffer
 	if stdin != nil {
 		stdin = chunked{stdin}
 	}
-	code, err := Run(ctx, g, req, stdin, stdout, &stderr)
+	code, err := machine.Run(ctx, g, req, stdin, stdout, &stderr)
 	if err != nil {
 		return err
 	}
 	return scriptExit(code, &stderr)
 }
 
-// scriptExit is the error of a fallback script's exit code, nil for 0.
+// scriptExit is the error of a copy script's exit code, nil for 0.
 func scriptExit(code int, stderr *bytes.Buffer) error {
 	msg := string(bytes.TrimSpace(stderr.Bytes()))
 	switch code {
 	case 0:
 		return nil
 	case CopyMissingTools:
-		return fmt.Errorf("%s: %w", msg, ErrUnsupported)
+		return fmt.Errorf("%s: %w", msg, machine.ErrUnsupported)
 	case CopyStageClaimed:
 		return fmt.Errorf("exit %d: %s: %w", code, msg, errStageClaimed)
 	case copyNoShell:
-		return fmt.Errorf("the guest has no sh, which a copy needs (exit %d: %s): %w", code, msg, ErrUnsupported)
+		return fmt.Errorf("the guest has no sh, which a copy needs (exit %d: %s): %w", code, msg, machine.ErrUnsupported)
 	}
 	if msg == "" {
 		return fmt.Errorf("exit %d", code)
@@ -458,16 +511,12 @@ func (c chunked) Read(p []byte) (int, error) {
 }
 
 // CopyFrom returns the guest path as a tar stream rooted at its base name,
-// as Guest.CopyFrom does: with g's own CopyFrom where caps reports Copy, and
-// otherwise over g's Exec, with CopyOutScript, asking for CopyChunk at a
-// time and stopping at a short chunk. The fallback's process is bound to
+// as Guest.CopyFrom does, over g's Exec, with CopyOutScript, asking for
+// CopyChunk at a time and stopping at a short chunk. The process is bound to
 // ctx until its tar has been read to the end: a canceled copy kills it
 // (Process.Close) and fails the stream with ctx's error. Closing the stream
 // closes the process.
-func CopyFrom(ctx context.Context, caps Capabilities, g Guest, guestPath string) (io.ReadCloser, error) {
-	if caps.Copy {
-		return g.CopyFrom(ctx, guestPath)
-	}
+func CopyFrom(ctx context.Context, g machine.Guest, guestPath string) (io.ReadCloser, error) {
 	p, err := g.Exec(ctx, CopyScript(CopyOutScript, guestPath))
 	if err != nil {
 		return nil, fmt.Errorf("copy from %s: %w", guestPath, err)
@@ -556,7 +605,7 @@ func CopyFrom(ctx context.Context, caps Capabilities, g Guest, guestPath string)
 // to w, until a chunk comes back short. A chunk is read whole before it is
 // written: a reader that stops after the last one (a short chunk) leaves a
 // script that ends by itself, which is not an error to kill it for.
-func copyChunks(p Process, out *bufio.Reader, w io.Writer) error {
+func copyChunks(p machine.Process, out *bufio.Reader, w io.Writer) error {
 	ask := []byte(strconv.Itoa(CopyChunk) + "\n")
 	chunk := make([]byte, CopyChunk)
 	for {
@@ -603,53 +652,16 @@ func (s *copyStream) Close() error {
 	return err
 }
 
-// CopyInStream reads tarStream to its end and returns what CopyInScript
-// reads: a line "MODE PATH" for each directory entry, in the archive's
-// order, then an empty line, then a tar of every other entry. MODE is five
-// octal digits (the extra leading zero lets GNU chmod clear a setgid bit a
-// new directory inherited); a path holding a newline is escaped for printf's
-// %b and its mode marked with "e". The tar is spooled to a temporary file,
-// which Close removes. A directory entry naming the destination itself is
-// dropped. ctx ends the reading: a canceled copy stops spooling and leaves
-// no file.
-func CopyInStream(ctx context.Context, tarStream io.Reader) (io.ReadCloser, error) {
-	f, err := os.CreateTemp("", "disco-vm-copy-*.tar")
-	if err != nil {
-		return nil, err
-	}
-	s := &spoolStream{file: f}
-	var dirs strings.Builder
-	if err := spool(ctxReader{ctx, tarStream}, f, &dirs); err != nil {
-		_ = s.Close()
-		return nil, err
-	}
-	if _, err := f.Seek(0, io.SeekStart); err != nil {
-		_ = s.Close()
-		return nil, err
-	}
-	dirs.WriteByte('\n')
-	s.Reader = io.MultiReader(strings.NewReader(dirs.String()), f)
-	return s, nil
-}
-
-// ctxReader is a reader that fails once ctx is done.
-type ctxReader struct {
-	ctx context.Context //nolint:containedctx // it bounds the reads of one CopyInStream
-	r   io.Reader
-}
-
-func (c ctxReader) Read(p []byte) (int, error) {
-	if err := c.ctx.Err(); err != nil {
-		return 0, err
-	}
-	return c.r.Read(p)
-}
-
-// spool writes every entry of r but its directories to w as a tar, and a
-// line for each directory to dirs.
-func spool(r io.Reader, w io.Writer, dirs *strings.Builder) error {
-	buf := bufio.NewWriter(w)
-	tr, tw := tar.NewReader(r), tar.NewWriter(buf)
+// Filter reads tarStream to its end and splits it into what CopyInScript
+// reads: to list, a line "MODE PATH" for each directory entry, in the
+// archive's order, then an empty line; and to files, a tar of every other
+// entry. CopyInScript takes the list and then the tar. MODE is five octal
+// digits (the extra leading zero lets GNU chmod clear a setgid bit a new
+// directory inherited); a path holding a newline is escaped for printf's %b
+// and its mode marked with "e". A directory entry naming the destination
+// itself is dropped. ctx ends the reading: a canceled copy stops.
+func Filter(ctx context.Context, tarStream io.Reader, files, list io.Writer) error {
+	tr, tw := tar.NewReader(ctxReader{ctx, tarStream}), tar.NewWriter(files)
 	for {
 		h, err := tr.Next()
 		if errors.Is(err, io.EOF) {
@@ -660,7 +672,9 @@ func spool(r io.Reader, w io.Writer, dirs *strings.Builder) error {
 		}
 		if h.Typeflag == tar.TypeDir {
 			if name := strings.TrimPrefix(path.Clean("/"+h.Name), "/"); name != "" {
-				dirs.WriteString(dirLine(h.Mode, name))
+				if _, err := io.WriteString(list, dirLine(h.Mode, name)); err != nil {
+					return err
+				}
 			}
 			continue
 		}
@@ -685,7 +699,21 @@ func spool(r io.Reader, w io.Writer, dirs *strings.Builder) error {
 	if err := tw.Close(); err != nil {
 		return err
 	}
-	return buf.Flush()
+	_, err := io.WriteString(list, "\n")
+	return err
+}
+
+// ctxReader is a reader that fails once ctx is done.
+type ctxReader struct {
+	ctx context.Context //nolint:containedctx // it bounds the reads of one Filter
+	r   io.Reader
+}
+
+func (c ctxReader) Read(p []byte) (int, error) {
+	if err := c.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return c.r.Read(p)
 }
 
 // dirLine is a directory's line of the list.
@@ -696,17 +724,4 @@ func dirLine(mode int64, name string) string {
 		name = strings.NewReplacer(`\`, `\\`, "\n", `\n`).Replace(name)
 	}
 	return fmt.Sprintf("%s%05o %s\n", flag, mode&0o7777, name)
-}
-
-type spoolStream struct {
-	io.Reader
-	file *os.File
-}
-
-func (s *spoolStream) Close() error {
-	err := s.file.Close()
-	if rmErr := os.Remove(s.file.Name()); err == nil {
-		err = rmErr
-	}
-	return err
 }
