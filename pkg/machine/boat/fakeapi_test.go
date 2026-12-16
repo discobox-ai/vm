@@ -692,6 +692,9 @@ type fakeSSH struct {
 	done  bool
 	// procs kills a running command by its pidfile, as killScript does.
 	procs map[string]context.CancelFunc
+	// started holds every pidfile a command was started with, so a kill
+	// of one never started answers as killScript does with no pidfile.
+	started map[string]bool
 	// sessions counts the sessions served, and open the connections open.
 	sessions, open int
 }
@@ -710,7 +713,7 @@ func newFakeSSH(f *fakeAPI, s *fakeSandbox) (*fakeSSH, error) {
 	if err != nil {
 		return nil, err
 	}
-	srv := &fakeSSH{f: f, s: s, ln: ln, hostKey: hostKey, procs: map[string]context.CancelFunc{}}
+	srv := &fakeSSH{f: f, s: s, ln: ln, hostKey: hostKey, procs: map[string]context.CancelFunc{}, started: map[string]bool{}}
 	go srv.serve()
 	return srv, nil
 }
@@ -886,8 +889,11 @@ func (srv *fakeSSH) exec(line string, ch ssh.Channel) int {
 	argv = argv[2:]
 	if isScript(argv, killScript) && len(argv) == 5 {
 		srv.mu.Lock()
-		kill := srv.procs[argv[4]]
+		kill, started := srv.procs[argv[4]], srv.started[argv[4]]
 		srv.mu.Unlock()
+		if !started {
+			return killNoPidfile
+		}
 		if kill != nil {
 			kill()
 		}
@@ -911,6 +917,9 @@ func (srv *fakeSSH) exec(line string, ch ssh.Channel) int {
 		return 127
 	}
 	root := srv.s.root
+	srv.mu.Lock()
+	srv.started[pid] = true
+	srv.mu.Unlock()
 	switch {
 	case len(argv) == 1 && argv[0] == "true":
 		return 0
@@ -921,8 +930,16 @@ func (srv *fakeSSH) exec(line string, ch ssh.Channel) int {
 	case isScript(argv, syncScript):
 		return 0
 	}
-	// The copy scripts, staged copies' included, under the root.
-	if code, ok := copyin.Play(root, argv, ch, ch, stderr); ok {
+	// The copy scripts, staged copies' included, under the root. A kill
+	// ends one by closing its channel, which its reads and writes fail on.
+	srv.mu.Lock()
+	srv.procs[pid] = func() { _ = ch.Close() }
+	srv.mu.Unlock()
+	code, played := copyin.Play(root, argv, ch, ch, stderr)
+	srv.mu.Lock()
+	delete(srv.procs, pid)
+	srv.mu.Unlock()
+	if played {
 		return code
 	}
 	ctx, cancel := context.WithCancel(context.Background())
