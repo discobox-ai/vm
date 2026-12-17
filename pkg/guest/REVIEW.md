@@ -38,6 +38,12 @@
   and dmesg shows the detector starting, and prove the reset by stopping one
   vCPU thread from the host (the buddy detector catches that; the perf one
   cannot, since its NMI runs on the stopped CPU).
+- **A kernel boot line names a hardware cause only after it is read against
+  the source that prints it.** arm64's `NMI not fully supported` prints with
+  no PMU and with a PMU while GICv3 pseudo-NMI is off, so it alone does not
+  say a hypervisor gives no PMU. Read `hw perfevents` in dmesg or
+  `/sys/bus/event_source/devices/armv8_pmuv3*` before saying so. This is the
+  second watchdog claim in the proof table that went past its evidence.
 - **An exec session's relay never closes its connection with the client's
   frames unread.** A close over unread input resets the connection, and
   Windows then drops what the client has not read yet: the last frame, an
