@@ -60,11 +60,20 @@ func TestFencesOnBoat(t *testing.T) {
 		})
 		return inst
 	}
+	// One handle for each VM, attached once: a new handle's first command
+	// waits until the fence is enforced, which would hide a SetEgress that
+	// returned before it was. A handle that already ran a command asks the
+	// guest at once.
+	handles := map[string]machine.Machine{}
 	sh := func(inst machine.Instance, cmd string) string {
 		t.Helper()
-		m, err := d.Attach(ctx, inst)
-		if err != nil {
-			t.Fatal(err)
+		m := handles[inst.ID]
+		if m == nil {
+			var err error
+			if m, err = d.Attach(ctx, inst); err != nil {
+				t.Fatal(err)
+			}
+			handles[inst.ID] = m
 		}
 		var out, errs bytes.Buffer
 		start := time.Now()
@@ -122,6 +131,11 @@ func TestFencesOnBoat(t *testing.T) {
 		got, err := d.SetEgress(ctx, inst, machine.Egress{Allow: allow})
 		if err != nil || !slices.Equal(got.Allow, allow) && len(allow)+len(got.Allow) > 0 {
 			t.Fatalf("SetEgress %q: %+v, %v", allow, got, err)
+		}
+		// Enforced as SetEgress returns, not later.
+		n, err := d.api.network(ctx, inst.ID)
+		if err != nil || n.Status != netEnforced {
+			t.Fatalf("right after SetEgress %q the policy reads %+v, %v; want %s", allow, n, err, netEnforced)
 		}
 	}
 

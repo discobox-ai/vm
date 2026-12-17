@@ -106,13 +106,16 @@ the URL, with no `Cookie` header in its place.
    fence is `mode: deny` and any other `mode: allow` with its entries
    (`PUT .../network`, and `network` on a create or fork). It needs a key
    with `network.write` and Boat's $500/month plan or higher: below it,
-   a policy that limits anything is refused with 403 `plan_required` (Dec 9,
-   2026). The
+   Boat refused a fence with 403 `plan_required` (seen Dec 9, 2026), and
+   its spec puts the plan on a policy that limits anything, not on an open
+   one. The
    config option `networkControls` turns it off, for such a plan, and is
    on when absent: the owner asked that a pool opt out of the control
    rather than opt in to it (Slack, Dec 9, 2026). With it on, `Check`
    fails on a plan Boat reports without network controls, naming the
-   option. A create waits until Boat's host enforces the policy, and so
+   option. That needs a key with `account.read`, which the plan is read
+   with: a key without it passes `Check`, and its first fenced create
+   fails instead. A create waits until Boat's host enforces the policy, and so
    does a start, since a stopped sandbox's change is applied as it
    starts. A fork without a policy keeps its source's, so a commit writes
    none and the committed VM keeps the VM's fence, which a commit cut

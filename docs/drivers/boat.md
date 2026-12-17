@@ -21,10 +21,13 @@ commit as a fork are done. The conformance suite passes against Boat itself
 again on Dec 9, 2026 at `9389a9f`, after the review of PR #289, 846 s;
 and on Dec 9, 2026 with network controls on the $500 plan, 1230 s, 20
 passed, 14 skipped, its fences included) and against a fake of Boat's
-API. A VM's service is at its port's hosted URL, which answers only the
-port's token, in the URL; this is built and passes against the fake, and
-was checked by hand on Boat itself (Dec 10, 2026); its conformance case
-and `internal/e2e` are not yet run there. Egress fences are on by default
+API. On Dec 14, 2026, with fences on by default, it had 19 passed, 9
+skipped and 2 failed, every fence case passing (below). A VM's service is
+at its port's hosted URL, which answers only the port's token, in the URL;
+this is built and passes against the fake, and was checked by hand on Boat
+itself (Dec 10, 2026). Its conformance case ran on Boat on Dec 14, 2026
+and failed, as did `start-attach-and-stop`, because the key lacks the
+`host` action (403); `internal/e2e` is not yet run there. Egress fences are on by default
 (below). See
 [pkg/machine/boat/DESIGN.md](../../pkg/machine/boat/DESIGN.md) for what it
 does, what was seen on Boat, and what is not done, and ADR
@@ -178,12 +181,18 @@ core then, and have not run on Boat since:
   lacks the `host` action. Its fenced copies are fenced by their spec,
   from unfenced committed VMs.
 - `TestFencesOnBoat` passed: fenced creates and `SetEgress` in place, a
-  host newly kept out refused at the first request after it; a fenced VM's
+  host newly kept out refused; a fenced VM's
   commit, whose fork read back the fence as the VM's own (`sandbox`); a
   copy of it asked no fence, which read open (`default`) and reached a host
   the fence had kept out; a copy of it asked another fence, which held that
   one; and an unfenced VM's commit and copy, both open (`default`), so
   copying an unfenced VM needs no `network.write`.
+  Each command in that run attached afresh, and a new handle's first
+  command waits for the fence to be enforced, so the run could not tell a
+  `SetEgress` that returned before its fence was enforced. The test now
+  keeps one handle for each VM and checks the policy reads `enforced` as
+  `SetEgress` returns. That version has not run on Boat: the key expired
+  (Dec 17, 2026).
 
 **Not run against Boat:** an account whose environment
 sets a policy, a VM whose own policy is open, and a fork that loses its
