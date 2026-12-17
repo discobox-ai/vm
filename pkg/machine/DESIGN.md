@@ -19,10 +19,10 @@ or running where `InstanceSpec.Start` asks, as Start leaves it, so a
 provider that runs what it makes is never stopped only to be started, and a
 create whose start fails leaves nothing (ADR 26-11-23-458); Install,
 a committed VM from media, with the release the media resolved to
-(`Instance.Release`, which every VM created from it or upgraded to it
+(`Instance.Release`, which every VM created from it
 carries, so an embedder keys a base on what `latest` was: discobox ADR
 26-10-09-106 §5); Commit, which freezes a stopped VM under its
-name; Upgrade, which refuses root replacement; Instance, Instances, and Destroy, as its provider keeps them ([the root DESIGN.md](../../DESIGN.md#the-engine-keeps-no-state-and-a-driver-keeps-it-in-its-provider)).
+name; Instance, Instances, and Destroy, as its provider keeps them ([the root DESIGN.md](../../DESIGN.md#the-engine-keeps-no-state-and-a-driver-keeps-it-in-its-provider)).
 That a VM is committed is the caller's to record, since not every provider
 can tell (Archil keeps a committed sandbox as a stopped one): a driver
 refuses one only where its provider has no machine left to run
@@ -166,9 +166,8 @@ is reported, never probed: a pool that would provision a VM to commit it
 reads it first, since finding out by trying costs a whole provisioning. A
 driver without it keeps `Commit` on its interface and returns
 `ErrUnsupported`, leaving the VM as it was, running or stopped, with its
-volumes; it refuses `Create` with a `From`, and makes nothing, and `Upgrade`
-with a `from`, upgrading only to a fresh root; and no VM it lists has a
-`From`. `Destroy` is the same on every driver, and returns only
+volumes; it refuses `Create` with a `From`, and makes nothing; and no VM
+it lists has a `From`. `Destroy` is the same on every driver, and returns only
 once the provider no longer has the VM. A driver that installs, or has no
 base, makes VMs only by copying, so reports `Commit`; `machinetest` asserts
 both. Every driver reports it today; fake's `NoCommit` is the one without,
@@ -386,8 +385,7 @@ the URL that some URL doesn't hold. `Service` mints
 one at each call and the driver keeps none, so only a caller that means to
 reach the service calls it, and keeps the credential until it expires; where
 the guest listens is `Listen`, which mints nothing, so a start never does.
-A driver revokes a machine's credentials when it destroys, upgrades, or
-commits it, and when it forks one, so none outlives its machine. Each
+A driver revokes a machine's credentials when it destroys or commits it, and when it forks one, so none outlives its machine. Each
 credential also carries `Credential.ID`, a non-secret handle, and
 `RevokeCredential(id)` revokes that one alone (ADR 26-12-08-286): it needs no
 instance, so it works after the VM is committed or gone; a repeat is not an
@@ -400,10 +398,11 @@ sandbox, which an old URL does not name. Token life stays fixed.
 ## The VM root holds its workspace
 
 Every driver creates VMs and copies without separate data and cache disks
-(ADR 26-12-09-169). `Upgrade` refuses root replacement with
-`ErrUnsupported`; rebuild on the existing root. An archil VM made with a data
-disk is the exception: it keeps working, `Upgrade` keeps its disk, and
-`Destroy` deletes it (ADR 26-12-09-454). Other legacy disk-backed VMs must
+(ADR 26-12-09-169). No operation replaces a VM's root (ADR 26-12-17-654):
+rebuild on the existing root, or destroy the VM and create another. An
+archil VM made with a data disk is the exception to the root holding the
+workspace: it keeps working with its disk until `Destroy` deletes both (ADRs
+26-12-09-454 and 26-12-17-654). Other legacy disk-backed VMs must
 be exported and migrated before automated lifecycle changes. A disk of a
 reused name is neither attached nor removed by fresh create.
 
@@ -464,8 +463,7 @@ driver reaches them, one root, lists `Capabilities.AcrossPools` (hcs, vz,
 libkrun, fake), and two things there may name a VM of another pool
 (discobox's ADR 26-11-11-963 §§5, 9): `InstanceSpec.From`, a committed VM
 another pool's driver found (its `Pool`), and a peer `Forward`'s `Pool`. A
-VM made so reports `Instance.FromPool`, and its forwards as given; an
-upgrade's `from` may be another pool's the same way. Neither is a pool's
+VM made so reports `Instance.FromPool`, and its forwards as given. Neither is a pool's
 own request: the engine takes both from its embedder alone
 ([pkg/engine](../engine/DESIGN.md#a-pool-scopes-everything-and-is-in-every-name)),
 and a local driver called with a key it issued, one pool's, refuses both

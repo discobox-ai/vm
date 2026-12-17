@@ -1863,27 +1863,6 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 		}
 	})
 
-	t.Run("root-replacement-refused", func(t *testing.T) {
-		inst := create(t, copied)
-		m := boot(t, inst)
-		if err := m.CopyTo(ctx, marker, tarOf(t, "workspace.txt", "on the root")); err != nil {
-			t.Fatal(err)
-		}
-		shutdown(t, m)
-		if _, err := driver.Upgrade(ctx, inst, nil); !errors.Is(err, machine.ErrUnsupported) {
-			t.Fatalf("root replacement: %v, want ErrUnsupported", err)
-		}
-		got, err := driver.Instance(ctx, inst.Name)
-		if err != nil || got.ID != inst.ID {
-			t.Fatalf("root replacement changed the VM: %+v, %v", got, err)
-		}
-		m = boot(t, got)
-		if got := readMarker(t, m, marker+"/workspace.txt"); got != "on the root" {
-			t.Fatalf("workspace after refused root replacement: %q", got)
-		}
-		shutdown(t, m)
-	})
-
 	// A committed copy of a committed VM keeps both writes, and outlives the
 	// first's removal: a VM created from it still boots with both. A driver
 	// whose copy still needs the other's disk refuses the removal with

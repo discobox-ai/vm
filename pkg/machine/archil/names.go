@@ -5,15 +5,15 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/discobox-ai/vm/internal/fsutil"
 	"github.com/discobox-ai/vm/pkg/machine"
 )
 
 // A VM is the live sandbox its labels name (ADR 26-11-24-905): its pool's
 // and its own. Its sandbox is named dvm-<pool>--<name> when a create makes
 // it, so Archil refuses a second create of the name, and
-// dvm-<pool>--<name>--<hex> when an upgrade makes it again; its data volume
-// is the disk dvm-<pool>--<name>--data. A name has no "--" in it, so none of
+// dvm-<pool>--<name>--<hex> where an older release's upgrade made it again
+// (ADR 26-12-17-654 §4); its data volume, where it has one, is the disk
+// dvm-<pool>--<name>--data. A name has no "--" in it, so none of
 // them is mistaken for another VM's. Nothing else is kept: Archil holds
 // every fact the driver reports.
 
@@ -49,17 +49,6 @@ func (d *Driver) nameOfDisk(diskName string) string {
 	return name
 }
 
-// upgradeName is the name of an upgrade's new sandbox: the VM's sandbox
-// name, cut to fit, and a random end after "--", which no VM name has.
-func (d *Driver) upgradeName(name string) string {
-	end := "--" + fsutil.RandomHex(2)
-	base := d.sandboxName(name)
-	if len(base)+len(end) > maxSandboxName {
-		base = base[:maxSandboxName-len(end)]
-	}
-	return base + end
-}
-
 // checkName refuses a VM name whose sandbox's name would be longer than
 // Archil takes.
 func (d *Driver) checkName(name string) error {
@@ -73,9 +62,9 @@ func (d *Driver) checkName(name string) error {
 // A sandbox the driver makes carries labels naming its pool, its VM, and
 // the VM it was copied from, as a Docker driver's container does: the pool
 // and the VM are what the sandbox is (ADR 26-11-24-905 §1), and From is
-// reported from its label, since Archil does not keep it. An upgrade's new
-// sandbox also names the sandbox it replaces, and is not the VM while that
-// one lives (§3). Archil sets labels only when it makes a sandbox.
+// reported from its label, since Archil does not keep it. A new sandbox an
+// older release's upgrade made also names the sandbox it replaces, and is
+// not the VM while that one lives (§3). Archil sets labels only when it makes a sandbox.
 const (
 	labelRootOnly = "ai.discobox.vm.root-only"
 	labelPool     = "ai.discobox.vm.pool"
@@ -106,7 +95,7 @@ func (d *Driver) filter(name string) url.Values {
 
 // vms picks the sandbox that is each VM of the pool from sandboxes Archil
 // listed (ADR 26-11-24-905 §3): of the live ones labeled for it, those an
-// upgrade made to replace one still live are not, and of the rest the oldest,
+// older release's upgrade made to replace one still live are not, and of the rest the oldest,
 // by creation, then ID, is.
 func (d *Driver) vms(all []sandbox) map[string]sandbox {
 	alive := map[string]bool{}

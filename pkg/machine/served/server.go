@@ -67,7 +67,6 @@ func Handler(driver machine.Driver, opts Options) (http.Handler, error) {
 	mux.HandleFunc("POST /v1/vms/{name}/kill", s.vm(OpStop, s.kill))
 	mux.HandleFunc("POST /v1/vms/{name}/pause", s.vm(OpPause, s.pause))
 	mux.HandleFunc("POST /v1/vms/{name}/commit", s.vm(OpCommit, s.commit))
-	mux.HandleFunc("POST /v1/vms/{name}/upgrade", s.vm(OpUpgrade, s.upgrade))
 	mux.HandleFunc("GET /v1/vms/{name}/service", s.vm(OpService, s.service))
 	mux.HandleFunc("GET /v1/vms/{name}/listen", s.vm(OpStart, s.listen))
 	mux.HandleFunc("PUT /v1/vms/{name}/egress", s.vm(OpSetEgress, s.setEgress))
@@ -345,48 +344,6 @@ func (s *server) commit(w http.ResponseWriter, r *http.Request, inst machine.Ins
 		return
 	}
 	writeJSON(w, http.StatusOK, committed)
-}
-
-func (s *server) upgrade(w http.ResponseWriter, r *http.Request, inst machine.Instance) {
-	var req upgradeRequest
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&req); err != nil {
-		writeError(w, fmt.Errorf("upgrade: %w: %w", err, ErrRefused))
-		return
-	}
-	var from *machine.Instance
-	if req.From == "" && req.FromPool != "" {
-		writeError(w, fmt.Errorf("upgrade: a pool with no From: %w", ErrRefused))
-		return
-	}
-	if req.From != "" {
-		if !s.field(FieldFrom) {
-			writeError(w, fmt.Errorf("upgrade: field %s: %w", FieldFrom, ErrRefused))
-			return
-		}
-		src, err := s.find(r.Context(), req.From)
-		if err == nil {
-			err = notAnother(src, req.FromPool)
-		}
-		switch {
-		case errors.Is(err, machine.ErrNotFound) && machine.ValidateName(req.From) == nil:
-			// An upgrade caught between its roots finishes without the
-			// committed VM it is from, as Engine.Upgrade passes it: by
-			// name, for the driver to say whether it still needs it.
-			src = machine.Instance{Name: req.From, GuestOS: inst.GuestOS}
-		case err != nil:
-			writeError(w, err)
-			return
-		}
-		from = &src
-	}
-	upgraded, err := s.driver.Upgrade(r.Context(), inst, from)
-	if err != nil {
-		writeError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, upgraded)
 }
 
 // listenResponse is GET /v1/vms/{name}/listen.

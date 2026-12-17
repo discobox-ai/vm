@@ -1455,11 +1455,6 @@ func (d *Driver) yield(ctx context.Context, name, src, own string, candidate map
 	return inst, nil
 }
 
-// Upgrade is refused: replacing the root would discard the workspace.
-func (*Driver) Upgrade(context.Context, machine.Instance, *machine.Instance) (machine.Instance, error) {
-	return machine.Instance{}, fmt.Errorf("daytona: replacing the root would discard the workspace; rebuild it in place: %w", machine.ErrUnsupported)
-}
-
 // View is unsupported: the driver opens no window on a guest's desktop.
 func (*Driver) View(context.Context, machine.Instance, string) error {
 	return fmt.Errorf("daytona: a window: %w", machine.ErrUnsupported)

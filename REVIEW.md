@@ -107,12 +107,12 @@
   driver never hands back the caller's own key in place of one it issued.
   (ADR 26-10-24-562.)
 - **A legacy disk needs an explicit migration.** New VMs keep the
-  workspace on the root. Refuse root replacement and protect old
-  disk-backed instances from automated cleanup (ADR 26-12-09-169), but for
-  an archil VM's data disk, which is its VM's (ADR 26-12-09-454).
+  workspace on the root. Nothing replaces a VM's root (ADR 26-12-17-654).
+  Protect old disk-backed instances from automated cleanup (ADR
+  26-12-09-169), but for an archil VM's data disk, which is its VM's and
+  goes with it (ADR 26-12-09-454).
 - **What a pool asks of its engine never reaches another pool.**
-  `CreateOptions` and `UpgradeOptions` take no forward, pool, or
-  `Instance`, and a served driver's server refuses a forward that names a
+  `CreateOptions` takes no forward, pool, or `Instance`, and a served driver's server refuses a forward that names a
   pool and a `From` of another (`pkg/machine/served`): another pool is the
   embedder's to name, on the `Engine` (`Forwards`, `From`) or in its
   served `Options.Create` hook (discobox's ADR 26-11-11-963 §3). A field
@@ -199,7 +199,9 @@
   for that driver: 26-12-03-648 dropped exec's terminal from 0001 and at
   first left archil's 26-11-03-676 §4 and 26-11-20-447 §3 still promising it
   (#267), and 26-12-10-283 at first left 0001, 26-11-03-676 and
-  26-12-03-271 still having each driver copy for itself (#314). Check by
+  26-12-03-271 still having each driver copy for itself (#314), and
+  26-12-17-654 at first left 26-11-03-676 §3a, 26-11-17-311 §4 and
+  26-11-21-438 §6 still naming `Upgrade` (#365). Check by
   grepping `docs/adr` for the behaviour's own words (`copies`, `terminal`)
   and reading each Accepted hit, every driver's ADR included.
 - **A change to a driver's credential changes `internal/e2e` TestURL too.**

@@ -9,14 +9,12 @@ import (
 	"github.com/discobox-ai/vm/pkg/machine"
 )
 
-// An upgrade (ADR 26-11-03-782) gives a VM a new container, of a committed
-// VM's image or of one readied from the base, that mounts the VM's same
-// directories and carries its labels. The new container is made under
-// upgradeName, then the old one is removed, then the new one is renamed
-// into place. Whatever step it stops at, the VM is found under its name: by
-// its old container until that is removed, then by the new one, which Boot
-// refuses until an Upgrade again with the same from renames it, and which
-// Destroy removes with the VM's directories.
+// An upgrade, which an older release made (ADR 26-11-03-782) and this one
+// does not (ADR 26-12-17-654), gave a VM a new container under upgradeName,
+// removed the old one, and renamed the new one into place. A VM it left
+// behind is still found under its name: by its old container until that was
+// removed, then by the new one, which whole refuses and Destroy removes with
+// the VM's directories.
 
 const (
 	// upgradeSuffix ends the name of an upgrade's new container until it is
@@ -26,7 +24,7 @@ const (
 	// newest first, so an Instance from before an upgrade still names it.
 	labelReplaces = "ai.discobox.vm.replaces"
 	// labelReplacedImage is the image the container an upgrade replaced
-	// ran, removed once nothing needs it, by whichever Upgrade finishes it.
+	// ran, which Destroy removes once nothing needs it.
 	labelReplacedImage = "ai.discobox.vm.replaced-image"
 )
 
@@ -87,8 +85,8 @@ func (d *Driver) resolve(ctx context.Context, inst machine.Instance) (containerI
 // whole is the container a VM runs as, refused while an upgrade of it is
 // caught between its containers: from the moment the upgrade's new
 // container is made, whether or not the old one is gone yet, until it is
-// renamed into place. Nothing runs or commits the old container under an
-// upgrade that would remove it.
+// renamed into place. Nothing runs or commits a VM an upgrade left
+// unfinished.
 func (d *Driver) whole(ctx context.Context, inst machine.Instance) (containerInfo, error) {
 	if machine.ValidateName(inst.Name) != nil {
 		return containerInfo{}, errNoContainer
@@ -110,11 +108,6 @@ func (d *Driver) whole(ctx context.Context, inst machine.Instance) (containerInf
 }
 
 var errNoContainer = &apiError{Status: 404, Message: "no such container"}
-
-// Upgrade refuses to replace the workspace root.
-func (*Driver) Upgrade(context.Context, machine.Instance, *machine.Instance) (machine.Instance, error) {
-	return machine.Instance{}, fmt.Errorf("docker: replacing the root would discard the workspace; rebuild it in place: %w", machine.ErrUnsupported)
-}
 
 // These legacy labels and mount destinations identify VMs that need migration.
 const (

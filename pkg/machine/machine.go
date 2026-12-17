@@ -195,9 +195,8 @@ type Capabilities struct {
 	Install []OS `json:"install,omitempty"`
 	// Commit reports that the driver commits a stopped VM (Driver.Commit)
 	// and creates VMs from a committed one (InstanceSpec.From), which go
-	// together (ADR 26-11-03-868). A driver without it refuses both, and
-	// Upgrade with a from, with ErrUnsupported and changes nothing, so a
-	// caller plans without trying: a pool on such a driver makes every VM
+	// together (ADR 26-11-03-868). A driver without it refuses both with
+	// ErrUnsupported and changes nothing, so a caller plans without trying: a pool on such a driver makes every VM
 	// fresh. A driver that installs (Install) or has no base reports it,
 	// since it makes VMs no other way.
 	Commit bool `json:"commit"`
@@ -756,14 +755,14 @@ type Instance struct {
 	// none.
 	Egress *Egress `json:"egress,omitempty"`
 	// Release is the guest OS release an install resolved its media to,
-	// carried by every VM created from it or upgraded to it, so an embedder
+	// carried by every VM created from it, so an embedder
 	// can key a base on it (discobox ADR 26-10-09-106 §5): what `latest`
 	// was when it was installed. Nil where the driver resolved none, and
 	// for a fresh VM.
 	Release *Release `json:"release,omitempty"`
 	// Interrupted is an install whose process ended before it finished: a
 	// disk that is no committed VM, listed so it can be removed, and
-	// refused a boot, a commit, an upgrade, and a VM created from it. A
+	// refused a boot, a commit, and a VM created from it. A
 	// driver that installs nothing never sets it.
 	Interrupted bool `json:"interrupted,omitempty"`
 }
@@ -1059,8 +1058,6 @@ type Driver interface {
 	// A driver without Capabilities.Commit refuses with ErrUnsupported.
 	// The caller records the commit and never starts that VM again.
 	Commit(ctx context.Context, inst Instance) (Instance, error)
-	// Upgrade refuses a root replacement that would discard the workspace.
-	Upgrade(ctx context.Context, inst Instance, from *Instance) (Instance, error)
 	// View opens a window in this process on running inst's desktop,
 	// titled title, and returns once someone closes it, ctx is done, or the
 	// instance stops: from any process, not only the one that booted it

@@ -19,7 +19,7 @@ import (
 // TestEveryDriverRefusesWhatItDoesNotDeclare builds each registered driver
 // offline, with placeholder config and a dialer that refuses and counts
 // every connection, and asks it for what its Capabilities say it can't
-// do: a commit, an upgrade or a copy without Commit, an install without
+// do: a commit or a copy without Commit, an install without
 // Install or of a guest OS it doesn't list, a key without KeysIssue (which
 // answers ErrNoKey or ErrCannotIssue), a window without View, each fence it doesn't hold (create and
 // SetEgress, each on its own), a credential without one, networks,
@@ -43,7 +43,7 @@ func TestEveryDriverRefusesWhatItDoesNotDeclare(t *testing.T) {
 		t.Run(name, func(t *testing.T) { refusals(t, name, nil) })
 	}
 	// Every driver declares Commit, so the fake without it covers the
-	// refusals of a commit, an upgrade and a copy.
+	// refusals of a commit and a copy.
 	t.Run("fake-without-commit", func(t *testing.T) {
 		refusals(t, "fake", map[string]string{"noCommit": "true"})
 	})
@@ -88,8 +88,6 @@ func refusals(t *testing.T, name string, values map[string]string) {
 	if !caps.Commit {
 		_, err := d.Commit(ctx, inst)
 		refused("Commit without Commit", err)
-		_, err = d.Upgrade(ctx, inst, &committed)
-		refused("Upgrade without Commit", err)
 		create("a copy without Commit", machine.InstanceSpec{From: &committed})
 	}
 	if len(caps.Install) == 0 {

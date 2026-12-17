@@ -12,7 +12,7 @@ one pool agent, on that pool's tagged channel.
 embedder authenticates the channel; the handler authenticates no one.
 
 - **Scope.** A client names VMs, never IDs or paths. The server finds every
-  name, a create's `From` and an upgrade's `from` included, in its driver's
+  name, a create's `From` included, in its driver's
   pool, and hands the driver only what it found.
 - **Allow-list.** `Options.Allow` lists operations (`Op`), each a group of
   driver calls in the engine's terms; `Options.Fields` lists what a create
@@ -84,7 +84,8 @@ embedder authenticates the channel; the handler authenticates no one.
 - **A hook on every create** (`Options.Create`), after the fields are
   checked and `From` found, before the driver: the embedder forces a fence,
   a size, a forward of its own, or a `From` of another pool there, or
-  refuses. There is no hook on root replacement, which drivers refuse.
+  refuses. Nothing else makes or replaces a VM's root, so there is no
+  other hook.
   Create accepts no separate disk settings (ADR 26-12-09-169).
 - **Version.** Every request carries the client's (`Disco-Vm-Version`);
   another than `Options.Version` is refused with a `*VersionError` naming

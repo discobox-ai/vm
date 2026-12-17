@@ -466,7 +466,7 @@ func installing(t *testing.T, dir, id, name string, pid int, held bool) {
 }
 
 // An interrupted install is marked so, and is no VM: it is not booted,
-// committed, upgraded, or created from, and its name is not taken by
+// committed, or created from, and its name is not taken by
 // another install, however old its claim.
 func TestAnInterruptedInstallIsRefusedAsAVM(t *testing.T) {
 	ctx := context.Background()
@@ -489,9 +489,8 @@ func TestAnInterruptedInstallIsRefusedAsAVM(t *testing.T) {
 	}
 	_, bootErr := d.Boot(ctx, inst, machine.BootOptions{})
 	_, commitErr := d.Commit(ctx, inst)
-	_, upgradeErr := d.Upgrade(ctx, inst, nil)
 	_, createErr := d.Create(ctx, machine.InstanceSpec{Name: "copy", From: &inst})
-	refusals := map[string]error{"boot": bootErr, "commit": commitErr, "upgrade": upgradeErr, "create from": createErr}
+	refusals := map[string]error{"boot": bootErr, "commit": commitErr, "create from": createErr}
 	if _, err := d.Install(ctx, machine.InstallSpec{GuestOS: machine.OS(runtime.GOOS), Media: "x"}, "killed"); !errors.Is(err, machine.ErrExists) {
 		t.Errorf("install over the interrupted install's name: %v, want ErrExists", err)
 	}

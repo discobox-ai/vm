@@ -57,12 +57,11 @@ nothing.
 |---|---|
 | `Install` | not offered: a fresh VM runs the base. |
 | base | `Config.Base` (`$DISCO_VM_BASE`), an OCI image Archil pulls, or Archil's default image when empty; declared `machine.OCIImage`, so an embedder sets it to an image of its own. |
-| VM | the live sandbox labeled `ai.discobox.vm.pool` and `ai.discobox.vm.instance` (ADR 26-11-24-905), and, for a copy, `ai.discobox.vm.from`. `Instances` asks Archil for the pool's sandboxes by label (`label=ai.discobox.vm.pool=<pool>`; a VM's adds its instance's, and Archil ANDs them) and lists one per VM, with its size, creation, fence (`GET .../network`), and `From`, its label's: Archil does not say which sandbox a fork came from. Of several labeled for a VM, one an upgrade made to replace another still live (`ai.discobox.vm.replaces`) is not the VM, and of the rest the oldest is. A sandbox with no labels is no VM. |
+| VM | the live sandbox labeled `ai.discobox.vm.pool` and `ai.discobox.vm.instance` (ADR 26-11-24-905), and, for a copy, `ai.discobox.vm.from`. `Instances` asks Archil for the pool's sandboxes by label (`label=ai.discobox.vm.pool=<pool>`; a VM's adds its instance's, and Archil ANDs them) and lists one per VM, with its size, creation, fence (`GET .../network`), and `From`, its label's: Archil does not say which sandbox a fork came from. Of several labeled for a VM, one an older release's upgrade made to replace another still live (`ai.discobox.vm.replaces`) is not the VM, and of the rest the oldest is. A sandbox with no labels is no VM. |
 | `Create`, fresh | Makes the sandbox at the requested size and fence, with an independent root and no separate disk. With `Start`, leaves it running. |
 | `Create`, `From` | Forks a stopped root-backed sandbox and applies the requested fence. With `Start`, leaves it running. |
 | `Commit` | Revokes the stopped sandbox’s tokens and keeps its root. |
 | `Destroy` | Stops and deletes the sandbox, revokes its tokens, and deletes the data disk of a VM that has one. A sandbox with forks returns `ErrInUse`, and keeps the disk. |
-| `Upgrade` | Refused with `ErrUnsupported` for a root-only VM, since a root replacement would discard the workspace. A VM with a data disk is given a new root and keeps the disk (below). |
 | systemd | every VM's, with no option (ADR 26-11-20-447): while Create's sandbox runs, under its fence, systemd, systemd-sysv, dbus, and util-linux are installed with apt where the base lacks `/lib/systemd/systemd` (or `nsenter`, `unshare`, `setpriv`, `runuser`, `mount`), and `disco-vm-systemd` is registered with Archil's supervisor (`/opt/archil/archil-client services create`), which runs `unshare --pid --fork --mount-proc --propagation slave --kill-child /lib/systemd/systemd` at every boot, the root made shared first, and kills `unshare`, so systemd, at TERM, Archil's stop's signal (a VM registered before keeps the old script: only the driver's stops of it, which kill systemd first, are prompt). A base with no `apt-get`, or a VM that can't reach its mirror (`--egress none`), fails Create naming `/lib/systemd/systemd`; Create returns once systemd's process runs (launched, not settled: its boot may still be going). A fork carries both: Create registers only where `services get` says there is none (exit 1), and fails on any other answer. |
 | `Boot`, `Start` | start the sandbox, with its data disk mounted where the VM has one, or resume a paused one, then wait until a process runs and until systemd's process runs, for up to a minute, not for its boot to finish: a guest operation can enter its namespaces, and a unit may still be starting (a start installs and registers nothing; one whose systemd is not launched is stopped). Archil runs it, so `Start` is `Boot`. A committed VM is not refused: Archil can't tell it. `Boot` of a paused (or pausing) sandbox is `ErrPaused`. |
 | `State` | `running` is running; `paused` or `pausing` is paused, read without resuming it; anything else is stopped. |
@@ -85,8 +84,11 @@ nothing.
 A new VM has no data disk. One made with one, before data disks were
 removed, keeps it: a sandbox without the `ai.discobox.vm.root-only` label
 whose disk `dvm-<pool>--<vm>--data` exists. It starts, stops, and runs with
-the disk at `/.discobox/data`, `Upgrade` gives it a new root and keeps the
-disk, and `Destroy` deletes both. A VM that records a mount and has lost its
+the disk at `/.discobox/data` until `Destroy` deletes both. Nothing gives it
+a new root: if its root breaks, copy the workspace out while it runs, or
+with Archil's own tools, before destroying it. A new sandbox an older
+release's upgrade left after it deleted the old root is the VM, and its
+next start mounts the disk. A VM that records a mount and has lost its
 disk is not started. It can't be committed or copied. Nothing has to be
 migrated or reconfigured: a `dataDisk` setting from before is accepted and
 ignored, with a warning.
@@ -105,14 +107,13 @@ disco-vm exec dev sh -c 'apt-get update && apt-get install -y curl'
 disco-vm stop dev
 disco-vm commit dev
 disco-vm run dev2 --from dev
-disco-vm stop data && disco-vm upgrade data --from dev
-disco-vm rm -f dev2 && disco-vm rm -f data && disco-vm rm dev
+disco-vm rm -f dev2 && disco-vm rm dev
 ```
 
 ## Not done
 
 - **Not yet seen on Archil itself:** a VM's sandbox paused and resumed
-  with systemd in it, and an upgrade. The container test (`go tool task
+  with systemd in it. The container test (`go tool task
   test:archil:container`) runs the driver's lines in containers with sh as
   PID 1 and a stand-in for the supervisor.
 - **A cgroup namespace of systemd's own:** systemd takes the guest's cgroup

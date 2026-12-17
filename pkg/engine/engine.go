@@ -48,8 +48,7 @@ type Engine struct {
 	// Capabilities.Ports.
 	Forwards []machine.Forward
 	// From, where set, is the committed VM that a VM created with no
-	// CreateOptions.From, or upgraded with no UpgradeOptions.From, is a copy
-	// of, in place of the driver's base: one the embedder found with an
+	// CreateOptions.From is a copy of, in place of the driver's base: one the embedder found with an
 	// engine on its pool (Instance.Pool), which may be another of the
 	// driver's. The driver must report Capabilities.Commit.
 	From *Instance
@@ -832,65 +831,4 @@ func (e *Engine) Commit(ctx context.Context, inst Instance) (Instance, error) {
 		return Instance{}, fmt.Errorf("commit %s: %w", inst.Name, err)
 	}
 	return committed, nil
-}
-
-// UpgradeOptions names the root an upgrade gives a VM.
-type UpgradeOptions struct {
-	// From names the committed VM of the pool the new root is a copy of;
-	// empty is a copy of the embedder's Engine.From where it is set, and
-	// else a fresh root from the driver's base. That it is committed is the
-	// caller's to know.
-	From string
-}
-
-// Upgrade asks the driver whether it can replace the root of a stopped VM.
-func (e *Engine) Upgrade(ctx context.Context, name string, opts UpgradeOptions) (Instance, error) {
-	if opts.From != "" && !e.Driver.Capabilities().Commit {
-		return Instance{}, fmt.Errorf("driver %s cannot give a VM the root of a committed one; upgrade it to a fresh root instead: %w", e.Driver.Name(), machine.ErrUnsupported)
-	}
-	var from *Instance
-	if opts.From == "" && e.From != nil {
-		var err error
-		if from, err = e.embedderFrom(); err != nil {
-			return Instance{}, err
-		}
-	}
-	inst, err := e.Get(ctx, name)
-	if err != nil {
-		return Instance{}, err
-	}
-	if state := e.State(ctx, inst); state != Stopped {
-		return Instance{}, fmt.Errorf("instance %s is %s; stop it to upgrade it", inst.Name, state)
-	}
-	if from != nil && from.GuestOS != inst.GuestOS {
-		return Instance{}, fmt.Errorf("instance %s is a %s guest, and %s a %s one", inst.Name, inst.GuestOS, from.Name, from.GuestOS)
-	}
-	if opts.From != "" {
-		src, err := e.Get(ctx, opts.From)
-		switch {
-		case errors.Is(err, ErrNotFound):
-			// The driver decides whether the named source is required.
-			src = Instance{Name: opts.From, GuestOS: inst.GuestOS}
-		case err != nil:
-			return Instance{}, err
-		}
-		if src.Name == inst.Name {
-			return Instance{}, fmt.Errorf("instance %s cannot be upgraded from itself", inst.Name)
-		}
-		if src.GuestOS != inst.GuestOS {
-			return Instance{}, fmt.Errorf("instance %s is a %s guest, and %s a %s one", inst.Name, inst.GuestOS, src.Name, src.GuestOS)
-		}
-		// One not found has no state, and is the driver's to refuse.
-		if src.ID != "" {
-			if state := e.State(ctx, src); state != Stopped {
-				return Instance{}, fmt.Errorf("instance %s is %s; stop and commit it to upgrade from it", src.Name, state)
-			}
-		}
-		from = &src
-	}
-	upgraded, err := e.Driver.Upgrade(ctx, inst, from)
-	if err != nil {
-		return Instance{}, fmt.Errorf("upgrade %s: %w", inst.Name, err)
-	}
-	return upgraded, nil
 }

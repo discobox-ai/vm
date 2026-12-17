@@ -89,15 +89,11 @@ func TestTheEmbedderReachesAcrossPools(t *testing.T) {
 		t.Fatalf("the sandbox did not reach the pool machine's agent through its forward; it read %q", out.String())
 	}
 
-	// Root replacement must refuse even with an embedder's From.
 	kept, err := pool.Create(ctx, engine.CreateOptions{Name: "kept"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = pool.Remove(context.Background(), kept, true) })
-	if _, err := pool.Upgrade(ctx, kept.Name, engine.UpgradeOptions{}); !errors.Is(err, machine.ErrUnsupported) {
-		t.Fatalf("an upgrade to the embedder's From: %v", err)
-	}
 
 	// What a pool asks names its own pool's VMs alone: the base is not one.
 	if _, err := pool.Create(ctx, engine.CreateOptions{From: "darwin-base", Name: "named"}); !errors.Is(err, engine.ErrNotFound) {
@@ -108,10 +104,10 @@ func TestTheEmbedderReachesAcrossPools(t *testing.T) {
 	}
 }
 
-// What a pool's request carries, CreateOptions and UpgradeOptions, names no
-// forward and no pool: only the embedder sets either, on the Engine.
+// What a pool's request carries, CreateOptions, names no forward and no
+// pool: only the embedder sets either, on the Engine.
 func TestAPoolsRequestNamesNoForwardAndNoPool(t *testing.T) {
-	for _, req := range []any{engine.CreateOptions{}, engine.UpgradeOptions{}} {
+	for _, req := range []any{engine.CreateOptions{}} {
 		typ := reflect.TypeOf(req)
 		for f := range typ.Fields() {
 			if strings.Contains(f.Name, "Pool") || strings.Contains(f.Name, "Forward") ||

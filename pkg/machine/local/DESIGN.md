@@ -6,8 +6,8 @@ hcs, vz, libkrun, and fake share (ADR 26-10-23-417). Each of them is a
 disk in a directory it is given, says whether its disks chain, and has a
 base or none (`Base`, from `machine.Config.Base`); this package keeps
 everything else. It refuses what the hypervisor's `Capabilities` leave
-out, before the hypervisor is asked: a commit, a copy, and an upgrade from
-a committed VM where it does not report `Commit` (fake's `NoCommit`; ADR
+out, before the hypervisor is asked: a commit and a copy where it does not
+report `Commit` (fake's `NoCommit`; ADR
 26-11-03-868).
 
 ## A directory of its own is the store
@@ -37,7 +37,7 @@ directory) is the driver's, as `/var/lib/docker` is Docker's:
   is being installed, unlisted and its name held however old the claim;
   otherwise it is an interrupted install (`machine.Instance.Interrupted`),
   listed, found by its name while the name's claim is its own, refused a
-  boot, a commit, an upgrade, and a VM created from it (`whole`), and
+  boot, a commit, and a VM created from it (`whole`), and
   removed by `Destroy` like any other. An install an older disco-vm killed
   may have lost its name to a later VM, which took the stale claim: it is
   listed under the name beside that VM, and removed by its ID. An install
@@ -135,7 +135,7 @@ call: the key must be one it issued for the pool that has not expired or
 been revoked (its record removed). A name is issued once per pool while
 a key of it lives (`machine.ErrExists`); expired records go when the next key
 is issued. A method that takes an instance refuses one whose record is
-another pool's, and `Create` and `Upgrade` refuse a `From` or a `Forward`
+another pool's, and `Create` refuses a `From` or a `Forward`
 of another pool to an issued key (`machine.ErrUnauthorized`): it is its
 pool's alone. Only the owner, the driver given no
 key, issues, lists, or revokes keys, or names another pool. A shim the driver starts runs as the
@@ -265,7 +265,7 @@ port unmapped before 2026-11-03), so it is never taken for this build's.
 
 - **A shim of this build's protocols** is attached and used as any other.
 - **A shim of another** is attached all the same, so the instance reads as
-  running and is never started twice, committed, or upgraded under it. It is
+  running and is never started twice or committed under it. It is
   stopped through the part that lasts: `Shutdown` is `/stop`, ordered and
   then forced off at the caller's deadline, and `Kill` is `/kill`. It reads
   as running, never paused. Every

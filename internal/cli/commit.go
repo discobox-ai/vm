@@ -92,31 +92,6 @@ create and run too.`,
 	}
 }
 
-func upgradeCommand(g *globals) *cobra.Command {
-	var from string
-	cmd := &cobra.Command{
-		Use:   "upgrade VM [--from COMMITTED]",
-		Short: "Give a VM a new root, where its workspace is not on it",
-		Long: "A VM that keeps its workspace on its root is refused: rebuild it in place. " +
-			"One that has a data disk gets a new root and keeps the disk.",
-		Args: cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			e, err := g.engine()
-			if err != nil {
-				return err
-			}
-			inst, err := e.Upgrade(cmd.Context(), args[0], engine.UpgradeOptions{From: from})
-			if err != nil {
-				return err
-			}
-			fmt.Println(inst.Name)
-			return nil
-		},
-	}
-	cmd.Flags().StringVar(&from, "from", "", "the committed VM the new root is a copy of (default: a fresh root from the driver's base)")
-	return cmd
-}
-
 func ago(t time.Time) string {
 	if t.IsZero() {
 		return "-"
