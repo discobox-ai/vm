@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -21,7 +23,8 @@ import (
 const fenceAllowed = "https://example.com/"
 
 // fenceAllowedPlain is the allowed host as a guest with no curl asks it. A
-// fence need not let it through where the guest reaches fenceAllowed.
+// fence need not let it through where the guest has curl, which asks
+// fenceAllowed instead (allowedTarget).
 const fenceAllowedPlain = "http://example.com/"
 
 var fenceTargets = append([]string{
@@ -282,6 +285,40 @@ func parseFenceAnswers(out string, targets []string) (map[string]fenceAnswer, er
 	return answers, nil
 }
 
+// probeResolves are curl --resolve entries, HOST:PORT:ADDR, for each
+// fenceTargets URL's host as this process resolves it (an IPv4 address), so
+// fenceControl's unfenced guest asks each target at that address even where
+// it has no resolver of its own (libkrun's, on a host whose own is on its
+// loopback). A URL whose host is an address needs none. One host that does
+// not resolve here, or to no IPv4 address, is an error and drops every entry:
+// fenceControl logs it and leaves all the names to the guest's resolver.
+func probeResolves(ctx context.Context, urls ...string) ([]string, error) {
+	var entries []string
+	for _, raw := range urls {
+		u, err := url.Parse(raw)
+		if err != nil {
+			return nil, fmt.Errorf("a probe of %q: %w", raw, err)
+		}
+		if net.ParseIP(u.Hostname()) != nil {
+			continue
+		}
+		port := u.Port()
+		if port == "" {
+			port = map[string]string{"http": "80", "https": "443"}[u.Scheme]
+		}
+		addrs, err := net.DefaultResolver.LookupHost(ctx, u.Hostname())
+		if err != nil {
+			return nil, fmt.Errorf("resolve %s, to probe it at: %w", u.Hostname(), err)
+		}
+		i := slices.IndexFunc(addrs, func(a string) bool { ip := net.ParseIP(a); return ip != nil && ip.To4() != nil })
+		if i < 0 {
+			return nil, fmt.Errorf("%s, to be probed at, has no IPv4 address: %v", u.Hostname(), addrs)
+		}
+		entries = append(entries, u.Hostname()+":"+port+":"+addrs[i])
+	}
+	return entries, nil
+}
+
 // fenceControl is what an unfenced guest reaches, which a fenced one is
 // judged against, its names at the addresses this process resolves them to,
 // as a guest may have no resolver (libkrun's, on a host whose own is on its
@@ -523,7 +560,7 @@ func fenceBreaks(control, fenced map[string]fenceAnswer, allowed []string) (reac
 			if a.verdict == fenceAnswered || a.verdict == fenceUndecided && reachedByControl(u, c) {
 				reached[u] = fenceBreak(u, a)
 			}
-		case u != allowedTarget(fenced):
+		case (u == fenceAllowed || u == fenceAllowedPlain) && u != allowedTarget(fenced):
 		case a.verdict != fenceAnswered || a.status != c.status:
 			missed = append(missed, fmt.Sprintf("did not reach %s, which the fence allows: %s; an unfenced guest: %s", u, a, c))
 		}
