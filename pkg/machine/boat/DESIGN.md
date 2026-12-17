@@ -10,7 +10,13 @@ Dec 8, 2026), except those marked as seen on Boat, which were checked live
 on Dec 8, 2026. `TestConformance` passed on Boat itself on Dec 8, 2026
 (a free trial, 808 s), and again on Dec 9, 2026 at `9389a9f`, after the
 review of PR #289 (846 s): every subtest it runs, the commit, copy, and
-copy-of-a-copy ones included, and nothing left behind.
+copy-of-a-copy ones included, and nothing left behind. On Dec 14, 2026,
+at `7e8767a` with fences on by default ($500 plan), it had 19 passed, 9
+skipped and 2 failed, every fence subtest passing; the two failures,
+`credentialed-url` and `start-attach-and-stop`, are the key's missing
+`host` action. `TestFencesOnBoat` passed in the same session. Both ran
+before PR #304 moved onto #368, whose copies go as tar over the driver's
+own exec.
 
 ## How a VM is kept
 
