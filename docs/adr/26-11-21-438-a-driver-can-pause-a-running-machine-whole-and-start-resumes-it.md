@@ -2,7 +2,9 @@
 
 - **Status**: Accepted (by the owner, merging #202, 2026-11-21; supersedes
   in part 26-11-03-676, its Attach of a sandbox Archil paused, read as
-  running and resumed by its first operation)
+  running and resumed by its first operation; §§6 and 8's `Upgrade` of a
+  paused VM superseded by
+  [26-12-17-654](26-12-17-654-upgrade-is-removed-and-an-archil-vm-with-a-data-disk-keeps-it-until-it-is-destroyed.md))
 - **Date**: 2026-11-21
 
 ## Context

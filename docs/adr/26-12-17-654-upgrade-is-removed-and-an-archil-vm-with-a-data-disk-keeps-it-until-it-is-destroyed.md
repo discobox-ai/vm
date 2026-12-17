@@ -6,7 +6,10 @@
   host upgraded through the underlying driver's Upgrade; 26-11-23-458's
   deferred Upgrade that leaves its VM running; 26-11-24-905 §4, an upgrade
   that makes the new root and then removes the old; 26-11-28-860 §3, Upgrade
-  gated on the VM; and 26-12-09-454, its Upgrade of a VM with a data disk)
+  gated on the VM; 26-12-09-454, its Upgrade of a VM with a data disk;
+  26-11-03-676 §3a, an upgrade that makes the archil sandbox again under its
+  name; 26-11-17-311 §4's revoke of tokens by `Upgrade`; and 26-11-21-438
+  §§6 and 8, `Upgrade` refusing a paused VM)
 - **Date**: 2026-12-17
 
 Accepted by merging #370, 2026-12-17.
