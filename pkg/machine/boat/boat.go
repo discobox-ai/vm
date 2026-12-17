@@ -913,11 +913,6 @@ func (d *Driver) clearLeftovers(ctx context.Context, name string, vm sandbox) er
 	return nil
 }
 
-// Upgrade is refused: replacing the root would discard the workspace.
-func (*Driver) Upgrade(context.Context, machine.Instance, *machine.Instance) (machine.Instance, error) {
-	return machine.Instance{}, fmt.Errorf("boat: replacing the root would discard the workspace; rebuild it in place: %w", machine.ErrUnsupported)
-}
-
 // View is unsupported: the driver opens no window on a guest's desktop.
 func (*Driver) View(context.Context, machine.Instance, string) error {
 	return fmt.Errorf("boat: a window: %w", machine.ErrUnsupported)
