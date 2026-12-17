@@ -2,7 +2,9 @@
 
 - **Status**: Accepted (by the owner, merging #188, 2026-11-18; §3's token
   always in a header superseded by
-  [26-12-04-945](26-12-04-945-a-credential-with-no-header-is-a-token-in-the-url-itself.md))
+  [26-12-04-945](26-12-04-945-a-credential-with-no-header-is-a-token-in-the-url-itself.md);
+  §4's revoke by `Upgrade` superseded by
+  [26-12-17-654](26-12-17-654-upgrade-is-removed-and-an-archil-vm-with-a-data-disk-keeps-it-until-it-is-destroyed.md))
 - **Date**: 2026-11-17
 - **Issue**: #186 (for discobox-ai/discobox's ADR 26-11-16-619 §§1–2)
 - **Supersedes in part** (both shipped, so superseded, not amended):
