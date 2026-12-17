@@ -679,6 +679,8 @@ tasks:
     preconditions:
       - sh: '[ -n "${BOAT_API_KEY}" ]'
         msg: set BOAT_API_KEY to a key of the Boat account to run VMs in, with the ssh and host actions
+    deps:
+      - mod:download
     cmds:
       - go test -count=1 -timeout 90m -v -run '^TestConformance$' ./pkg/machine/boat
       - DISCO_VM_DRIVER=boat go test -count=1 -timeout 90m -v ./internal/e2e
