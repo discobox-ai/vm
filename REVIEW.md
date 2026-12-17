@@ -201,7 +201,7 @@
   (#267), and 26-12-10-283 at first left 0001, 26-11-03-676 and
   26-12-03-271 still having each driver copy for itself (#314), and
   26-12-17-654 at first left 26-11-03-676 §3a, 26-11-17-311 §4 and
-  26-11-21-438 §6 still naming `Upgrade` (#365). Check by
+  26-11-21-438 §§6 and 8 still naming `Upgrade` (#365). Check by
   grepping `docs/adr` for the behaviour's own words (`copies`, `terminal`)
   and reading each Accepted hit, every driver's ADR included.
 - **A change to a driver's credential changes `internal/e2e` TestURL too.**

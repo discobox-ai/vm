@@ -73,8 +73,8 @@
   is the VM (`vms`), never on an older release's upgrade leftover while the
   old root lives.
 - **Nothing replaces a VM's root** (ADR 26-12-17-654). A change that gives a
-  VM a new sandbox and keeps its name or its data disk brings `Upgrade`
-  back under another name; disks come back only through a new ADR.
+  VM a new sandbox and keeps its name or its data disk is `Upgrade` again,
+  and the ADR rejected that. Disks come back only through a new ADR.
 - **The gated tests build the driver too.** A change to how the fake's
   driver is made (`fakeAPI.driver`), or to what `Create` accepts, is run
   through `go tool task test:archil:container` as well: CI skips

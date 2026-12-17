@@ -27,9 +27,9 @@ nothing on the host, and the guest runs systemd (ADR 26-11-20-447):
   disk). The ingress mark stays in the network policy.
 - **One sandbox is each VM** (`vms`, ADR 26-11-24-905 §3): a new sandbox an
   older release's upgrade made is labeled `ai.discobox.vm.replaces` with the
-  old one's ID, and is not the VM while that one lives (ADR 26-12-17-654
-  §4: nothing makes one now, and what one left stays readable); of the rest, the oldest is, then the
-  lowest ID. A create names its sandbox `dvm-<pool>--<name>`, so Archil
+  old one's ID, and is not the VM while that one lives. Nothing makes such
+  a sandbox now, and the driver still reads one an older release left (ADR
+  26-12-17-654 §4). Of the rest, the oldest is the VM, then the lowest ID. A create names its sandbox `dvm-<pool>--<name>`, so Archil
   refuses most races (`sandbox_name_conflict`, `machine.ErrExists`), and one
   that finds an older sandbox of the VM once its own is made removes its own
   and is `ErrExists`. A sandbox's name is at most 63 characters, so a pool
