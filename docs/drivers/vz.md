@@ -288,7 +288,7 @@ guests has none and is macOS.
   or the absolute path of a directory holding the three artifacts, used as
   it is (how a guest built with `go tool task build:linux-guest` boots
   unpublished); empty is `vz.DefaultLinuxBase`, disco-vm's published
-  `disco-vm-linux:v2` image, pinned by digest.
+  `disco-vm-linux:v3` image, pinned by digest.
   The driver refuses a base that is neither when it is made. Nothing lists
   bases. Install of a Linux guest is refused (`Capabilities.Install` is
   darwin alone).
@@ -321,13 +321,10 @@ guests has none and is macOS.
   a panicked kernel, and `nmi_watchdog=panic,1` makes a hard lockup a panic,
   which Ubuntu's kernel leaves a warning; soft lockups and RCU stalls stay
   warnings, since the host can deschedule a vCPU past their thresholds.
-  The guest image built from this tree boots Ubuntu's kernel, which detects
-  hard lockups only through a guest PMU, which Virtualization.framework is
-  not known to give, so on vz no hard-lockup detector is expected to run and
-  a hard-locked guest does not reset: the owner's choice of Ubuntu's kernel
-  unchanged, #185. The pinned `DefaultBase`, `linux/v2`, is still Debian
-  sid's, whose buddy detector resets one, until the next `linux/v*` is
-  pinned); virtio block
+  The guest image boots Ubuntu's kernel, which detects hard lockups only
+  through a PMU interrupt taken as an NMI. On vz, on an M3 Max, the guest
+  logs `Hard watchdog permanently disabled`, so a hard-locked guest does
+  not reset: the owner's choice of Ubuntu's kernel unchanged, #185); virtio block
   (cached, fsync: see [Disks](#disks)), a socket device, the serial console
   appended to `console.log`, entropy, a balloon, the NAT unless fenced, and
   tagged virtiofs shares. Once the agent answers, a Linux guest whose

@@ -60,7 +60,7 @@ The runtime is one directory (`pkg/machine/libkrun/runtime`, built by
   same build from the cache and prints the digest to pin, which moves into
   `DefaultRuntime` by hand.
 - **Release order.** `linuximage.DefaultBase` pins the published
-  `disco-vm-linux:v2` image, which carries `krun/vmlinux`. The `krun/v*`
+  `disco-vm-linux:v3` image, which carries `krun/vmlinux`. The `krun/v*`
   release boots that guest before publishing the runtime to pin as
   `DefaultRuntime`. A runtime change that has no release yet runs with
   `DISCO_VM_KRUN_RUNTIME` set to a local runtime build.

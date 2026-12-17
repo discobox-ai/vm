@@ -83,9 +83,7 @@ with disco-vm's content:
   `linux-image-virtual` (7.0 in `resolute-updates`), and the root's apt reads
   the mirror list its build read. libkrun boots libkrunfw's kernel instead.
   Ubuntu's `ubuntu` account (uid 1000, in sudo) is removed. The published
-  `linuximage.DefaultBase` is still `linux/v2`, built on Debian sid with
-  sid's kernel, until the next `linux/v*` release is booted on vz and
-  pinned; what this section says of the kernel is of the image built here.
+  `linuximage.DefaultBase` is `linux/v3`, built from this source.
 - **A general Ubuntu machine** with systemd, nftables, and nothing else: no
   Docker, nothing of discobox's. A caller shapes it through exec and copy, as
   discobox applies its pool-agent bundle (discobox ADR 26-10-23-551).
@@ -128,12 +126,15 @@ with disco-vm's content:
   needs two CPUs and no guest PMU, and catches a vCPU the host stops.
   Ubuntu's kernel, on both architectures, builds only the perf detector, a
   PMU counter's NMI on the CPU itself, which runs only where the hypervisor
-  gives the guest a PMU. Virtualization.framework is not known to give an
-  arm64 guest one, so **a vz guest of this image is not expected to reset on
-  a hard lockup**: the owner chose Ubuntu's kernel unchanged over building
-  one with the buddy detector (2026-12-01, #185), giving up the reset #113
-  added on Debian's arm64 kernel, which `linux/v2` still has. A vz guest's
-  boot log (`NMI watchdog`) says which it has.
+  gives the guest a PMU whose interrupt it can take as an NMI. `linux/v3`
+  on vz logs `watchdog: NMI not fully supported` and `Hard watchdog
+  permanently disabled`, and reads `nmi_watchdog` 0. So **a vz guest of
+  this image does not reset on a hard lockup**. Whether vz gives a PMU at
+  all is unread: the same line prints when one exists and GICv3 pseudo-NMI
+  is off, as it is without `irqchip.gicv3_pseudo_nmi=1`. The owner chose
+  Ubuntu's kernel unchanged over building one with the buddy detector
+  (2026-12-01, #185), giving up the reset #113 added on Debian's arm64
+  kernel.
 - **The clock** stepped from the PL031 RTC every 30 seconds where there is
   one, since a Mac that slept leaves the guest behind.
 - **Hardware** is virtio and Hyper-V's synthetic devices: whole driver
