@@ -104,4 +104,4 @@ These facts are from Boat's documents and from Boat itself, read and seen on
 - **An ingress URL asked off.** A VM's one URL is both its ingress and its
   pool URL, since sandboxes have no path to each other, so both are given
   always.
-- **Install, pause, upgrade.** Refused (`ErrUnsupported`); a VM keeps its workspace on its root (ADR 26-12-09-169).
+- **Install, pause.** Refused (`ErrUnsupported`): a fresh VM is Boat's Ubuntu, with nothing to install, and Boat has no pause.
