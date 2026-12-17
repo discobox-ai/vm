@@ -192,18 +192,26 @@ reach.
 Naming a target grants the fenced instance a reach to it. That reach is
 never wider than what the namer's credential already reaches:
 
-- **A key the driver issued is one pool's.** A driver called with one
-  refuses a target in any other pool with `ErrUnauthorized`
-  (`local.acrossPools`'s rule today, on this field).
+- **A key issued for one pool names no other.** A driver whose issued
+  keys reach one pool (`Capabilities.Keys.Scope` is `ScopePool`: the
+  local store's `keyRecord`, which fake issues) refuses a target in any other pool to a caller
+  holding one, with `ErrUnauthorized`. That is `local.acrossPools`'s rule
+  today, on this field.
+- **A key that reaches the target's pool names it.** boxd's issued key is
+  a member key that reaches every machine of its maker in the org
+  (`boxd/keys.go:29-34`, `ScopeOrg`), and boxd's in-machine JWT reaches
+  every machine of its owner (`boxd/DESIGN.md:173-190`). The account's own
+  key reaches every pool. A holder of any of these already execs in every
+  machine a fence could name. discobox's pool agent fences its boxes this
+  way: on boxd with the member key the server issues it
+  (`server/providers/discovm/poolkey.go:388`), and on archil, which issues
+  none, with the provider's key through the pool's proxy
+  (`pool-agent/machines.go:56-70`).
 - **The served server refuses a client's `EgressTo.Pool`** other than the
   client's own, as it refuses a client's `Forward.Pool` today
-  (`served/server.go:224-234`). The embedder sets a target of another pool
-  in its `Options.Create` hook, which the server takes from no client.
-  This is how discobox's archil pool agent fences its boxes.
-- **A credential that reaches every pool of the account** names any
-  target. boxd's in-machine JWT is one: it reaches every machine of its
-  owner (`boxd/DESIGN.md:173-190`), so a boxd pool host already execs in
-  every machine a fence could name.
+  (`served/server.go:224-234`). An embedder that serves a pool its driver
+  sets a target of another pool in its `Options.Create` hook, which the
+  server takes from no client.
 - **The pool URL's credential** is minted by whoever calls `Service` on the
   target, under that caller's own access, as today. Nothing mints a
   credential for a target on a call to the fenced instance.
@@ -246,7 +254,9 @@ that holds §1 stays in each driver, where no caller names it.
   `["none"]`, and that a name on boxd's internal DNS outside the network
   reaches nothing. boxd leaves DNS open under an allowlist
   (`boxd/boxd.go:242`), and whether that holds with `["none"]` is not
-  proven. If the run shows a resolver answering outside names, boxd reports
+  proven. The same run shows that two isolated boxes fenced to one target
+  do not reach each other on its network. If the run shows a resolver
+  answering outside names, or one box reaching another, boxd reports
   no `EgressTo` and cannot host boxes, and the owner decides what happens
   to boxd pools.
 - **daytona** reports no `EgressTo`. A fence needs a host that lasts as
@@ -325,8 +335,8 @@ included (`boxd/DESIGN.md:213`), so a fenced box would reach them.
   - a target destroyed and made again under its name, while the fenced
     instance keeps running, is reached when §5 says for that driver, and
     not before by any path but the new target's;
-  - a caller with an issued key, and a served client, are refused a target
-    of another pool.
+  - a caller holding a key issued for one pool (`ScopePool`), and a
+    served client, are refused a target of another pool.
 - `DESIGN.md`'s proof table loses its rows for the allowlist, close-dns,
   `SetEgress`, forwards, networks, and across-pools, and gains one row: a
   fenced instance reaches its target and nothing else, proven per driver on
@@ -356,9 +366,14 @@ included (`boxd/DESIGN.md:213`), so a fenced box would reach them.
   it. Every discobox box is fenced to an instance of another pool, so a
   driver that resolved only its own could host no box.
 - **Only the embedder names another pool.** The issue proposes it. The
-  pool agent, not the embedder, makes discobox's boxes. A target named by
-  a credential that already reaches the target widens nothing, so the rule
-  is the credential's reach (§4).
+  pool agent, not the embedder, makes discobox's boxes, with boxd's issued
+  member key or archil's provider key. A target named by a credential that
+  already reaches the target widens nothing, so the rule is the
+  credential's reach (§4).
+- **Every issued key names no other pool.** That is local's rule today,
+  and it would refuse discobox's boxd pool agent every box, because its
+  member key is issued. A boxd member key reaches the target's pool
+  anyway.
 - **Track the target by name and provider ID.** A pool machine replaced
   under its name would strand its boxes, as discobox-ai/discobox#2173
   found, and `SetEgress` would have to stay to rebind them. Name-only
@@ -406,8 +421,8 @@ included (`boxd/DESIGN.md:213`), so a fenced box would reach them.
     (`machine.go:1176-1182`). It keeps reading the pool URL for its
     endpoints and for each box.
   - The server stops setting `Networks` on the pool machine
-    (`poolmachine.go:775`), and its archil `Options.Create` hook sets the
-    box's target.
+    (`poolmachine.go:775`). The pool agent names the box's target with the
+    key it holds, as §4 allows on boxd and archil.
   - `fenced` compares `Instance.Egress` with the target.
 - discobox cannot host boxes on boxd until §5's run passes, nor on daytona
   until the owner reopens vm#300.
