@@ -174,6 +174,14 @@
   quiet asks after a reach passed a fence that took effect late, or leaked
   now and then, and a bare handshake under the fence's issuer passed a leak
   behind it (PR #348 review; `TestJudgeFence`).
+- **A stand-in gets the narrow skip field for the check it can't run, never
+  `HostGuest` for one case.** `HostGuest` skips every check a guest of its
+  own would show, so setting it on boxd's fake for the fence probe made
+  `StopKeepsGuest` and `SkipPowerOff` dead, and would have hidden any later
+  `HostGuest` skip; main's `8b5f8c7` had taken it off once already. The
+  probe has `SkipFenceProbe` instead (PR #348 review). `fenceBreaks` checks
+  only the `example.com` form `allowedTarget` picks; any other allowed
+  target is always checked.
 - **`machinetest` never drops a removal's error.** Every VM, cache, and key
   it makes is removed through `remove`, `deleteCache`, or `revoke`, which
   fail the case on an error, and its last cleanup fails on, and removes,

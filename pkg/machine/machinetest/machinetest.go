@@ -51,9 +51,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"net"
 	"net/http"
-	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -139,6 +137,12 @@ type Config struct {
 	// does not stop. The suite skips the check that a start right after a
 	// stop is a new boot, and no other that HostGuest would also skip.
 	StopKeepsGuest string
+	// SkipFenceProbe, when set, says why a fence is not asked from inside
+	// this stand-in's guest, which reaches what this host reaches: a fenced
+	// guest would reach every target, as no fence is between it and them.
+	// The fence is still checked as the driver reports it, and no other check
+	// that HostGuest would also skip is skipped.
+	SkipFenceProbe string
 	// GuestAgent is where the disco-vm agent is in the guest, which the
 	// suite runs as `dial-host` to reach a peer through a forward. Empty
 	// skips that subtest.
@@ -719,6 +723,8 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 		case !holds:
 		case cfg.HostGuest != "":
 			t.Logf("the fence is not asked from inside the guest: %s", cfg.HostGuest)
+		case cfg.SkipFenceProbe != "":
+			t.Logf("the fence is not asked from inside the guest: %s", cfg.SkipFenceProbe)
 		case guestOS != machine.Linux:
 			t.Logf("the fence is not asked from inside a %s guest", guestOS)
 		default:
@@ -2501,41 +2507,6 @@ for r in $(awk '$1 == "nameserver" {print $2}' /etc/resolv.conf) 8.8.8.8 1.1.1.1
 done
 exit $open
 `
-
-// probeResolves are curl --resolve entries, HOST:PORT:ADDR, for each URL's
-// host as this process resolves it (an IPv4 address), for a member that
-// resolves no name. A URL whose host is an address needs none. A host that
-// does not resolve here, or to no IPv4 address, is an error: its probe would
-// fail on the member's missing resolver and pass, proving nothing.
-func probeResolves(ctx context.Context, urls ...string) ([]string, error) {
-	var entries []string
-	for _, raw := range urls {
-		if raw == "" {
-			continue
-		}
-		u, err := url.Parse(raw)
-		if err != nil {
-			return nil, fmt.Errorf("a probe of %q: %w", raw, err)
-		}
-		if net.ParseIP(u.Hostname()) != nil {
-			continue
-		}
-		port := u.Port()
-		if port == "" {
-			port = map[string]string{"http": "80", "https": "443"}[u.Scheme]
-		}
-		addrs, err := net.DefaultResolver.LookupHost(ctx, u.Hostname())
-		if err != nil {
-			return nil, fmt.Errorf("resolve %s, to probe it at: %w", u.Hostname(), err)
-		}
-		i := slices.IndexFunc(addrs, func(a string) bool { ip := net.ParseIP(a); return ip != nil && ip.To4() != nil })
-		if i < 0 {
-			return nil, fmt.Errorf("%s, to be probed at, has no IPv4 address: %v", u.Hostname(), addrs)
-		}
-		entries = append(entries, u.Hostname()+":"+port+":"+addrs[i])
-	}
-	return entries, nil
-}
 
 // removed is c as it judges a URL with its token removed.
 func (c Config) removed() Config {
