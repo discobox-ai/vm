@@ -838,8 +838,27 @@ func (srv *fakeSSH) session(ch ssh.Channel, requests <-chan *ssh.Request) {
 	}
 }
 
-// unquote splits a command line the driver made (commandLine): words each
-// single-quoted, a ' in one written '\”.
+// readEnvLine reads envScript's line from r a byte at a time, leaving the
+// rest for the command, and gives its variables, as envScript gives them to
+// env.
+func readEnvLine(r io.Reader) ([]string, error) {
+	var line []byte
+	b := make([]byte, 1)
+	for {
+		if _, err := io.ReadFull(r, b); err != nil {
+			return nil, fmt.Errorf("no variables line on stdin: %w", err)
+		}
+		if b[0] == '\n' {
+			break
+		}
+		line = append(line, b[0])
+	}
+	return unquote(string(line))
+}
+
+// unquote splits a command line the driver made (commandLine), or
+// envLine's line: words each single-quoted, a ' in one written '\”, and
+// envLine's "$nl" a newline.
 func unquote(line string) ([]string, error) {
 	var words []string
 	for line != "" {
@@ -853,6 +872,9 @@ func unquote(line string) ([]string, error) {
 			case strings.HasPrefix(line, `\'`):
 				word.WriteByte('\'')
 				line = line[2:]
+			case strings.HasPrefix(line, `"$nl"`):
+				word.WriteByte('\n')
+				line = line[len(`"$nl"`):]
 			case line[0] == '\'':
 				end := strings.IndexByte(line[1:], '\'')
 				if end < 0 {
@@ -899,21 +921,16 @@ func (srv *fakeSSH) exec(line string, ch ssh.Channel) int {
 		}
 		return 0
 	}
-	if !isScript(argv, execScript) || len(argv) < 8 {
-		_, _ = fmt.Fprintf(stderr, "the fake runs execScript and killScript alone: %q", argv)
+	if !isScript(argv, execScript) || len(argv) < 9 || argv[7] != envScript {
+		_, _ = fmt.Fprintf(stderr, "the fake runs execScript with envScript, and killScript, alone: %q", argv)
 		return 127
 	}
-	dir, pid, argv := argv[4], argv[6], argv[7:]
-	var env []string
-	if argv[0] == "env" {
-		argv = argv[1:]
-		for len(argv) > 0 && strings.Contains(argv[0], "=") {
-			env = append(env, argv[0])
-			argv = argv[1:]
-		}
-	}
-	if len(argv) == 0 {
-		_, _ = io.WriteString(stderr, "nothing to run")
+	dir, pid, argv := argv[4], argv[6], argv[8:]
+	// envScript's line, read a byte at a time as sh's read does, so the
+	// command's own input is left whole after it.
+	env, err := readEnvLine(ch)
+	if err != nil {
+		_, _ = io.WriteString(stderr, err.Error())
 		return 127
 	}
 	root := srv.s.root

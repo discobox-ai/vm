@@ -23,8 +23,9 @@ import (
 // in the guest (ADR 26-11-03-676), each on a connection of its own that
 // ends with it: a handed-out machine holds no connection between calls
 // (REVIEW.md). Boat's account is not root, so each runs execScript under
-// sudo: as root, in the request's directory, with its variables; another
-// account is sudo's -u. A process is killed as root, by its session's ID
+// sudo: as root, in the request's directory; another account is sudo's -u.
+// The request's variables come on stdin, read after the last sudo
+// (envScript), so that sudo's logged line never holds them. A process is killed as root, by its session's ID
 // (killScript), since sudo forwards no SIGKILL. A copy is tar over such a
 // session (execcopy, ADR 26-12-16-612), and a session drops none of a
 // process's output, so it meets ExactOutput by doing nothing. A shutdown
@@ -33,17 +34,21 @@ import (
 // The scripts the driver runs, with sh, each taking its arguments as $1 on.
 const (
 	// execScript runs its argv after $1 (the directory), $2 (the account,
-	// empty for root) and $3 (the process's pidfile), in that directory,
-	// as that account with its HOME, in a session of its own whose ID it
-	// writes to the pidfile, with its start time, for killScript. The argv
-	// is exec'd, never read as a shell builtin (echo, printf). The pidfile
+	// empty for root), $3 (the process's pidfile) and $4 (envScript), in
+	// that directory, as that account with its HOME, in a session of its
+	// own whose ID it writes to the pidfile, with its start time, for
+	// killScript. The argv runs under envScript, last of all, so the
+	// request's variables are read from stdin by the account that runs it
+	// and never pass through sudo. The argv is exec'd, never read as a
+	// shell builtin (echo, printf). The pidfile
 	// outlives the command, so a child it left running (holding its
 	// output) is killed too; each run removes the pidfiles of sessions
 	// with no process left. A directory
 	// that is not there, or a pidfile's that can't be made, exits 125.
-	execScript = `dir=$1 user=$2 pid=$3
-shift 3
+	execScript = `dir=$1 user=$2 pid=$3 envs=$4
+shift 4
 cd -- "$dir" || exit 125
+set -- sh -c "$envs" sh "$@"
 if [ -n "$user" ]; then set -- sudo -n -H -u "$user" -- "$@"; fi
 mkdir -p -- "${pid%/*}" || exit 125
 for f in "${pid%/*}"/*; do
@@ -71,6 +76,23 @@ read -r sid started <"$f"
 now=$(cut -d" " -f22 "/proc/$sid/stat" 2>/dev/null)
 if [ -z "$now" ] || [ "$now" = "$started" ]; then pkill -KILL -s "$sid"; fi
 rm -f -- "$f"`
+	// envScript runs the argv after it ($1 on) with the request's
+	// variables, which it reads from the first line of stdin (envLine). sh's
+	// read takes a pipe a byte at a time, so the request's own input is left
+	// whole after the line. The line's words, each a quoted K=V, go before
+	// the argv, and env runs them: its options end at "--", before the
+	// variables. env reads every leading word with a "=" as a variable, and
+	// "--" does not end that, so the argv comes after /bin/sh -c 'exec
+	// "$@"' (e), which execs it: a program whose path holds "=" still runs,
+	// never a builtin. Its own variables (nl, e, v) are not exported. A stdin
+	// that ends before the line's newline runs nothing, exit 127, rather
+	// than the command without its variables.
+	envScript = `nl='
+'
+e='exec "$@"'
+IFS= read -r v || { echo "disco-vm: no variables line on stdin" >&2; exit 127; }
+eval "set -- $v"' /bin/sh -c "$e" sh "$@"'
+exec env -- "$@"`
 	infoScript = `uname -m; hostname`
 	// syncScript flushes the guest's writes before a stop.
 	syncScript = `sync`
@@ -86,7 +108,11 @@ const pidDir = "/run/disco-vm"
 // command is the argv a session runs for req, as the account Boat lets in:
 // execScript's under sudo, where that account is not root, which runs
 // req's argv in its directory ("/" when empty), as root or as req.User,
-// with req.Env set by env, its session's ID in pid.
+// its session's ID in pid. req.Env is not on it: sudo writes its command
+// line to the guest's journal (COMMAND=), and each variable it lets
+// through too (ENV=, so --preserve-env is no way round it). The variables
+// come on the session's stdin (envLine), ahead of the request's input, and
+// envScript, the last thing run, reads them there and gives them to env.
 func command(sshUser, pid string, req machine.ExecRequest) []string {
 	dir := req.Dir
 	if dir == "" {
@@ -96,11 +122,19 @@ func command(sshUser, pid string, req machine.ExecRequest) []string {
 	if sshUser != "root" {
 		argv = []string{"sudo", "-n"}
 	}
-	argv = append(argv, "sh", "-c", execScript, "sh", dir, req.User, pid)
-	if len(req.Env) > 0 {
-		argv = append(append(argv, "env"), req.Env...)
-	}
+	argv = append(argv, "sh", "-c", execScript, "sh", dir, req.User, pid, envScript)
 	return append(argv, req.Argv...)
+}
+
+// envLine is the line envScript reads: each of env, a K=V, one quoted word,
+// a newline in it written "$nl" so that the line is one line, and a newline
+// at its end.
+func envLine(env []string) []byte {
+	words := make([]string, len(env))
+	for i, kv := range env {
+		words[i] = strings.ReplaceAll(quote(kv), "\n", `'"$nl"'`)
+	}
+	return []byte(strings.Join(words, " ") + "\n")
 }
 
 // script is the request that runs a script with sh, with args after it as $1
@@ -324,6 +358,12 @@ func (m *guestMachine) start(ctx context.Context, req machine.ExecRequest) (*ssh
 	}
 	p.client = client
 	p.kill = func() error { return m.killProcess(pid) }
+	// envScript's line comes first on stdin, before the request's own
+	// input, which Write sends only once this returns.
+	if _, err := p.stdin.Write(envLine(req.Env)); err != nil {
+		closeErr := p.Close()
+		return nil, fmt.Errorf("boat: the variables of a session on %s: %w", m.name, errors.Join(err, closeErr))
+	}
 	return p, nil
 }
 
