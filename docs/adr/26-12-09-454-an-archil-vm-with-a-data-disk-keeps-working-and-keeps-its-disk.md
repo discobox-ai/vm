@@ -3,7 +3,8 @@
 - **Status**: Accepted (supersedes in part ADR 26-12-09-169: for Archil VMs
   with data disks, its rollout and existing data rules, and its rule that a
   replacement attaches no disk found by name; its refusal of `dataDisk`
-  superseded by 26-12-10-516)
+  superseded by 26-12-10-516; its Upgrade of a VM with a data disk
+  superseded by [26-12-17-654](26-12-17-654-upgrade-is-removed-and-an-archil-vm-with-a-data-disk-keeps-it-until-it-is-destroyed.md))
 - **Date**: 2026-12-09
 
 Accepted with #306.

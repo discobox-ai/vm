@@ -1,6 +1,6 @@
 # 26-12-17-654 — Upgrade is removed, and an Archil VM with a data disk keeps it until it is destroyed
 
-- **Status**: Proposed (would supersede in part, since each has shipped:
+- **Status**: Accepted (supersedes in part:
   26-11-03-782 §§2-4, Upgrade, its interrupted upgrade, and its engine and
   command line, and §5's Upgrade of each driver; 26-11-04-412 §5, the pool
   host upgraded through the underlying driver's Upgrade; 26-11-23-458's
@@ -8,6 +8,8 @@
   that makes the new root and then removes the old; 26-11-28-860 §3, Upgrade
   gated on the VM; and 26-12-09-454, its Upgrade of a VM with a data disk)
 - **Date**: 2026-12-17
+
+Accepted by merging #370, 2026-12-17.
 
 ## Context
 
