@@ -219,19 +219,36 @@ not claim is bare:
 - **archil, docker, and the local drivers** never set it.
 
 It is carried on the wire in `Instance`'s JSON, and `disco-vm inspect`,
-which prints that JSON, shows it. A caller that needs a bare machine reads
-it after the create, as discobox already reads `Instance.Bare`.
+which prints that JSON, shows it. A caller never has to read it to keep a
+fenced machine bare: §5 refuses the fence before any machine is made.
 
-### 5. A fence needs a bare machine
+### 5. A driver holds a fence only where every machine it makes is bare
 
-A boxd driver with `accountInGuest` refuses a create that asks for an
-egress fence, with `ErrUnsupported`, and reports that it holds no fence, so
-the engine and an embedder refuse first. The fence covers only what the
-machine reaches beyond its networks, and a machine that is not isolated is
-on the default network with every other non-isolated machine of the org
-(Context). It may also reach the metadata adapter past the fence. That
-second path is inferred from the adapter answering any process on such a
-machine (`pkg/machine/REVIEW.md`), not shown on boxd.
+A driver that may make a machine reporting `AccountInGuest` reports that it
+holds no egress fence, and refuses a create that asks for one with
+`ErrUnsupported`. The engine and an embedder then refuse first, before any
+machine is made, so no caller has to check `AccountInGuest` after a create
+to keep a box bare. That is the gate discobox's `PoolFencing` keeps today
+with `Capabilities.Bare.Strips()`, moved into each driver's fence
+capability. It covers:
+
+- **boxd with `accountInGuest`.** The fence covers only what the machine
+  reaches beyond its networks, and a machine that is not isolated is on
+  the default network with every other non-isolated machine of the org
+  (Context). It may also reach the metadata adapter past the fence. That
+  second path is inferred from the adapter answering any process on such a
+  machine (`pkg/machine/REVIEW.md`), not shown on boxd.
+- **daytona, until a run clears §4.** It lists `EgressNone` and
+  `EgressAllow` today (`pkg/machine/daytona/daytona.go`, `Capabilities`),
+  and those go. It loses nothing in practice: this lands after ADR
+  26-12-17-180 (§9), whose §7 gives daytona no `EgressTo` until it has a
+  stable host. daytona reports a fence again only once both are proven.
+- **A new driver, until it clears §4**, as #368's Boat driver would be.
+
+A boxd driver with its default configuration, archil, and the local
+drivers make only bare machines, and keep the fences they hold.
+`machinetest` checks the rule: a driver that reports a fence never returns
+an `Instance` with `AccountInGuest` set.
 
 The fence is whichever one the seam has when this lands:
 
@@ -296,8 +313,8 @@ any is still there, this waits.
     restore and refusing a fence) and a run on boxd itself.
   - archil's column keeps its proof from Archil itself.
   - fake, hcs, vz, docker and libkrun are `n/a`, with no account to give.
-  - daytona's column says every machine reports `AccountInGuest`, and is ⬜
-    for a run that would clear it.
+  - daytona's column says every machine reports `AccountInGuest` and a
+    fence is refused, and is ⬜ for a run that would clear it.
 - `pkg/machine/DESIGN.md` drops the bare column of its capability table
   and the `Bare` paragraph. `pkg/machine/boxd/DESIGN.md`,
   `pkg/machine/archil/DESIGN.md`, `pkg/machine/daytona/DESIGN.md`,
@@ -355,6 +372,11 @@ any is still there, this waits.
 - **Refuse an isolated restore under `accountInGuest`.** The machine is
   bare, which is never worse, and it says so. Refusing would only stop a
   committed bare VM from being restored by the other driver of a pool.
+- **The embedder reads `AccountInGuest` after a fenced create, and
+  destroys the machine.** A machine that holds the account would be made,
+  billed and run before anyone looked, and every embedder would have to
+  remember the check. A fence capability the driver withholds refuses it
+  before any machine exists, in disco-vm, for every caller.
 - **Allow a fence with `accountInGuest` and document the gap.** The fence
   says a box reaches one instance and nothing else. A machine on the
   default network reaches every other one there, and the caller would not
@@ -386,7 +408,8 @@ any is still there, this waits.
   `service_test.go`, `service_integration_test.go`) pass nothing, and gain
   the cases of §§2, 3 and 5.
 - **discobox changes with its pin**, at the places named in the Context:
-  - `PoolFencing` stops requiring `Capabilities.Bare.Strips()`, and
+  - `PoolFencing` stops requiring `Capabilities.Bare.Strips()`, since a
+    driver that reports a fence makes only bare machines (§5), and
     `createOptions` stops passing `Bare`.
   - The server's `stripped` check reads `AccountInGuest`, and
     `hostCredential`'s `MachineToken` comes from the server's own driver
@@ -396,5 +419,8 @@ any is still there, this waits.
     the pool machine's bootstrap, as it handles `inMachine`. If it leaked
     there, every box's create would be refused by §5, so the mistake fails
     closed.
-- **#368's Boat driver** sets `AccountInGuest` until proven (§4), and
+- **daytona's fences go until a run clears §4** (§5), which ADR
+  26-12-17-180 §7 already takes from it for boxes.
+- **#368's Boat driver** sets `AccountInGuest` and reports no fence until
+  proven (§§4 and 5), and
   whichever of the two lands second drops its `Bare` handling.
