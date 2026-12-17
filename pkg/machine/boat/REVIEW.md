@@ -50,3 +50,16 @@
   the original's URL. `machinetest` credentialed-url asks a committed VM
   and a copy of it for theirs; a fake that carries tokens to a fork, or a
   driver that copies hosted ports into one, fails there.
+- **Nothing a request carries goes through sudo but its argv.** sudo writes
+  its command line (`COMMAND=`) and each variable it lets through (`ENV=`,
+  `--preserve-env` included) to the guest's journal. A request's variables
+  go on the session's stdin, ahead of its input (`envLine`), and are read
+  after the last `sudo` (`envScript`). A test's stand-in sudo records its
+  environment as well as its arguments (`TestACommandLineRunsInARealShell`).
+  (vm#354 on boxd; boat ran `env K=V` on sudo's line until #368.)
+- **No argv word ever sits where env reads variables.** env takes every
+  leading word with a `=` as a variable, and `--` does not end that, so a
+  program path like `./a=b/t` would never run: env prints the environment
+  and exits 0. `envScript` puts `/bin/sh -c 'exec "$@"'` between env and
+  the argv (TestACommandLineRunsInARealShell runs `./a=b/t`). (A review of
+  #368 found envScript ending in `env -- "$@"`; boxd's has the same shape.)
