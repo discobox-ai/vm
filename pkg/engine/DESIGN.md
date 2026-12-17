@@ -280,8 +280,8 @@ guests: a driver enforces `Capabilities.MaxRunning` across every pool
 ## The workspace stays on the root
 
 Create and run leave workspace placement on the root (ADR 26-12-09-169).
-Nothing replaces a VM's root (ADR 26-12-17-654): a client that wants a new
-one rebuilds the machine in place, or destroys the VM and creates another.
+Nothing replaces a VM's root (ADR 26-12-17-654). A client that wants a new
+root rebuilds the machine in place, or destroys the VM and creates another.
 An archil VM made with a data disk keeps it until it is destroyed, and the
 disk goes with it (ADRs 26-12-09-454 and 26-12-17-654). Before moving another driver's legacy
 disk-backed placement to this lifecycle, export and restore its data to a

@@ -398,11 +398,11 @@ sandbox, which an old URL does not name. Token life stays fixed.
 ## The VM root holds its workspace
 
 Every driver creates VMs and copies without separate data and cache disks
-(ADR 26-12-09-169). No operation replaces a VM's root (ADR 26-12-17-654):
-rebuild on the existing root, or destroy the VM and create another. An
-archil VM made with a data disk is the exception to the root holding the
-workspace: it keeps working with its disk until `Destroy` deletes both (ADRs
-26-12-09-454 and 26-12-17-654). Other legacy disk-backed VMs must
+(ADR 26-12-09-169). No operation replaces a VM's root (ADR 26-12-17-654).
+A caller rebuilds on the existing root, or destroys the VM and creates
+another. An archil VM made with a data disk keeps its workspace on that
+disk, not on its root. It keeps working with the disk until `Destroy`
+deletes both (ADRs 26-12-09-454 and 26-12-17-654). Other legacy disk-backed VMs must
 be exported and migrated before automated lifecycle changes. A disk of a
 reused name is neither attached nor removed by fresh create.
 
