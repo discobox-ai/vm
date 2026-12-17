@@ -3,7 +3,9 @@
 - **Status**: Proposed (supersedes in part 26-11-03-676, its VM as the
   sandbox named for it; §6's VM created from a committed one being stopped
   and started with its data disk mounted, superseded by
-  [26-11-28-860](26-11-28-860-a-new-archil-vm-keeps-its-data-on-its-root-unless-its-driver-is-configured-for-data-disks-and-a-vm-with-one-keeps-it.md))
+  [26-11-28-860](26-11-28-860-a-new-archil-vm-keeps-its-data-on-its-root-unless-its-driver-is-configured-for-data-disks-and-a-vm-with-one-keeps-it.md);
+  §4's upgrade that makes the new root and then removes the old superseded
+  by [26-12-17-654](26-12-17-654-upgrade-is-removed-and-an-archil-vm-with-a-data-disk-keeps-it-until-it-is-destroyed.md))
 - **Date**: 2026-11-24
 
 ## Context

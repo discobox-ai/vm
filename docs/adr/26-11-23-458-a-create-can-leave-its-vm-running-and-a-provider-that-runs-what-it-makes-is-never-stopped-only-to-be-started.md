@@ -1,6 +1,8 @@
 # 26-11-23-458 — A create can leave its VM running, and a provider that runs what it makes is never stopped only to be started
 
-- **Status**: Accepted
+- **Status**: Accepted (its deferred Upgrade that leaves its VM running
+  superseded by
+  [26-12-17-654](26-12-17-654-upgrade-is-removed-and-an-archil-vm-with-a-data-disk-keeps-it-until-it-is-destroyed.md))
 - **Date**: 2026-11-23
 
 Accepted by the owner by merging #220, 2026-11-24.
