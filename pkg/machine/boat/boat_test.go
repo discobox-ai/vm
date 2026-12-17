@@ -194,7 +194,7 @@ func TestCommandLineRoundTrips(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := append([]string{"sudo", "-n", "sh", "-c", execScript, "sh", "/tmp", "ubuntu", "/run/disco-vm/p", "env", "X=a b"}, req.Argv...)
+	want := append([]string{"sudo", "-n", "sh", "-c", execScript, "sh", "/tmp", "ubuntu", "/run/disco-vm/p", envScript}, req.Argv...)
 	if strings.Join(words, "\x00") != strings.Join(want, "\x00") {
 		t.Fatalf("command line %q, want %q", words, want)
 	}

@@ -179,12 +179,20 @@ copy-of-a-copy ones included, and nothing left behind.
   starts refusing past 10 handshakes under way).
 - **Every operation runs as root** through `sudo -n`, as Boat's account
   (`user`) is not root: `execScript` runs the argv in its directory, as
-  root or as `ExecRequest.User` (`sudo -u`), with its variables set by
-  `env`, in a session of its own (`setsid`) whose ID it keeps in a pidfile
-  under `/run/disco-vm`, kept after it ends, so a child it left running
-  (holding its output) is killed with its session even with its leader
-  gone, and removed by a later run once no process is left in its
-  session. The argv is exec'd, never a shell builtin.
+  root or as `ExecRequest.User` (`sudo -u`), in a session of its own
+  (`setsid`) whose ID it keeps in a pidfile under `/run/disco-vm`, kept
+  after it ends, so a child it left running (holding its output) is killed
+  with its session even with its leader gone, and removed by a later run
+  once no process is left in its session. The argv is exec'd, never a
+  shell builtin.
+- **An exec's variables never pass through sudo.** sudo writes its command
+  line (`COMMAND=`) and each variable it lets through (`ENV=`, so
+  `--preserve-env` is no way round it) to the guest's journal. The
+  variables come on the session's stdin, one line of quoted `K=V` words
+  (`envLine`) that `start` writes before the request's own input, and
+  `envScript`, run last, after `sudo -u`, as the account that runs the
+  argv, reads that line a byte at a time and runs `env` with them. A stdin
+  that ends before the line runs nothing, exit 127.
 - **Copies** are tar over these sessions: Boat has no file API that meets
   `Guest`'s copy contract, so `CopyTo` and `CopyFrom` call
   `internal/execcopy` over the driver's own `Exec` (ADR 26-12-16-612). A
