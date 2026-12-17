@@ -73,12 +73,6 @@ type fakeAPI struct {
 	// injected, standing for a stop Archil was seen to take and not carry
 	// out for minutes, where a stop asked later was (vm#295).
 	hangStops int
-	// hangMountedStops is hangStops for sandboxes with mounts alone.
-	hangMountedStops int
-	// refuseMounts answers a start that names mounts 500, a fault injected.
-	refuseMounts bool
-	// refuseCreate answers a create 500, a fault injected.
-	refuseCreate bool
 	// refuseDials is how many process API handshakes to come are answered
 	// refuseDialStatus, as Archil was seen to answer a URL it had just
 	// signed 401 or 404 (vm#345). dials counts the handshakes.
@@ -109,9 +103,6 @@ type fakeAPI struct {
 	// beforeCreate, when set, is called with each sandbox create's body
 	// before the fake makes it, without mu: a test's other create racing it.
 	beforeCreate func(createSandbox)
-	// afterNetwork, when set, is called once the fake has read a sandbox's
-	// policy for an answer, before it is sent, without mu.
-	afterNetwork func()
 	// containers, when set, runs each sandbox as a Docker container, and
 	// its processes in it, rather than on this host (container_test.go).
 	containers *fakeContainers
@@ -435,10 +426,6 @@ func (f *fakeAPI) createSandbox(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.creates = append(f.creates, fields)
-	if f.refuseCreate {
-		fail(w, http.StatusInternalServerError, "", "refused")
-		return
-	}
 	if err := checkLabels(body.Labels); err != nil {
 		fail(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
@@ -566,9 +553,6 @@ func (f *fakeAPI) startSandbox(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case s == nil:
 		return
-	case body.Mounts != nil && f.refuseMounts:
-		fail(w, http.StatusInternalServerError, "", "refused")
-		return
 	case s.status == "running" && body.Mounts == nil:
 		reply(w, http.StatusOK, s.view(), "")
 		return
@@ -601,8 +585,6 @@ func (f *fakeAPI) stopSandbox(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case f.hangStops > 0:
 		f.hangStops--
-	case f.hangMountedStops > 0 && len(s.mounts) > 0:
-		f.hangMountedStops--
 	default:
 		f.halt(s)
 	}
@@ -744,12 +726,6 @@ func (f *fakeAPI) deleteSandbox(w http.ResponseWriter, r *http.Request) {
 }
 
 func (f *fakeAPI) getNetwork(w http.ResponseWriter, r *http.Request) {
-	// Deferred first, so it runs once mu is unlocked.
-	defer func() {
-		if f.afterNetwork != nil {
-			f.afterNetwork()
-		}
-	}()
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if s := f.sandbox(w, r); s != nil {

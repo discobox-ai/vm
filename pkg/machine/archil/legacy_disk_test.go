@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/discobox-ai/vm/internal/fsutil"
 	"github.com/discobox-ai/vm/pkg/machine"
@@ -72,15 +71,6 @@ func exerciseRetainedDisk(t *testing.T, d *Driver) {
 		}
 	}
 	check()
-	// The leftover disk is not this VM's: an upgrade is refused, as for any
-	// root-only VM.
-	if _, err := d.Upgrade(ctx, inst, nil); !errors.Is(err, machine.ErrUnsupported) {
-		t.Fatalf("upgrade of a root-only VM beside a disk of its name: %v", err)
-	}
-	if sb, err := d.sandboxOf(ctx, inst); err != nil || sb.ID != inst.ID {
-		t.Fatalf("after a refused upgrade: %+v, %v", sb, err)
-	}
-	check()
 	m, err := d.Attach(ctx, inst)
 	if err != nil {
 		t.Fatal(err)
@@ -119,7 +109,7 @@ func dataDiskVM(t *testing.T, d *Driver, name string) (machine.Instance, string)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := d.mountOnce(ctx, sb.ID, name, disk); err != nil {
+	if err := mountOnce(ctx, d, sb.ID, name, disk); err != nil {
 		t.Fatal(err)
 	}
 	inst := d.instance(name, sb)
@@ -131,6 +121,23 @@ func dataDiskVM(t *testing.T, d *Driver, name string) (machine.Instance, string)
 		}
 	})
 	return inst, disk
+}
+
+// mountOnce starts a stopped sandbox with the data disk mounted and stops it,
+// as the driver did when it made a VM with a data disk. Archil's fork takes
+// no mounts, and a sandbox keeps those of its last start, so a request that
+// wakes it later finds the disk there.
+func mountOnce(ctx context.Context, d *Driver, id, name, disk string) error {
+	if err := d.api.start(ctx, id, dataMount(disk)); err != nil {
+		return fmt.Errorf("start with the data disk %s: %w", disk, err)
+	}
+	if _, err := d.api.waitFor(ctx, id, "running"); err != nil {
+		return err
+	}
+	if err := newMachine(d.api, id, name).waitReady(ctx); err != nil {
+		return err
+	}
+	return d.stopAndWait(ctx, id)
 }
 
 func fakeDriver(t *testing.T, pool string) (*fakeAPI, *Driver) {
@@ -183,8 +190,8 @@ func wantDisk(t *testing.T, d *Driver, name, disk string) {
 	}
 }
 
-// A VM that has a data disk keeps working with it, keeps it through a new
-// root, and is destroyed with it (ADR 26-12-09-454).
+// A VM that has a data disk keeps working with it, and is destroyed with it
+// (ADRs 26-12-09-454 and 26-12-17-654).
 func TestAVMWithADataDiskKeepsWorking(t *testing.T) {
 	_, d := fakeDriver(t, "p")
 	exerciseDataDiskVM(t, d)
@@ -225,132 +232,12 @@ func exerciseDataDiskVM(t *testing.T, d *Driver) {
 		}
 	}
 
-	source, err := d.Create(ctx, machine.InstanceSpec{Name: name + "-source", Start: &machine.BootOptions{}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = d.Destroy(context.Background(), source) })
-	sm, err := d.Attach(ctx, source)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sh(t, sm, "echo from > root-file")
-	shutdown(t, sm)
-
-	old := inst.ID
-	for _, from := range []*machine.Instance{nil, &source} {
-		upgraded, err := d.Upgrade(ctx, inst, from)
-		if err != nil {
-			t.Fatalf("upgrade from %v: %v", from, err)
-		}
-		if upgraded.ID == old {
-			t.Fatal("the upgrade kept the old root")
-		}
-		old = upgraded.ID
-		wantDisk(t, d, name, disk)
-		sb, err := d.api.sandbox(ctx, upgraded.ID)
-		if err != nil || !stopped(sb) || sb.Labels[labelRootOnly] != "" || len(sb.Mounts) != 1 || sb.Mounts[0].DiskID != disk {
-			t.Fatalf("upgraded sandbox: %+v, %v; want it stopped, with %s mounted and no root-only label", sb, err, disk)
-		}
-		// The Instance from before the upgrade still names the VM.
-		m = startDataDiskVM(t, d, inst, disk)
-		if got := sh(t, m, "cat .discobox/data/file"); got != "kept\n" {
-			t.Fatalf("after an upgrade: %q", got)
-		}
-		if from != nil {
-			if got := sh(t, m, "cat root-file"); got != "from\n" {
-				t.Fatalf("the new root: %q", got)
-			}
-		}
-		shutdown(t, m)
-	}
-
 	if err := d.Destroy(ctx, inst); err != nil {
 		t.Fatal(err)
 	}
 	wantDisk(t, d, name, "")
 	if _, err := d.Instance(ctx, name); !errors.Is(err, machine.ErrNotFound) {
 		t.Fatalf("destroyed VM: %v", err)
-	}
-}
-
-// An upgrade that fails before the old root is deleted leaves the VM as it
-// was; one whose disk won't mount on the new root keeps the root and the disk,
-// and the next start mounts it.
-func TestAFailedUpgradeKeepsTheDataDisk(t *testing.T) {
-	f, d := fakeDriver(t, "p")
-	ctx := t.Context()
-	inst, disk := dataDiskVM(t, d, "dev")
-	set := func(v *bool, to bool) {
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		*v = to
-	}
-	only := func() sandbox {
-		t.Helper()
-		all, err := d.api.sandboxes(ctx, d.filter("dev"))
-		if err != nil || len(all) != 1 {
-			t.Fatalf("sandboxes: %+v, %v", all, err)
-		}
-		wantDisk(t, d, "dev", disk)
-		return all[0]
-	}
-
-	set(&f.refuseCreate, true)
-	if _, err := d.Upgrade(ctx, inst, nil); err == nil {
-		t.Fatal("the upgrade succeeded")
-	}
-	if got := only(); got.ID != inst.ID {
-		t.Fatalf("after a failed upgrade: %s, want %s", got.ID, inst.ID)
-	}
-	set(&f.refuseCreate, false)
-
-	set(&f.refuseMounts, true)
-	if _, err := d.Upgrade(ctx, inst, nil); err == nil {
-		t.Fatal("the upgrade succeeded")
-	}
-	if got := only(); got.ID == inst.ID || !stopped(got) {
-		t.Fatalf("after a failed mount: %+v, want the new root, stopped", got)
-	}
-	set(&f.refuseMounts, false)
-	shutdown(t, startDataDiskVM(t, d, inst, disk))
-}
-
-// An upgrade whose one mounted start will not stop says the VM may still be
-// running with its disk, and asks no third stop.
-func TestAnUpgradeWhoseMountWillNotStopSaysSo(t *testing.T) {
-	f, d := fakeDriver(t, "p")
-	d.stopLimit = time.Second
-	inst, disk := dataDiskVM(t, d, "dev")
-	f.mu.Lock()
-	f.hangMountedStops = 3
-	f.mu.Unlock()
-	t.Cleanup(func() {
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		for _, s := range f.sandboxes {
-			s.status = "stopped"
-		}
-	})
-	_, err := d.Upgrade(t.Context(), inst, nil)
-	if !errors.Is(err, errNotStopped) || !strings.Contains(err.Error(), "may still be running") {
-		t.Fatalf("upgrade: %v", err)
-	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.hangMountedStops != 1 {
-		t.Fatalf("stops asked: %d, want 2", 3-f.hangMountedStops)
-	}
-	mounted := 0
-	for _, s := range f.sandboxes {
-		for _, m := range s.mounts {
-			if m.DiskID == disk && s.status == "running" {
-				mounted++
-			}
-		}
-	}
-	if mounted != 1 {
-		t.Fatalf("running sandboxes mounting %s: %d", disk, mounted)
 	}
 }
 
@@ -416,138 +303,6 @@ func TestARefusedDestroyKeepsTheDataDisk(t *testing.T) {
 	wantDisk(t, d, "dev", disk)
 }
 
-// Of two upgrades of a VM at once, the one whose new root is not the VM
-// leaves it without mounting the disk, and the next upgrade removes it.
-func TestAnUpgradeThatRacesGivesWay(t *testing.T) {
-	f, d := fakeDriver(t, "p")
-	ctx := t.Context()
-	inst, disk := dataDiskVM(t, d, "dev")
-	var won machine.Instance
-	var wonErr error
-	f.beforeCreate = func(createSandbox) {
-		// The whole other upgrade runs between this one's checks and
-		// its create.
-		f.beforeCreate = nil
-		won, wonErr = d.Upgrade(ctx, inst, nil)
-	}
-	_, err := d.Upgrade(ctx, inst, nil)
-	if wonErr != nil {
-		t.Fatalf("the other upgrade: %v", wonErr)
-	}
-	if err == nil || !strings.Contains(err.Error(), "at the same time") {
-		t.Fatalf("the upgrade that lost: %v", err)
-	}
-	all, err := d.api.sandboxes(ctx, d.filter("dev"))
-	if err != nil || len(all) != 2 || d.vms(all)["dev"].ID != won.ID {
-		t.Fatalf("sandboxes after a race: %+v, %v; want %s the VM beside one left", all, err, won.ID)
-	}
-	for _, sb := range all {
-		if sb.ID != won.ID && (len(sb.Mounts) != 0 || !stopped(sb)) {
-			t.Fatalf("the root left: %+v, want it stopped, with no mount", sb)
-		}
-	}
-	next, err := d.Upgrade(ctx, won, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	all, err = d.api.sandboxes(ctx, d.filter("dev"))
-	if err != nil || len(all) != 1 || all[0].ID != next.ID {
-		t.Fatalf("sandboxes after the next upgrade: %+v, %v; want %s alone", all, err, next.ID)
-	}
-	wantDisk(t, d, "dev", disk)
-}
-
-// A failed upgrade whose new root is the VM's only sandbox, another upgrade
-// having removed the rest, keeps it, so the disk is still the VM's. One
-// whose disk is gone too, as a destroy leaves it, is removed.
-func TestAFailedUpgradeKeepsTheVMsLastSandbox(t *testing.T) {
-	for _, destroyed := range []bool{false, true} {
-		t.Run(fmt.Sprintf("destroyed=%t", destroyed), func(t *testing.T) {
-			f, d := fakeDriver(t, "p")
-			inst, disk := dataDiskVM(t, d, "dev")
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			f.beforeCreate = func(createSandbox) {
-				f.beforeCreate = nil
-				if err := d.removeSandbox(t.Context(), sandbox{ID: inst.ID, Name: d.sandboxName("dev")}); err != nil {
-					t.Error(err)
-				}
-				if destroyed {
-					if err := d.api.deleteDisk(t.Context(), disk); err != nil {
-						t.Error(err)
-					}
-				}
-				// This upgrade fails once its new root is made.
-				f.afterNetwork = func() {
-					f.afterNetwork = nil
-					cancel()
-				}
-			}
-			_, err := d.Upgrade(ctx, inst, nil)
-			if err == nil {
-				t.Fatal("the upgrade succeeded")
-			}
-			all, listErr := d.api.sandboxes(t.Context(), d.filter("dev"))
-			if listErr != nil {
-				t.Fatal(listErr)
-			}
-			if strings.Contains(err.Error(), "left as it was") {
-				t.Fatalf("an upgrade of a VM whose old root is gone says it is as it was: %v", err)
-			}
-			if destroyed {
-				if len(all) != 0 {
-					t.Fatalf("sandboxes of a destroyed VM: %+v", all)
-				}
-				return
-			}
-			if len(all) != 1 || !stopped(all[0]) || !strings.Contains(err.Error(), "is kept as the VM") {
-				t.Fatalf("after %v: %+v, want the new root kept, stopped", err, all)
-			}
-			wantDisk(t, d, "dev", disk)
-			vm, err := d.Instance(t.Context(), "dev")
-			if err != nil {
-				t.Fatal(err)
-			}
-			next, err := d.Upgrade(t.Context(), vm, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			shutdown(t, startDataDiskVM(t, d, next, disk))
-		})
-	}
-}
-
-// An upgrade that listed another's new root as a leftover does not remove it
-// once the other has deleted the old one: it is the VM by then.
-func TestAnUpgradeLeavesAnothersNewRoot(t *testing.T) {
-	f, d := fakeDriver(t, "p")
-	ctx := t.Context()
-	inst, disk := dataDiskVM(t, d, "dev")
-	// The other upgrade's new root, made and not yet the VM.
-	labels := d.labels(machine.InstanceSpec{Name: "dev"})
-	delete(labels, labelRootOnly)
-	labels[labelReplaces] = inst.ID
-	other, _, err := d.makeSandbox(ctx, machine.InstanceSpec{Name: "dev"}, d.upgradeName("dev"), labels, nil, false, &made{d: d})
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.afterNetwork = func() {
-		// The other deletes the old root once this upgrade has listed.
-		f.afterNetwork = nil
-		if err := d.removeSandbox(ctx, sandbox{ID: inst.ID, Name: d.sandboxName("dev")}); err != nil {
-			t.Error(err)
-		}
-	}
-	if _, err := d.Upgrade(ctx, inst, nil); err == nil || !strings.Contains(err.Error(), "at the same time") {
-		t.Fatalf("upgrade: %v", err)
-	}
-	all, err := d.api.sandboxes(ctx, d.filter("dev"))
-	if err != nil || len(all) != 1 || all[0].ID != other.ID {
-		t.Fatalf("sandboxes: %+v, %v; want %s alone", all, err, other.ID)
-	}
-	wantDisk(t, d, "dev", disk)
-}
-
 // A disk with no sandbox left is nothing to say a VM had, and is kept.
 func TestDestroyKeepsADiskWithNoSandbox(t *testing.T) {
 	_, d := fakeDriver(t, "p")
@@ -582,116 +337,46 @@ func TestAVMThatLostItsDataDiskIsNotStarted(t *testing.T) {
 	}
 }
 
-// A failed upgrade whose old root another process deleted removes its new root
-// when the VM has another sandbox, keeps it, fenced and stopped, when the VM
-// can't be read, and removes it when a destroy takes the disk meanwhile.
-func TestAFailedUpgradeKeepsOrDropsItsRootByWhatTheVMHasLeft(t *testing.T) {
-	for _, tc := range []string{"another sandbox", "unreadable", "disk taken"} {
-		t.Run(tc, func(t *testing.T) {
-			f, d := fakeDriver(t, "p")
-			inst, disk := dataDiskVM(t, d, "dev")
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			var other sandbox
-			failList := false
-			next := d.api.http.Transport
-			d.api.http.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
-				if failList && r.Method == http.MethodGet && r.URL.Path == "/api/sandboxes" {
-					return nil, errors.New("listing refused")
-				}
-				return next.RoundTrip(r)
-			})
-			f.beforeCreate = func(createSandbox) {
-				f.beforeCreate = nil
-				if err := d.removeSandbox(t.Context(), sandbox{ID: inst.ID, Name: d.sandboxName("dev")}); err != nil {
-					t.Error(err)
-				}
-				switch tc {
-				case "another sandbox":
-					labels := d.labels(machine.InstanceSpec{Name: "dev"})
-					delete(labels, labelRootOnly)
-					labels[labelReplaces] = inst.ID
-					var err error
-					if other, _, err = d.makeSandbox(t.Context(), machine.InstanceSpec{Name: "dev"}, d.upgradeName("dev"), labels, nil, false, &made{d: d}); err != nil {
-						t.Error(err)
-					}
-				case "unreadable":
-					failList = true
-				}
-				// This upgrade fails once its new root is made.
-				f.afterNetwork = func() {
-					f.afterNetwork = nil
-					cancel()
-					if tc == "disk taken" {
-						// The next policy read is the kept root's fence.
-						f.afterNetwork = func() {
-							f.afterNetwork = nil
-							if err := d.api.deleteDisk(t.Context(), disk); err != nil {
-								t.Error(err)
-							}
-						}
-					}
-				}
-			}
-			_, err := d.Upgrade(ctx, inst, nil)
-			if err == nil {
-				t.Fatal("the upgrade succeeded")
-			}
-			failList = false
-			all, listErr := d.api.sandboxes(t.Context(), d.filter("dev"))
-			if listErr != nil {
-				t.Fatal(listErr)
-			}
-			switch tc {
-			case "another sandbox":
-				if len(all) != 1 || all[0].ID != other.ID {
-					t.Fatalf("after %v: %+v, want %s alone", err, all, other.ID)
-				}
-				wantDisk(t, d, "dev", disk)
-			case "unreadable":
-				if len(all) != 1 || !stopped(all[0]) || !strings.Contains(err.Error(), "could not be read") {
-					t.Fatalf("after %v: %+v, want the new root kept, stopped", err, all)
-				}
-				wantDisk(t, d, "dev", disk)
-			case "disk taken":
-				if len(all) != 0 {
-					t.Fatalf("after %v: %+v, want no sandbox of a VM with no disk", err, all)
-				}
-			}
-		})
-	}
-}
+// An upgrade an older release stopped after it deleted the old root, and
+// before it mounted the disk on the new one, left a sandbox without the
+// root-only label, labeled as replacing the deleted one: that sandbox is the
+// VM, an Instance from before the upgrade still names it, its start mounts
+// the disk with the workspace on it, and its destroy deletes the disk (ADR
+// 26-12-17-654 §4).
+func TestAnUpgradesNewRootLeftWithoutItsDiskMountsItAtStart(t *testing.T) {
+	_, d := fakeDriver(t, "p")
+	ctx := t.Context()
+	inst, disk := dataDiskVM(t, d, "dev")
+	m := startDataDiskVM(t, d, inst, disk)
+	sh(t, m, "echo kept > .discobox/data/file")
+	shutdown(t, m)
 
-// A kept root whose stop was taken and not carried out says it may still be
-// running.
-func TestAKeptRootThatWillNotStopSaysSo(t *testing.T) {
-	f, d := fakeDriver(t, "p")
-	d.stopLimit = time.Second
-	inst, _ := dataDiskVM(t, d, "dev")
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	f.beforeCreate = func(createSandbox) {
-		f.beforeCreate = nil
-		if err := d.removeSandbox(t.Context(), sandbox{ID: inst.ID, Name: d.sandboxName("dev")}); err != nil {
-			t.Error(err)
-		}
-		f.afterNetwork = func() {
-			f.afterNetwork = nil
-			f.mu.Lock()
-			f.hangStops = 3
-			f.mu.Unlock()
-			cancel()
-		}
+	// The end state that upgrade left: the old root deleted, and the new
+	// one made as the driver made it then, with systemd registered.
+	if err := d.removeSandbox(ctx, sandbox{ID: inst.ID, Name: d.sandboxName("dev")}); err != nil {
+		t.Fatal(err)
 	}
-	t.Cleanup(func() {
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		for _, s := range f.sandboxes {
-			s.status = "stopped"
-		}
-	})
-	_, err := d.Upgrade(ctx, inst, nil)
-	if err == nil || !strings.Contains(err.Error(), "may still be running: stop it") {
-		t.Fatalf("upgrade: %v", err)
+	spec := machine.InstanceSpec{Name: "dev"}
+	labels := d.labels(spec)
+	delete(labels, labelRootOnly)
+	labels[labelReplaces] = inst.ID
+	root, _, err := d.makeSandbox(ctx, spec, d.upgradeLeftover("dev"), labels, nil, false, &made{d: d})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := d.Instance(ctx, "dev"); err != nil || got.ID != root.ID {
+		t.Fatalf("the VM: %+v, %v; want %s", got, err, root.ID)
+	}
+	m = startDataDiskVM(t, d, inst, disk)
+	if got := sh(t, m, "cat .discobox/data/file"); got != "kept\n" {
+		t.Fatalf("the workspace on the new root: %q", got)
+	}
+	shutdown(t, m)
+	if err := d.Destroy(ctx, inst); err != nil {
+		t.Fatal(err)
+	}
+	wantDisk(t, d, "dev", "")
+	if all, err := d.api.sandboxes(ctx, d.filter("dev")); err != nil || len(all) != 0 {
+		t.Fatalf("sandboxes after a destroy: %+v, %v", all, err)
 	}
 }

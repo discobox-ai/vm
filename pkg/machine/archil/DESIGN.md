@@ -25,9 +25,10 @@ nothing on the host, and the guest runs systemd (ADR 26-11-20-447):
   source's, so a fork is always given its own. The guest sees none of them
   (seen 2026-11-21: not in its environment, its kernel command line, or its
   disk). The ingress mark stays in the network policy.
-- **One sandbox is each VM** (`vms`, ADR 26-11-24-905 §3): an upgrade's new
-  sandbox is labeled `ai.discobox.vm.replaces` with the old one's ID, and is
-  not the VM while that one lives; of the rest, the oldest is, then the
+- **One sandbox is each VM** (`vms`, ADR 26-11-24-905 §3): a new sandbox an
+  older release's upgrade made is labeled `ai.discobox.vm.replaces` with the
+  old one's ID, and is not the VM while that one lives (ADR 26-12-17-654
+  §4: nothing makes one now, and what one left stays readable); of the rest, the oldest is, then the
   lowest ID. A create names its sandbox `dvm-<pool>--<name>`, so Archil
   refuses most races (`sandbox_name_conflict`, `machine.ErrExists`), and one
   that finds an older sandbox of the VM once its own is made removes its own
@@ -36,26 +37,18 @@ nothing on the host, and the guest runs systemd (ADR 26-11-20-447):
 - **A new VM keeps its workspace on its root** (ADR 26-12-09-169). A fresh
   create or fork labels its sandbox root-only. No create mounts or deletes
   a disk found by name.
-- **A VM that has a data disk keeps it** (ADR 26-12-09-454): the VM's
-  sandbox lacks the root-only label and the disk
-  `dvm-<pool>--<name>--data` exists. Each cold start mounts it at
-  `/.discobox/data`, and Service, SetEgress and the guest's operations are as
-  any VM's. Destroy deletes it after the sandboxes,
-  so a destroy refused for forks keeps it, and with no sandbox left it is
-  kept. Upgrade makes the new sandbox, without the root-only label, deletes
-  the old one, and only then starts the new one once with the disk mounted (a
-  fork takes no mounts, and a request that wakes a sandbox finds those of its
-  last start). A sandbox an interrupted upgrade left behind so never holds the
-  disk beside the VM. A mount that fails there is an Upgrade that errors with
-  the root already replaced: the disk is kept, and until a cold start or
-  another Upgrade mounts it, a request that wakes the sandbox finds none.
-  Upgrades of one VM are not serialized, so two racing are handled as best
-  they can be: the one whose new sandbox is not the VM leaves it, unmounted,
-  for the next upgrade or destroy, and a failed one keeps its new sandbox,
-  fenced and stopped, if the VM has no other. Once Destroy has deleted the
-  VM's sandbox it deletes the disk though its caller gives up, since no retry
-  would find it.
-  Commit and being the source of a VM or a root are refused. A sandbox that records a mount and has lost its disk is not cold
+- **A VM that has a data disk keeps it until it is destroyed** (ADRs
+  26-12-09-454 and 26-12-17-654): the VM's sandbox lacks the root-only label
+  and the disk `dvm-<pool>--<name>--data` exists. Each cold start mounts it
+  at `/.discobox/data`, and Service, SetEgress and the guest's operations
+  are as any VM's. Nothing gives it a new root. An older release's upgrade
+  stopped after it deleted the old root left a new sandbox without the
+  root-only label and without the mount; it is the VM, and its next cold
+  start mounts the disk (`startMounts`). Destroy deletes the disk after the
+  sandboxes, so a destroy refused for forks keeps it, and with no sandbox
+  left it is kept. Once Destroy has deleted the VM's sandbox it deletes the
+  disk though its caller gives up, since no retry would find it.
+  Commit and being the source of a VM are refused. A sandbox that records a mount and has lost its disk is not cold
   started. The `dataDisk` setting of a configuration made before is retired (ADR 26-12-10-516):
   accepted, and ignored.
 - **A fresh VM** is a sandbox of `Config.Base`, an OCI image, or of
@@ -168,7 +161,7 @@ nothing on the host, and the guest runs systemd (ADR 26-11-20-447):
   mounted (Archil's client sends writes about once a second and loses those
   unsent when the machine stops). A flush that fails fails `Shutdown` and
   asks no stop, and the engine's fallback is `Kill`, which flushes no data
-  volume; the driver's own stops (Create's, Upgrade's, Destroy's, a start's
+  volume; the driver's own stops (Create's, Destroy's, a start's
   whose systemd was not launched) flush it where it is mounted and stop the sandbox
   whether or not the guest answered, within `haltLimit`. A VM registered
   before this keeps its service's old argv, since only Create registers:
@@ -183,7 +176,7 @@ nothing on the host, and the guest runs systemd (ADR 26-11-20-447):
   been seen; the fake injects one (`refuseStop`). Every wait has a limit, `waitLimit` (10 min):
   the driver's own through `waitFor`, and `Kill`'s on its watcher, since the
   engine may kill with no deadline of its own. The driver's own stops
-  (`stopAndWait`: Create's, Upgrade's, Destroy's, a start's, an undo's) are
+  (`stopAndWait`: Create's, Destroy's, a start's, an undo's) are
   bounded by `stopLimit` (1 min) instead, twice: Archil's stop mostly ends
   in seconds, but was seen to take a minute (2026-12-09), and once to be
   taken and not carried out for minutes, where a stop asked later was
@@ -261,19 +254,19 @@ nothing on the host, and the guest runs systemd (ADR 26-11-20-447):
     `ID` is `<sandbox>:<token>`, and `RevokeCredential` deletes that token
     alone, on the VM's sandbox. A sandbox that is not the pool's is
     refused; one gone is nothing to do.
-  - **A token never outlives its machine:** Destroy, Commit, and Upgrade
+  - **A token never outlives its machine:** Destroy and Commit
     revoke the sandbox's tokens before they delete or freeze it, and a fork's
     are revoked at Create (and by a failed Create's undo), since Archil documents
     neither that a delete revokes them nor that a fork copies none (it was
     seen to do both, 2026-11-18). Archil
     shows a sandbox's forks only by refusing its delete, and lists no tokens
     of a sandbox deleted, so the revoke comes first (ADR 26-11-17-311 §4): a
-    destroy or upgrade refused for forks leaves the VM as it was but for its
+    destroy refused for forks leaves the VM as it was but for its
     tokens, which their holders renew with `Service`. Stop revokes nothing: a holder's
     request starts the VM, as Archil does.
   - **Ingress off is a mark in the network policy:** the denied address
-    `ingressOff` (TEST-NET-1). It is read back with the fence, kept across
-    an upgrade, set or cleared on a fork
+    `ingressOff` (TEST-NET-1). It is read back with the fence, set or cleared
+    on a fork
     as the spec asks, and changes no traffic; an address, not a name,
     since any domain rule has Archil terminate the guest's TLS on 443.
   - **The hosts Archil adds for a mount are its own:** a fenced

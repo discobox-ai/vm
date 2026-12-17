@@ -178,10 +178,10 @@ file fails is removed, so `run` leaves a running VM or none (ADR
 
 `Engine.Commit` (`commit VM`) freezes a stopped VM under its name: its root is what VMs are created from. A
 running VM is refused. On a driver that does not report
-`Capabilities.Commit` (ADR 26-11-03-868), the engine refuses `Commit`, a
-`From`, and an upgrade's `--from` with an error wrapping `machine.ErrUnsupported` that names the
+`Capabilities.Commit` (ADR 26-11-03-868), the engine refuses `Commit` and
+a `From` with an error wrapping `machine.ErrUnsupported` that names the
 driver, before it asks the driver, as it refuses `Bare`, `Networks`, and `Egress`; so
-do `commit`, and `--from` on `create`, `run`, and `upgrade`. A caller there makes every
+do `commit`, and `--from` on `create` and `run`. A caller there makes every
 VM fresh, and `info` reports `"commit": false` up front. To change a committed VM, create a VM from it, change
 that, and commit it under a new name; versions are names (`app-v1`,
 `app-v2`), and a caller that wants a "current" one keeps its own pointer.
@@ -245,13 +245,11 @@ is longer than that.
 
 **Only the embedder reaches across pools** (discobox's ADR 26-11-11-963
 §§3, 5, 9). The program that embeds the engine sets two fields on each
-`Engine` it opens, and no `CreateOptions` or `UpgradeOptions` carries
-either, so a request a pool makes sets neither, and every name it gives is
-its pool's. A pool's engine on a served driver's client is the pool's own,
-so the embedder sets both in the served `Options.Create` hook instead,
-which the server refuses to take from the client: on a create, since
-served has no upgrade hook yet, and an upgrade there with no `From` is to
-the driver's base ([pkg/machine/served](../machine/served/DESIGN.md)):
+`Engine` it opens, and `CreateOptions` carries neither, so a request a
+pool makes sets neither, and every name it gives is its pool's. A pool's
+engine on a served driver's client is the pool's own, so the embedder sets
+both in the served `Options.Create` hook instead, which the server refuses
+to take from the client ([pkg/machine/served](../machine/served/DESIGN.md)):
 
 - `Engine.Forwards`, served on every VM `Create` makes: discobox's one
   forward from a sandbox to its pool machine's service port, whose
@@ -260,8 +258,7 @@ the driver's base ([pkg/machine/served](../machine/served/DESIGN.md)):
   the peer: a forward from a VM running code its embedder does not trust
   goes to the service port alone, which is the embedder's to hold to.
 - `Engine.From`, a committed VM the embedder found with an engine on its
-  pool, which may be another: what a VM created with no `From`, or upgraded
-  with none, is a copy of, in place of the driver's base; discobox's darwin
+  pool, which may be another: what a VM created with no `From` is a copy of, in place of the driver's base; discobox's darwin
   base VM, in a scope of its own.
 
 Another pool needs a driver that lists `Capabilities.AcrossPools`; the
@@ -283,9 +280,10 @@ guests: a driver enforces `Capabilities.MaxRunning` across every pool
 ## The workspace stays on the root
 
 Create and run leave workspace placement on the root (ADR 26-12-09-169).
-The driver refuses root replacement through `Upgrade`; a client can
-rebuild in place. An archil VM made with a data disk keeps it and can be
-upgraded (ADR 26-12-09-454). Before moving another driver's legacy
+Nothing replaces a VM's root (ADR 26-12-17-654): a client that wants a new
+one rebuilds the machine in place, or destroys the VM and creates another.
+An archil VM made with a data disk keeps it until it is destroyed, and the
+disk goes with it (ADRs 26-12-09-454 and 26-12-17-654). Before moving another driver's legacy
 disk-backed placement to this lifecycle, export and restore its data to a
 root-backed VM.
 

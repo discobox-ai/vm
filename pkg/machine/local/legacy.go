@@ -1,7 +1,6 @@
 package local
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -22,26 +21,6 @@ func (d *Driver) whole(rec instanceRecord) error {
 		return fmt.Errorf("instance %s is an install that was interrupted, and no VM; remove it and install again", rec.Name)
 	}
 	return d.requireRoot(rec)
-}
-
-// Upgrade refuses to replace the root that holds the VM's workspace.
-func (d *Driver) Upgrade(ctx context.Context, inst machine.Instance, from *machine.Instance) (machine.Instance, error) {
-	if err := d.authorizeInstance(ctx, inst); err != nil {
-		return machine.Instance{}, err
-	}
-	// Without Commit, an upgrade from a committed VM is refused before
-	// the VM is looked up, as Commit and a copy are (Capabilities.Commit).
-	if from != nil && !d.hv.Capabilities().Commit {
-		return machine.Instance{}, fmt.Errorf("%s cannot upgrade a VM from a committed one: %w", d.Name(), machine.ErrUnsupported)
-	}
-	rec, err := d.readPool(inst.ID)
-	if err == nil {
-		err = d.whole(rec)
-	}
-	if err != nil {
-		return machine.Instance{}, err
-	}
-	return machine.Instance{}, fmt.Errorf("%s: replacing the root would discard the workspace; rebuild it in place: %w", d.Name(), machine.ErrUnsupported)
 }
 
 func (d *Driver) requireRoot(rec instanceRecord) error {

@@ -29,8 +29,7 @@ func testDriver(pool string) *Driver {
 }
 
 // A VM's data volume is named for it, and a disk of another pool, or not a
-// VM's, is none; an upgrade's sandbox fits Archil's limit and is never a
-// name a create gives a VM's sandbox.
+// VM's, is none.
 func TestNames(t *testing.T) {
 	d := testDriver("p1")
 	for _, name := range []string{"dev", "a-b-c"} {
@@ -46,22 +45,11 @@ func TestNames(t *testing.T) {
 			t.Errorf("disk %s read as VM %q's data volume", dk, got)
 		}
 	}
-	long := strings.Repeat("x", maxSandboxName-len(d.sandboxName("")))
-	for _, name := range []string{"dev", long} {
-		up := d.upgradeName(name)
-		rest, ok := strings.CutPrefix(up, d.prefix())
-		if len(up) > maxSandboxName || !ok || !strings.Contains(rest, "--") || machine.ValidateName(rest) == nil {
-			t.Errorf("upgradeName(%s) = %q: want at most %d characters, under the pool's prefix, and no VM's sandbox name", name, up, maxSandboxName)
-		}
-		if up == d.upgradeName(name) {
-			t.Errorf("upgradeName(%s) gave %q twice", name, up)
-		}
-	}
 }
 
-// One sandbox is each VM (ADR 26-11-24-905 §3): an upgrade's new sandbox is
-// not while the one it replaces lives, and is once it is gone; of two that
-// both carry a VM's labels, the oldest is, then the lowest ID; a sandbox of
+// One sandbox is each VM (ADR 26-11-24-905 §3): a new sandbox an older
+// release's upgrade made is not while the one it replaces lives, and is once
+// it is gone; of two that both carry a VM's labels, the oldest is, then the lowest ID; a sandbox of
 // another pool, being deleted, or with no VM name is none.
 func TestVMs(t *testing.T) {
 	d := testDriver("p")

@@ -142,7 +142,6 @@ guests share it.
 | `Machine.Kill` | SIGKILL to the container. |
 | `Machine` guest operations | the agent (`guest.Client`), each connection a docker exec of `disco-vm pipe unix:/run/disco-vm-relay/guest/run/disco-vm/agent.sock`, on the container's side. |
 | volumes | The workspace is part of the root. Legacy volumes must be migrated. |
-| `Upgrade` | Refused with `ErrUnsupported`, since a root replacement would discard the workspace. |
 | `Commit` | refuse a running container; empty its `/etc/machine-id`, so every VM created from it makes its own, `docker commit` it as `disco-vm-vm:<pool>--<name>`, then remove the container as `Destroy` does. `docker commit` never holds a bind mount. |
 | `Destroy` | Removes the container or committed image and cleans up unused base images. Legacy volume-backed VMs must be migrated before removal. |
 

@@ -13,8 +13,7 @@ import (
 // An install records the release its media resolved to (vm#6, discobox ADR
 // 26-10-09-106 §5), and an embedder reads it from the engine: on the
 // committed VM, found again later, on every VM created from it, on what that
-// one commits, and on a VM upgraded to it; a fresh VM has none, nor does a
-// VM upgraded to a fresh root.
+// one commits; a fresh VM has none.
 func TestInstallRecordsItsRelease(t *testing.T) {
 	ctx := context.Background()
 	driver, err := local.New(machine.Config{Dir: t.TempDir()}, &fake.Hypervisor{BaseName: "stock"})

@@ -120,7 +120,7 @@ func TestResumeThatCannotTellItsServiceStops(t *testing.T) {
 	}
 }
 
-// A paused instance is not stopped: Commit, Upgrade, and SaveCache refuse
+// A paused instance is not stopped: Commit refuses
 // it, saying it is paused, and leave it paused; Remove with force stops it
 // and removes it (vm ADR 26-11-21-438 §§6, 8).
 func TestPausedIsRefusedWhatNeedsItStopped(t *testing.T) {
@@ -150,8 +150,6 @@ func TestPausedIsRefusedWhatNeedsItStopped(t *testing.T) {
 	}
 	_, err = e.Commit(ctx, inst)
 	refused("commit", err)
-	_, err = e.Upgrade(ctx, inst.Name, engine.UpgradeOptions{From: "app"})
-	refused("upgrade", err)
 	if err := e.Remove(ctx, inst, true); err != nil {
 		t.Fatalf("remove a paused instance with force: %v", err)
 	}

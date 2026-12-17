@@ -148,9 +148,9 @@ type instanceRecord struct {
 	// that withholds it (urlCapabilities): its shim still serves the
 	// service, at the pool's URL, and Service gives no ingress URL.
 	NoIngress bool `json:"noIngress,omitempty"`
-	// Upgrading is the root an unfinished upgrade gives the VM, written
-	// before the upgrade touches a disk and dropped once it is done. While
-	// it is set the VM does not boot or commit (Upgrade).
+	// Upgrading is the root an unfinished upgrade gave the VM, as an older
+	// release wrote it; none is written now. While it is set the VM does not
+	// boot or commit (whole).
 	LegacyData  json.RawMessage `json:"data,omitempty"`
 	LegacyCache json.RawMessage `json:"cache,omitempty"`
 	Upgrading   *upgradeTarget  `json:"upgrading,omitempty"`
@@ -789,7 +789,7 @@ func (d *Driver) inUse(committed instanceRecord) error {
 		case rec.FromID == committed.ID:
 			return fmt.Errorf("instance %s: %s was created from it, and its disk differences over this one's; remove that one first: %w", committed.Name, rec.Name, machine.ErrInUse)
 		case rec.Upgrading != nil && rec.Upgrading.FromID == committed.ID:
-			return fmt.Errorf("instance %s: %s is being upgraded to a copy of it; finish or remove that one first: %w", committed.Name, rec.Name, machine.ErrInUse)
+			return fmt.Errorf("instance %s: %s is an upgrade to a copy of it that an older release left unfinished; remove that one first: %w", committed.Name, rec.Name, machine.ErrInUse)
 		}
 	}
 	return nil

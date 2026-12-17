@@ -756,12 +756,6 @@ func (d *Driver) Attach(ctx context.Context, inst machine.Instance) (machine.Mac
 	}
 }
 
-// Upgrade is not offered: boxd attaches no disk but a machine's root, so
-// replacing its root would discard the workspace.
-func (*Driver) Upgrade(context.Context, machine.Instance, *machine.Instance) (machine.Instance, error) {
-	return machine.Instance{}, fmt.Errorf("boxd: replacing the root would discard the workspace; rebuild it in place: %w", machine.ErrUnsupported)
-}
-
 // Commit boots the stopped VM from its disk, snapshots it under its name,
 // and deletes the machine: a boxd snapshot can only be taken of a running
 // machine. The snapshot's disk is the one the guest flushed at its last

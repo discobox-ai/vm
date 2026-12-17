@@ -228,17 +228,6 @@ func (d *Driver) Commit(ctx context.Context, inst machine.Instance) (machine.Ins
 	return committed, d.call(ctx, http.MethodPost, vmPath(inst.Name, "/commit"), nil, &committed)
 }
 
-// Upgrade gives the stopped VM a new root on the server, from the committed
-// VM from names, which the server finds in its pool.
-func (d *Driver) Upgrade(ctx context.Context, inst machine.Instance, from *machine.Instance) (machine.Instance, error) {
-	var req upgradeRequest
-	if from != nil {
-		req.From, req.FromPool = from.Name, from.Pool
-	}
-	var upgraded machine.Instance
-	return upgraded, d.call(ctx, http.MethodPost, vmPath(inst.Name, "/upgrade"), req, &upgraded)
-}
-
 // Listen is the served driver's, which OpStart allows, since a start
 // writes it to the guest.
 func (d *Driver) Listen(ctx context.Context, inst machine.Instance) (string, error) {

@@ -40,7 +40,6 @@
 //	POST   /v1/vms/{name}/kill      Machine.Kill
 //	POST   /v1/vms/{name}/pause     Machine.Pause
 //	POST   /v1/vms/{name}/commit    Driver.Commit
-//	POST   /v1/vms/{name}/upgrade   Driver.Upgrade, from a VM named in the body
 //	PUT    /v1/vms/{name}/egress    Driver.SetEgress with an ID precondition
 //	GET    /v1/vms/{name}/service   Driver.Service
 //	GET    /v1/vms/{name}/guest     101 disco-vm-guest, then the agent's protocol (guest.Relay)
@@ -108,8 +107,6 @@ const (
 	// OpCommit commits a stopped VM (Driver.Commit). The client reports
 	// Capabilities.Commit only where FieldFrom is allowed too.
 	OpCommit Op = "commit"
-	// OpUpgrade gives a stopped VM a new root (Driver.Upgrade).
-	OpUpgrade Op = "upgrade"
 	// OpSetEgress changes an existing VM's egress fence.
 	OpSetEgress Op = "set-egress"
 	// OpRevokeCredential revokes one credential, by the ID it was minted
@@ -122,7 +119,7 @@ const (
 // Ops is every operation, in the order the protocol lists them.
 var Ops = []Op{
 	OpCapabilities, OpCreate, OpGet, OpList, OpRemove, OpStart, OpState, OpStop,
-	OpPause, OpService, OpExec, OpCopy, OpInfo, OpDial, OpCommit, OpUpgrade, OpSetEgress, OpRevokeCredential,
+	OpPause, OpService, OpExec, OpCopy, OpInfo, OpDial, OpCommit, OpSetEgress, OpRevokeCredential,
 }
 
 // Field is a field of machine.InstanceSpec a client may set at create
@@ -233,15 +230,6 @@ func (r createRequest) set() []Field {
 	add(FieldEgress, r.Egress != nil)
 	add(FieldURLs, r.URLs != nil)
 	return set
-}
-
-// upgradeRequest is POST /v1/vms/{name}/upgrade.
-type upgradeRequest struct {
-	// From names the committed VM the new root is a copy of; empty is a
-	// fresh root.
-	From string `json:"from,omitempty"`
-	// FromPool is the pool From is in, as createRequest's.
-	FromPool string `json:"fromPool,omitempty"`
 }
 
 // stateResponse is GET /v1/vms/{name}/state: Driver.State. A running VM

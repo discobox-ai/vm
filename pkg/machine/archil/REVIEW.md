@@ -39,8 +39,8 @@
 - **A label is what a VM is; a name never is.** Every listing, lookup, and
   Destroy finds a VM's sandboxes by its labels and picks the VM with `vms`
   (ADR 26-11-24-905 §3), so a new path that reads a sandbox's name to find a
-  VM, or picks one of several by anything else, reports an upgrade's
-  leftover or a lost race as the VM.
+  VM, or picks one of several by anything else, reports an older release's
+  upgrade leftover or a lost race as the VM.
 - **Every name sent to Archil is checked against its OpenAPI limit.** A
   sandbox's is 63 characters, a disk's 100; a name past one fails with
   Archil's raw 400 after the checks passed it.
@@ -63,29 +63,18 @@
 - **A data disk is its VM's by the sandbox, never by name alone** (ADR
   26-12-09-454). Ask `ownedDisk` of the sandbox that is the VM: a root-only
   one has none, whatever disks are named like it, and a disk with no sandbox
-  is kept. A sandbox made for a VM that has one (an upgrade's) must not be
-  labeled root-only.
+  is kept. A new sandbox an older release's upgrade left for a VM that has
+  one lacks the root-only label, and is still that VM's.
 - **A delete that failed may have been taken.** Archil can delete a sandbox
   though the call errors (a dropped connection, a cancel). Anything that is
   found only through that sandbox, such as its data disk, is read back and
-  finished there (Destroy, Upgrade): a retry finds no VM and reports success.
+  finished there (Destroy): a retry finds no VM and reports success.
 - **A data disk is mounted by one sandbox.** Mount it only on the sandbox that
-  is the VM, never on an upgrade's replacement while the old one lives: an
-  interrupted upgrade leaves the replacement behind, perhaps running. Two
-  upgrades of a VM can both delete the old one (the second reads it gone), so
-  list again and check the replacement is the VM before mounting.
-  Likewise a leftover listed earlier may be the VM by the time it is removed,
-  so look again before removing one, and never count the deleted old root.
-- **An upgrade never removes the VM's last sandbox**: with none, nothing says
-  whose the data disk is. One that gives way to another leaves its new root,
-  which the other may yet need, and a failed one removes its new root only
-  while the VM has another (`abandonRoot`). Every way out of a failed upgrade
-  stops what it keeps, so none is left running and billed, and says so when
-  the stop did not finish. A kept root is the VM, so every path that keeps
-  one fences it and revokes its tokens, whether the read of what the VM has
-  left worked or not. A root kept or left is removed when the VM's disk is
-  found gone (`dropIfDiskGone`): a destroy can take the disk between an
-  upgrade's decisions.
+  is the VM (`vms`), never on an older release's upgrade leftover while the
+  old root lives.
+- **Nothing replaces a VM's root** (ADR 26-12-17-654). A change that gives a
+  VM a new sandbox and keeps its name or its data disk brings `Upgrade`
+  back under another name; disks come back only through a new ADR.
 - **The gated tests build the driver too.** A change to how the fake's
   driver is made (`fakeAPI.driver`), or to what `Create` accepts, is run
   through `go tool task test:archil:container` as well: CI skips

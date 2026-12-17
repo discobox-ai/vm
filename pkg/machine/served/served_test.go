@@ -188,9 +188,6 @@ func TestAllowListRefuses(t *testing.T) {
 	if _, err := c.Commit(ctx, inst); !errors.Is(err, served.ErrRefused) {
 		t.Fatalf("commit: %v, want ErrRefused", err)
 	}
-	if _, err := c.Upgrade(ctx, inst, nil); !errors.Is(err, served.ErrRefused) {
-		t.Fatalf("upgrade: %v, want ErrRefused", err)
-	}
 	if _, err := c.Service(ctx, inst); !errors.Is(err, served.ErrRefused) {
 		t.Fatalf("service: %v, want ErrRefused", err)
 	}

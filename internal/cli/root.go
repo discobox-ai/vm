@@ -132,7 +132,7 @@ variables, and --driver-config keys are shown by --help=DRIVER, such as
 	root.AddCommand(
 		driversCommand(g),
 		installCommand(g),
-		commitCommand(g), upgradeCommand(g),
+		commitCommand(g),
 		createCommand(g), runCommand(g), startCommand(g), stopCommand(g), pauseCommand(g), rmCommand(g),
 		lsCommand(g), inspectCommand(g), urlCommand(g), dialCommand(g), guiCommand(g), execCommand(g), cpCommand(g),
 		infoCommand(g), keyCommand(g),

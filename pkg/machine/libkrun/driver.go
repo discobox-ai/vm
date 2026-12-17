@@ -71,7 +71,7 @@ func (*Hypervisor) Name() string { return "libkrun" }
 // many run, commits and copies of them, virtiofs shares, the agent handed in
 // at every boot, the agent's and the service's guest ports and forwards out,
 // and no network device as the empty fence. No keys, no bare machine or
-// networks, and no volumes yet, so no upgrade.
+// networks.
 func (*Hypervisor) Capabilities() machine.Capabilities {
 	return machine.Capabilities{
 		GuestOS:           []machine.OS{machine.Linux},
