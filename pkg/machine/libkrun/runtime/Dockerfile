@@ -42,8 +42,8 @@ RUN cat /etc/apt/mirrors/ubuntu.list \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
-RUN curl -fsSL -o libkrun.tar.gz "https://github.com/containers/libkrun/archive/refs/tags/v${LIBKRUN_VERSION}.tar.gz" \
-    && curl -fsSL -o passt.tar.gz "https://passt.top/passt/snapshot/passt-${PASST_VERSION}.tar.gz" \
+RUN curl -fsSL --retry 3 --retry-all-errors -o libkrun.tar.gz "https://github.com/containers/libkrun/archive/refs/tags/v${LIBKRUN_VERSION}.tar.gz" \
+    && curl -fsSL --retry 3 --retry-all-errors -o passt.tar.gz "https://passt.top/passt/snapshot/passt-${PASST_VERSION}.tar.gz" \
     && printf '%s  %s\n' "$LIBKRUN_SHA256" libkrun.tar.gz "$PASST_SHA256" passt.tar.gz | sha256sum -c - \
     && tar xzf libkrun.tar.gz && tar xzf passt.tar.gz && rm libkrun.tar.gz passt.tar.gz
 # libkrun with a virtio-blk disk and a virtio-net device, and no init of its

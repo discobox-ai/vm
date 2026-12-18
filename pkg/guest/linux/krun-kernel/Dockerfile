@@ -50,13 +50,13 @@ RUN set -eux; \
     mkdir -p /out; \
     [ "$TARGETARCH" = amd64 ] || exit 0; \
     cd /src; \
-    curl -fsSL -o libkrunfw.tar.gz "https://github.com/containers/libkrunfw/archive/refs/tags/v${LIBKRUNFW_VERSION}.tar.gz"; \
+    curl -fsSL --retry 3 --retry-all-errors -o libkrunfw.tar.gz "https://github.com/containers/libkrunfw/archive/refs/tags/v${LIBKRUNFW_VERSION}.tar.gz"; \
     echo "$LIBKRUNFW_SHA256  libkrunfw.tar.gz" | sha256sum -c -; \
     tar xzf libkrunfw.tar.gz; \
     fw="/src/libkrunfw-${LIBKRUNFW_VERSION}"; \
     kernel="linux-${KERNEL_VERSION}"; \
     [ "$(sed -n 's/^KERNEL_VERSION = //p' "$fw/Makefile")" = "$kernel" ] || { echo "krun kernel: libkrunfw ${LIBKRUNFW_VERSION} names another kernel than ${kernel}" >&2; exit 1; }; \
-    curl -fsSL -o kernel.tar.xz "https://cdn.kernel.org/pub/linux/kernel/v6.x/${kernel}.tar.xz"; \
+    curl -fsSL --retry 3 --retry-all-errors -o kernel.tar.xz "https://cdn.kernel.org/pub/linux/kernel/v6.x/${kernel}.tar.xz"; \
     echo "$KERNEL_SHA256  kernel.tar.xz" | sha256sum -c -; \
     tar xJf kernel.tar.xz; \
     cd "$kernel"; \

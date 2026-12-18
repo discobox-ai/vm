@@ -65,6 +65,8 @@ share, their configuration, keys, and runs against the real provider, is in
 - `scripts/ubuntu-apt`: the Ubuntu apt setup every Linux stage runs from the
   `ubuntu-apt` build context, and `apt-get-retry`, which it installs.
 - `test/ubuntuapt`: the tests of `apt-get-retry` and of `check:ubuntu`.
+- `test/dockerfetch`: the test that every `curl` in a Dockerfile retries a
+  dropped connection.
 - `docs`: driver briefs (`docs/drivers`) and ADRs (`docs/adr`).
 - `DESIGN.md` / `REVIEW.md`: package-local design and review notes.
 

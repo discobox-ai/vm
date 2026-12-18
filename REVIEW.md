@@ -156,6 +156,19 @@
   change that drops what discobox's guest found Ubuntu needs (initramfs-tools
   over dracut, the masked logind varlink socket). (The root DESIGN.md,
   Ubuntu.)
+- **A download in a Dockerfile retries.** Each `curl` a build runs
+  carries `--retry 3 --retry-all-errors`: `--retry` alone gives up on a
+  TLS connection cut before it completes (#380). `test/dockerfetch` runs
+  every `curl` in every Dockerfile against a dropped connection. It finds
+  every `curl` word and refuses one it cannot run, rather than matching the
+  forms it knows: its first version matched `curl` only after a separator,
+  and `then curl`, `timeout 60 curl` and a heredoc went through, the same
+  mistake `check:ubuntu` made with `apt-get`. A new form of `curl` gets a
+  fixture in `TestCurlCommandsFindsEveryForm`. A download by another tool
+  (`wget`, `ADD <url>`) needs the test taught to run it in the same change;
+  cargo, in the runtime's `make`, retries on its own (`net.retry`), so don't
+  set that to 0. (The root DESIGN.md, CI's prebuilt krun kernel and
+  runtime.)
 - **"The newest release" is the highest version, not the last published.**
   GitHub makes whichever full release is published last its `latest` unless
   told otherwise, and both installers and the Homebrew tap serve whatever is
