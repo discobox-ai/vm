@@ -255,6 +255,18 @@ and the release lines above stay pinned by digest.
   or `build/krun-runtime` first and writes `.prebuilt.json` last, with the
   key and whether it was pulled or built; the guest's build and
   `test:libkrun` refuse one whose key is not the current one.
+- **Downloads retry.** The kernel's and the runtime's source downloads run
+  `curl --retry 3 --retry-all-errors`, three more tries a second, two and
+  four apart. A plain `--retry` does not retry a TLS connection cut before
+  it completes (curl's exit 35), which failed the runtime's build on main
+  once (#380). `test/dockerfetch` runs every `curl` in every Dockerfile,
+  with its own flags, against a server that drops its first connection,
+  and fails on a `curl` it cannot run (behind a wrapper such as `timeout`,
+  or in a RUN's exec form). The runtime's `make` also has cargo fetch
+  libkrun's crates, and cargo retries that drop itself, three times by its
+  default `net.retry` (seen 2026-12-18: `warning: spurious network error
+  (3 tries remaining): [35] SSL connect error`, then the crates came);
+  no test covers it.
 - **Releases never take a prebuilt.** A `krun/v*` release builds with
   `PREBUILT` unset and `RUNTIME_VERSION` the tag, and `release:krun-runtime`
   pushes from the same bake target the boot built; `linux/v*` builds the
