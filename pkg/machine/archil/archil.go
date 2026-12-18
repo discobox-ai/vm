@@ -672,6 +672,10 @@ func (d *Driver) Attach(ctx context.Context, inst machine.Instance) (machine.Mac
 	}
 	switch sb.Status {
 	case "running":
+	case "pending":
+		// The sandbox can still come up. Engine.Stop takes ErrNotRunning
+		// as confirmation that there is nothing left to stop.
+		return nil, fmt.Errorf("archil: %s is pending: %w", inst.Name, machine.ErrUnavailable)
 	case "paused", "pausing":
 		return nil, fmt.Errorf("archil: %s is %s: %w", inst.Name, sb.Status, machine.ErrPaused)
 	default:

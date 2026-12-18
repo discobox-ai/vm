@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/discobox-ai/vm/pkg/engine"
 	"github.com/discobox-ai/vm/pkg/machine"
 	"github.com/discobox-ai/vm/pkg/machine/machinetest"
 )
@@ -220,6 +221,39 @@ func TestStateReadsPausedAndWakesNothing(t *testing.T) {
 	f.mu.Lock()
 	f.sandboxes[0].status = "stopped"
 	f.mu.Unlock()
+}
+
+// TestStopOfAPendingSandbox reports an unknown outcome while the sandbox
+// can still come up. Once it runs, the caller can stop it with a second call.
+func TestStopOfAPendingSandbox(t *testing.T) {
+	f := newFakeAPI(t, t.TempDir())
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	d := f.driver(t, "pending", "debian:sid")
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "vm"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.Destroy(context.Background(), inst) })
+	if _, err := d.Start(ctx, inst, machine.BootOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	e := &engine.Engine{Driver: d, Pool: "pending"}
+	f.mu.Lock()
+	f.sandboxes[0].status = "pending"
+	f.mu.Unlock()
+	if err := e.Stop(ctx, inst, 10*time.Second); !errors.Is(err, machine.ErrUnavailable) {
+		t.Errorf("stop while pending: %v, want ErrUnavailable", err)
+	}
+	f.mu.Lock()
+	f.sandboxes[0].status = "running"
+	f.mu.Unlock()
+	if err := e.Stop(ctx, inst, 10*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := d.State(ctx, inst); err != nil || got != machine.StateStopped {
+		t.Fatalf("after retry: %s, %v, want stopped", got, err)
+	}
 }
 
 // TestPauseWaitsOutPausingAndReturnsARefusal: a pause of a sandbox Archil is
