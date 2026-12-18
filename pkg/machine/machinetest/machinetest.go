@@ -726,7 +726,7 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 			fenced := func(when string) {
 				t.Helper()
 				got, err := driver.Instance(ctx, inst.Name)
-				if err != nil || got.Egress == nil || !slices.Equal(got.Egress.Allow, from.allow) {
+				if err != nil || got.Egress == nil || !sameFence(*got.Egress, *spec.Egress) {
 					t.Fatalf("an instance fenced to %q %s reports %+v: %v", from.allow, when, got.Egress, err)
 				}
 			}
@@ -770,11 +770,6 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 		}
 		t.Cleanup(func() { _ = m.Kill(context.Background()) })
 		reachable(t, m)
-		// sameFence is one fence: the same list, and the same CloseDNS where
-		// there is a list (an empty list closes DNS either way).
-		sameFence := func(a, b machine.Egress) bool {
-			return slices.Equal(a.Allow, b.Allow) && (len(a.Allow) == 0 || a.CloseDNS == b.CloseDNS)
-		}
 		reads := func(e machine.Egress, when string) {
 			t.Helper()
 			got, err := driver.Instance(ctx, inst.Name)
@@ -1562,7 +1557,7 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 		fenced := func(when string) {
 			t.Helper()
 			got, err := driver.Instance(ctx, inst.Name)
-			if err != nil || got.Egress == nil || !slices.Equal(got.Egress.Allow, spec.Egress.Allow) {
+			if err != nil || got.Egress == nil || !sameFence(*got.Egress, *spec.Egress) {
 				t.Fatalf("an instance fenced to %q %s reports %+v: %v", spec.Egress.Allow, when, got.Egress, err)
 			}
 		}
@@ -2570,4 +2565,10 @@ func checkReport(t *testing.T, driver string, report machine.Report, of string) 
 			t.Fatalf("report of %s: component %s %q of health %q", of, c.Kind, c.Name, c.Health)
 		}
 	}
+}
+
+// sameFence is one fence: the same list, and the same CloseDNS where there is
+// a list (an empty list closes DNS either way).
+func sameFence(a, b machine.Egress) bool {
+	return slices.Equal(a.Allow, b.Allow) && (len(a.Allow) == 0 || a.CloseDNS == b.CloseDNS)
 }
