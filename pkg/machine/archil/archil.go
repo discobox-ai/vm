@@ -638,7 +638,8 @@ func (d *Driver) Boot(ctx context.Context, inst machine.Instance, opts machine.B
 	return d.Start(ctx, inst, opts)
 }
 
-// State is the sandbox's as Archil has it, read without waking it: running,
+// State is the sandbox's as Archil has it, read without waking it: running
+// (including a pending start),
 // paused (or pausing) at its session's limit, which Start resumes, or else
 // stopped, as Attach has it.
 func (d *Driver) State(ctx context.Context, inst machine.Instance) (machine.State, error) {
@@ -650,7 +651,7 @@ func (d *Driver) State(ctx context.Context, inst machine.Instance) (machine.Stat
 		return "", err
 	}
 	switch sb.Status {
-	case "running":
+	case "running", "pending":
 		return machine.StateRunning, nil
 	case "paused", "pausing":
 		return machine.StatePaused, nil
@@ -659,7 +660,8 @@ func (d *Driver) State(ctx context.Context, inst machine.Instance) (machine.Stat
 	}
 }
 
-// Attach is the running sandbox's machine. One Archil paused (or is pausing),
+// Attach waits out a pending start and returns the running sandbox's
+// machine. One Archil paused (or is pausing),
 // at its session's limit, is machine.ErrPaused, and is left paused: Start
 // alone resumes it.
 func (d *Driver) Attach(ctx context.Context, inst machine.Instance) (machine.Machine, error) {
@@ -670,12 +672,14 @@ func (d *Driver) Attach(ctx context.Context, inst machine.Instance) (machine.Mac
 	case err != nil:
 		return nil, err
 	}
+	if sb.Status == "pending" {
+		sb, err = d.api.waitFor(ctx, sb.ID, "running", "paused", "pausing", "stopped", "exited", "failed")
+		if err != nil {
+			return nil, err
+		}
+	}
 	switch sb.Status {
 	case "running":
-	case "pending":
-		// The sandbox can still come up. Engine.Stop takes ErrNotRunning
-		// as confirmation that there is nothing left to stop.
-		return nil, fmt.Errorf("archil: %s is pending: %w", inst.Name, machine.ErrUnavailable)
 	case "paused", "pausing":
 		return nil, fmt.Errorf("archil: %s is %s: %w", inst.Name, sb.Status, machine.ErrPaused)
 	default:

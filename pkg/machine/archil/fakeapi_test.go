@@ -125,6 +125,9 @@ func (t *fakeToken) honored() bool {
 }
 
 type fakeSandbox struct {
+	// runOnPoll advances a pending start on the next GET by ID. Listings
+	// still show pending until the driver polls for the transition.
+	runOnPoll               bool
 	id, name, status, image string
 	vcpus                   int
 	memMiB                  uint64
@@ -470,6 +473,10 @@ func (f *fakeAPI) getSandbox(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if s := f.sandbox(w, r); s != nil {
+		if s.runOnPoll && s.status == "pending" {
+			s.status = "running"
+			s.runOnPoll = false
+		}
 		reply(w, http.StatusOK, s.view(), "")
 	}
 }

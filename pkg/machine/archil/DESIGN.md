@@ -167,10 +167,12 @@ nothing on the host, and the guest runs systemd (ADR 26-11-20-447):
   before this keeps its service's old argv, since only Create registers:
   the kill makes the driver's stops of it prompt, and a stop Archil makes
   alone still waits out the grace.
-- **A pending sandbox can still start** (vm#362). Attach returns
-  `machine.ErrUnavailable` while it is pending. A caller of `Engine.Stop`
-  can retry once the sandbox settles. Returning `machine.ErrNotRunning`
-  would tell the engine the stop had already succeeded.
+- **A pending start counts as running** (vm#362). State reports it
+  without waiting or waking anything. Attach waits for the start to settle
+  within the caller's context and `waitLimit`, then handles the resulting
+  state as usual. A stop can therefore reach a VM that starts, directly
+  or through the served driver, and a start still pending at the deadline
+  fails the call.
 - **A stop Archil refuses is an error, and no wait for a stop is
   unbounded** (vm#256). A 409 from Archil's stop is read again: a sandbox
   stopping, stopped, or ended (failed, deleting, deleted) is waited out; in

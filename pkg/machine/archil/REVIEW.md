@@ -7,6 +7,9 @@
   back again fails the listing rather than end it. The fake API pages both
   two at a time under the conformance suite. A lookup of one name uses
   Archil's `?name=` filter instead of a listing.
+- **State and Attach must agree.** The served client derives Attach from
+  State alone. Reporting a pending start as stopped makes a served stop
+  succeed without reaching the sandbox (vm#362).
 - **Asking about a VM changes nothing about it.** `Engine.State` reads
   every VM a listing shows (State), so neither State nor Attach resumes a
   paused sandbox or starts a watcher; only Start resumes it (an Attach of

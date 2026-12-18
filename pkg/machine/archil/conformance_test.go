@@ -4,7 +4,9 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"runtime"
@@ -16,6 +18,7 @@ import (
 	"github.com/discobox-ai/vm/pkg/engine"
 	"github.com/discobox-ai/vm/pkg/machine"
 	"github.com/discobox-ai/vm/pkg/machine/machinetest"
+	"github.com/discobox-ai/vm/pkg/machine/served"
 )
 
 // ImageEnv names the OCI image the conformance suite runs on Archil as the
@@ -203,7 +206,7 @@ func TestStateReadsPausedAndWakesNothing(t *testing.T) {
 	t.Cleanup(func() { _ = d.Destroy(context.Background(), inst) })
 	for status, want := range map[string]machine.State{
 		"running": machine.StateRunning, "paused": machine.StatePaused, "pausing": machine.StatePaused,
-		"pending": machine.StateStopped, "stopping": machine.StateStopped, "stopped": machine.StateStopped,
+		"pending": machine.StateRunning, "stopping": machine.StateStopped, "stopped": machine.StateStopped,
 	} {
 		f.mu.Lock()
 		f.sandboxes[0].status = status
@@ -223,36 +226,62 @@ func TestStateReadsPausedAndWakesNothing(t *testing.T) {
 	f.mu.Unlock()
 }
 
-// TestStopOfAPendingSandbox reports an unknown outcome while the sandbox
-// can still come up. Once it runs, the caller can stop it with a second call.
+// TestStopOfAPendingSandbox exercises both paths: the served client
+// decides whether to attach from State alone, before the server calls Attach.
 func TestStopOfAPendingSandbox(t *testing.T) {
-	f := newFakeAPI(t, t.TempDir())
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-	defer cancel()
-	d := f.driver(t, "pending", "debian:sid")
-	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "vm"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = d.Destroy(context.Background(), inst) })
-	if _, err := d.Start(ctx, inst, machine.BootOptions{}); err != nil {
-		t.Fatal(err)
-	}
-	e := &engine.Engine{Driver: d, Pool: "pending"}
-	f.mu.Lock()
-	f.sandboxes[0].status = "pending"
-	f.mu.Unlock()
-	if err := e.Stop(ctx, inst, 10*time.Second); !errors.Is(err, machine.ErrUnavailable) {
-		t.Errorf("stop while pending: %v, want ErrUnavailable", err)
-	}
-	f.mu.Lock()
-	f.sandboxes[0].status = "running"
-	f.mu.Unlock()
-	if err := e.Stop(ctx, inst, 10*time.Second); err != nil {
-		t.Fatal(err)
-	}
-	if got, err := d.State(ctx, inst); err != nil || got != machine.StateStopped {
-		t.Fatalf("after retry: %s, %v, want stopped", got, err)
+	for _, path := range []string{"direct", "served", "deadline"} {
+		t.Run(path, func(t *testing.T) {
+			f := newFakeAPI(t, t.TempDir())
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			d := f.driver(t, "pending", "debian:sid")
+			inst, err := d.Create(ctx, machine.InstanceSpec{Name: "vm"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = d.Destroy(context.Background(), inst) })
+			if _, err := d.Start(ctx, inst, machine.BootOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			e := &engine.Engine{Driver: d, Pool: "pending"}
+			if path == "served" {
+				h, err := served.Handler(d, served.Options{Version: "v1", Allow: served.Ops, Fields: served.Fields})
+				if err != nil {
+					t.Fatal(err)
+				}
+				server := httptest.NewServer(h)
+				t.Cleanup(server.Close)
+				dial := func(ctx context.Context) (net.Conn, error) {
+					var dialer net.Dialer
+					return dialer.DialContext(ctx, "tcp", server.Listener.Addr().String())
+				}
+				e.Driver, err = served.New(ctx, served.Config{Dial: dial, Version: "v1"})
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			f.mu.Lock()
+			f.sandboxes[0].status = "pending"
+			f.sandboxes[0].runOnPoll = path != "deadline"
+			f.mu.Unlock()
+			if path == "deadline" {
+				short, cancel := context.WithTimeout(ctx, time.Second)
+				defer cancel()
+				if err := e.Stop(short, inst, 10*time.Second); !errors.Is(err, context.DeadlineExceeded) {
+					t.Fatalf("stop while pending: %v, want deadline exceeded", err)
+				}
+				return
+			}
+			if err := e.Stop(ctx, inst, 10*time.Second); err != nil {
+				t.Fatal(err)
+			}
+			f.mu.Lock()
+			status := f.sandboxes[0].status
+			f.mu.Unlock()
+			if status != "stopped" {
+				t.Fatalf("stop returned nil with sandbox %s, want stopped", status)
+			}
+		})
 	}
 }
 
