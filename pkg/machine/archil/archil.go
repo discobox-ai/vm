@@ -639,9 +639,8 @@ func (d *Driver) Boot(ctx context.Context, inst machine.Instance, opts machine.B
 }
 
 // State is the sandbox's as Archil has it, read without waking it: running
-// (including a pending start),
-// paused (or pausing) at its session's limit, which Start resumes, or else
-// stopped, as Attach has it.
+// (including a pending start), paused (or pausing) at its session's limit,
+// or else stopped, as Attach has it.
 func (d *Driver) State(ctx context.Context, inst machine.Instance) (machine.State, error) {
 	sb, err := d.sandboxOf(ctx, inst)
 	switch {
@@ -661,9 +660,8 @@ func (d *Driver) State(ctx context.Context, inst machine.Instance) (machine.Stat
 }
 
 // Attach waits out a pending start and returns the running sandbox's
-// machine. One Archil paused (or is pausing),
-// at its session's limit, is machine.ErrPaused, and is left paused: Start
-// alone resumes it.
+// machine. A sandbox paused or pausing at its session's limit is
+// machine.ErrPaused and stays paused: Start alone resumes it.
 func (d *Driver) Attach(ctx context.Context, inst machine.Instance) (machine.Machine, error) {
 	sb, err := d.sandboxOf(ctx, inst)
 	switch {
@@ -672,20 +670,33 @@ func (d *Driver) Attach(ctx context.Context, inst machine.Instance) (machine.Mac
 	case err != nil:
 		return nil, err
 	}
+	if err := d.requireRunning(ctx, sb, inst.Name); err != nil {
+		return nil, err
+	}
+	return newMachine(d.api, sb.ID, inst.Name), nil
+}
+
+// requireRunning waits out a pending start for operations that need a
+// running sandbox. A deletion during the wait also ends the start.
+func (d *Driver) requireRunning(ctx context.Context, sb sandbox, name string) error {
 	if sb.Status == "pending" {
-		sb, err = d.api.waitFor(ctx, sb.ID, "running", "paused", "pausing", "stopped", "exited", "failed")
+		var err error
+		sb, err = d.api.waitFor(ctx, sb.ID, "running", "paused", "pausing", "stopped", "exited", "failed", "deleted")
+		if isNotFound(err) {
+			return fmt.Errorf("archil: %s is gone: %w", name, machine.ErrNotRunning)
+		}
 		if err != nil {
-			return nil, err
+			return err
 		}
 	}
 	switch sb.Status {
 	case "running":
+		return nil
 	case "paused", "pausing":
-		return nil, fmt.Errorf("archil: %s is %s: %w", inst.Name, sb.Status, machine.ErrPaused)
+		return fmt.Errorf("archil: %s is %s: %w", name, sb.Status, machine.ErrPaused)
 	default:
-		return nil, fmt.Errorf("archil: %s is %s: %w", inst.Name, sb.Status, machine.ErrNotRunning)
+		return fmt.Errorf("archil: %s is %s: %w", name, sb.Status, machine.ErrNotRunning)
 	}
-	return newMachine(d.api, sb.ID, inst.Name), nil
 }
 
 // Commit revokes the stopped sandbox's tokens and keeps its root for forks.

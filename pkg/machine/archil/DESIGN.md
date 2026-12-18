@@ -168,9 +168,10 @@ nothing on the host, and the guest runs systemd (ADR 26-11-20-447):
   the kill makes the driver's stops of it prompt, and a stop Archil makes
   alone still waits out the grace.
 - **A pending start counts as running** (vm#362). State reports it
-  without waiting or waking anything. Attach waits for the start to settle
-  within the caller's context and `waitLimit`, then handles the resulting
-  state as usual. A stop can therefore reach a VM that starts, directly
+  without waiting or waking anything. Attach and SetEgress wait for it
+  within the caller's context and `waitLimit`. A deletion while waiting
+  is `machine.ErrNotRunning`, whether Archil says deleted or answers 404.
+  A stop can therefore reach a VM that starts, directly
   or through the served driver, and a start still pending at the deadline
   fails the call.
 - **A stop Archil refuses is an error, and no wait for a stop is

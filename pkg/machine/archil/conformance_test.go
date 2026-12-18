@@ -229,7 +229,10 @@ func TestStateReadsPausedAndWakesNothing(t *testing.T) {
 // TestStopOfAPendingSandbox exercises both paths: the served client
 // decides whether to attach from State alone, before the server calls Attach.
 func TestStopOfAPendingSandbox(t *testing.T) {
-	for _, path := range []string{"direct", "served", "deadline"} {
+	for path, next := range map[string]string{
+		"direct": "running", "served": "running", "deadline": "",
+		"stopped": "stopped", "deleted": "deleted", "gone": "gone",
+	} {
 		t.Run(path, func(t *testing.T) {
 			f := newFakeAPI(t, t.TempDir())
 			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
@@ -262,8 +265,14 @@ func TestStopOfAPendingSandbox(t *testing.T) {
 			}
 			f.mu.Lock()
 			f.sandboxes[0].status = "pending"
-			f.sandboxes[0].runOnPoll = path != "deadline"
+			f.sandboxes[0].afterPending = next
 			f.mu.Unlock()
+			if next == "stopped" || next == "deleted" || next == "gone" {
+				if _, err := d.Attach(ctx, inst); !errors.Is(err, machine.ErrNotRunning) {
+					t.Fatalf("attach after %s: %v, want ErrNotRunning", next, err)
+				}
+				return
+			}
 			if path == "deadline" {
 				short, cancel := context.WithTimeout(ctx, time.Second)
 				defer cancel()

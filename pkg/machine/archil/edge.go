@@ -201,10 +201,9 @@ func (d *Driver) SetEgress(ctx context.Context, inst machine.Instance, egress ma
 		return machine.Egress{}, fmt.Errorf("archil: VM %s: %w", inst.Name, machine.ErrNotFound)
 	case err != nil:
 		return machine.Egress{}, err
-	case sb.Status == "paused" || sb.Status == "pausing":
-		return machine.Egress{}, fmt.Errorf("archil: VM %s: %w", inst.Name, machine.ErrPaused)
-	case sb.Status != "running":
-		return machine.Egress{}, fmt.Errorf("archil: VM %s: %w", inst.Name, machine.ErrNotRunning)
+	}
+	if err := d.requireRunning(ctx, sb, inst.Name); err != nil {
+		return machine.Egress{}, err
 	}
 	had, err := d.api.network(ctx, sb.ID)
 	if err != nil {

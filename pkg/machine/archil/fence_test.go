@@ -104,6 +104,9 @@ func TestSetEgress(t *testing.T) {
 	}
 	f.mu.Lock()
 	f.extraNetworkRule = nil
+	// A pending start must settle before its policy can be changed.
+	f.sandboxes[0].status = "pending"
+	f.sandboxes[0].afterPending = "running"
 	f.mu.Unlock()
 	got, err := d.SetEgress(ctx, inst, *want)
 	if err != nil || !sameFence(&got, want) {
