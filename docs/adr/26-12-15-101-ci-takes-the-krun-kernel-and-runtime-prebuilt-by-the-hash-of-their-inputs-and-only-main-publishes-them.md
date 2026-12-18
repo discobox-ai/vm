@@ -3,7 +3,10 @@
 - **Status**: Accepted (supersedes in part, since they have shipped:
   [26-11-03-530](26-11-03-530-libkrun-runs-linux-vms-through-a-launcher-in-a-runtime-pulled-by-digest-that-brings-its-own-libc.md)
   §5, the kernel built in a stage of the guest image's build; and §9, the
-  libkrun CI job booting a runtime and a kernel built in the same run)
+  libkrun CI job booting a runtime and a kernel built in the same run; §1's
+  kernel context holding its inputs and nothing else, and §2's key hashing
+  the build context alone, superseded by
+  [26-12-18-293](26-12-18-293-a-prebuilts-key-hashes-each-named-directory-context-its-build-reads-and-refuses-any-other-named-context.md))
 - **Date**: 2026-12-15
 
 Accepted by merging #349, 2026-12-16.
