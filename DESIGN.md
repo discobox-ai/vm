@@ -123,8 +123,7 @@ the linux agents alone.
 
 A driver that reaches its guest without the agent (boxd, archil, daytona,
 boat) does not list `Capabilities.Agent`, and puts no agent of disco-vm's
-in the guest; boat's guest is reached over SSH, and is Boat's own Ubuntu
-with systemd as PID 1.
+in the guest.
 Every Linux guest runs systemd: an archil guest, whose PID 1 is Archil's
 own init, has it installed where its base has none and started by Archil's
 supervisor, and its operations enter systemd's namespaces (ADR
@@ -307,15 +306,7 @@ own resources, in the provider's way:
   name, `dvm-<pool>--<name>`, for the dashboard alone; and what the API
   reports: a sandbox's size, status, creation, and network policy. A
   committed VM is a stopped sandbox. Nothing is kept on the host.
-- **boat:** labels, which Boat sets when it makes or forks a sandbox
-  (`ai.discobox.vm.*`: pool, name, the VM it was created from, and a
-  token of the create or fork that made it), so a pool's sandboxes are
-  found by label and the oldest labeled for a name is its VM, and a
-  sandbox whose create or fork answer was lost is found by its token; a fresh VM's sandbox is also named `dvm-<pool>--<name>`, for a
-  reader of Boat's dashboard, but a fork takes no name; and what the API
-  reports: a sandbox's size, state and creation, and its service port's
-  hosted URL and token, which Boat keeps for the sandbox's life. Nothing is
-  kept on the host, and the driver's SSH key is only in memory.
+- **boat:** labels and Boat's API ([pkg/machine/boat](pkg/machine/boat/DESIGN.md)); nothing on the host.
 - **hcs, vz, libkrun, fake:** this host's disk is the provider, kept by
   [pkg/machine/local](pkg/machine/local/DESIGN.md) in a directory of its own.
 
@@ -597,12 +588,9 @@ placement. Keep older writers away from retained resources.
 A platform driver is done when `machinetest.Run` passes against it on real
 hardware and `internal/e2e` passes with `DISCO_VM_DRIVER` set to it. See
 [docs/drivers/hcs.md](docs/drivers/hcs.md), [docs/drivers/vz.md](docs/drivers/vz.md),
-[docs/drivers/libkrun.md](docs/drivers/libkrun.md),
-[docs/drivers/boxd.md](docs/drivers/boxd.md),
-[docs/drivers/docker.md](docs/drivers/docker.md),
-[docs/drivers/archil.md](docs/drivers/archil.md),
-[docs/drivers/daytona.md](docs/drivers/daytona.md), and
-[docs/drivers/boat.md](docs/drivers/boat.md). boxd's, archil's and boat's
+[docs/drivers/libkrun.md](docs/drivers/libkrun.md), [docs/drivers/boxd.md](docs/drivers/boxd.md),
+[docs/drivers/docker.md](docs/drivers/docker.md), [docs/drivers/archil.md](docs/drivers/archil.md),
+[docs/drivers/daytona.md](docs/drivers/daytona.md), and [docs/drivers/boat.md](docs/drivers/boat.md). boxd's, archil's and boat's
 "fake API" entries are `TestConformanceFakeAPI`: the whole suite against an
 in-process fake of the provider's API (archil's is its control plane and its
 process API), which proves the driver's calls and its guest operations but not
