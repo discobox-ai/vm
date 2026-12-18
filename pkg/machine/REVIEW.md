@@ -179,9 +179,7 @@
   own would show, so setting it on boxd's fake for the fence probe made
   `StopKeepsGuest` and `SkipPowerOff` dead, and would have hidden any later
   `HostGuest` skip; main's `8b5f8c7` had taken it off once already. The
-  probe has `SkipFenceProbe` instead (PR #348 review). `fenceBreaks` checks
-  only the `example.com` form `allowedTarget` picks; any other allowed
-  target is always checked.
+  probe has `SkipFenceProbe` instead (PR #348 review).
 - **`machinetest` never drops a removal's error.** Every VM, cache, and key
   it makes is removed through `remove`, `deleteCache`, or `revoke`, which
   fail the case on an error, and its last cleanup fails on, and removes,

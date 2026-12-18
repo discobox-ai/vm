@@ -547,10 +547,13 @@ func controlResolve(control map[string]fenceAnswer, allowed []string) []string {
 	return entries
 }
 
-// fenceBreaks is what a fenced guest saw that its fence does not give it:
-// reached, by target, an answer from one it does not allow, whether or not
-// control had one, or an undecided one where it did; and missed, none, or another than control had, from one
-// it does.
+// fenceBreaks is what a fenced guest saw that its fence does not give it.
+// reached, by target, is an answer from a target the fence does not allow,
+// whether or not control had one, or an undecided answer where control had
+// one. missed is an allowed target that gave no answer, or another than
+// control had. Of the allowed host's two forms, only the one allowedTarget
+// picks is checked: the other is one the guest did not ask, since it asks
+// fenceAllowedPlain only where it has no curl for fenceAllowed.
 func fenceBreaks(control, fenced map[string]fenceAnswer, allowed []string) (reached map[string]string, missed []string) {
 	reached = map[string]string{}
 	for _, u := range fenceTargets {
