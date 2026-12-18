@@ -17,10 +17,12 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -30,8 +32,9 @@ const Repository = "ghcr.io/discobox-ai/disco-vm-ci"
 
 // keyFormat is the version of the text a key hashes. It changes whenever
 // that text's layout changes, so a new format never matches an old tag, and
-// bumping it rebuilds every prebuilt (ADR 26-12-15-101 §3).
-const keyFormat = 1
+// bumping it rebuilds every prebuilt (ADR 26-12-15-101 §3). Format 2 added
+// a line for each named context (ADR 26-12-18-293).
+const keyFormat = 2
 
 var artifactPattern = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 
@@ -47,8 +50,12 @@ type Artifact struct {
 // target is what the key reads from a bake target; the rest of it is in the
 // key as text.
 type target struct {
-	Context   string   `json:"context"`
-	Platforms []string `json:"platforms"`
+	Context string `json:"context"`
+	// Contexts are the named contexts, each a directory the build reads
+	// beside its context (a bind mount's from=), so each is an input the key
+	// hashes.
+	Contexts  map[string]string `json:"contexts"`
+	Platforms []string          `json:"platforms"`
 }
 
 // Check refuses an artifact whose name is not a tag's word, or whose target
@@ -76,6 +83,13 @@ func (a Artifact) target() (target, error) {
 	if len(t.Platforms) != 1 {
 		return t, fmt.Errorf("%s: the bake target names %d platforms, not one", a.Name, len(t.Platforms))
 	}
+	for name, dir := range t.Contexts {
+		// A context buildx resolves itself (another target, an image, a URL)
+		// is not a directory the key can hash.
+		if dir == "" || strings.HasPrefix(dir, "target:") || strings.Contains(dir, "://") {
+			return t, fmt.Errorf("%s: named context %s is %q, not a directory", a.Name, name, dir)
+		}
+	}
 	return t, nil
 }
 
@@ -85,8 +99,9 @@ func BuildPlatform() string {
 }
 
 // KeyText is the text a key hashes: the artifact and the key format, a hash
-// of every file in the build context, the target and build platforms, and
-// the bake target as the Taskfile passes it.
+// of every file in the build context, the same of each named context's, by
+// name, the target and build platforms, and the bake target as the Taskfile
+// passes it.
 func (a Artifact) KeyText(buildPlatform string) (string, error) {
 	t, err := a.target()
 	if err != nil {
@@ -96,8 +111,17 @@ func (a Artifact) KeyText(buildPlatform string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("%s: %w", a.Name, err)
 	}
-	return fmt.Sprintf("%s %d\nfiles %s\nplatform %s build %s\nargs %s\n",
-		a.Name, keyFormat, files, t.Platforms[0], buildPlatform, a.Target), nil
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s %d\nfiles %s\n", a.Name, keyFormat, files)
+	for _, name := range slices.Sorted(maps.Keys(t.Contexts)) {
+		named, err := HashFiles(t.Contexts[name])
+		if err != nil {
+			return "", fmt.Errorf("%s: named context %s: %w", a.Name, name, err)
+		}
+		fmt.Fprintf(&b, "context %s %s\n", name, named)
+	}
+	fmt.Fprintf(&b, "platform %s build %s\nargs %s\n", t.Platforms[0], buildPlatform, a.Target)
+	return b.String(), nil
 }
 
 // Key is the SHA-256 of KeyText, in hex.

@@ -1,6 +1,7 @@
 package ubuntuapt_test
 
 import (
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -9,27 +10,31 @@ import (
 	"testing"
 )
 
-// ubuntuStage returns the guest image's Dockerfile up to the end of its
-// mirror list setup: one stage on the pin, as check:ubuntu wants it.
-func ubuntuStage(t *testing.T) string {
+// ubuntuStage is one stage on the pin as check:ubuntu wants it: built on
+// UBUNTU_IMAGE, running the shared setup from the ubuntu-apt context.
+const ubuntuStage = `ARG UBUNTU_IMAGE
+FROM ${UBUNTU_IMAGE} AS ubuntu
+RUN --mount=type=bind,from=ubuntu-apt,target=/tmp/ubuntu-apt \
+    sh /tmp/ubuntu-apt/setup
+`
+
+// setupFiles reads scripts/ubuntu-apt, as the check reads it.
+func setupFiles(t *testing.T) map[string]string {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join("..", "..", "pkg", "guest", "linux", "Dockerfile"))
-	if err != nil {
-		t.Fatal(err)
+	files := map[string]string{}
+	for _, name := range []string{"setup", "apt-get-retry"} {
+		raw, err := os.ReadFile(filepath.Join("..", "..", "scripts", "ubuntu-apt", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		files["scripts/ubuntu-apt/"+name] = string(raw)
 	}
-	text := string(raw)
-	start := strings.Index(text, "FROM ${UBUNTU_IMAGE} AS ubuntu\n")
-	end := strings.Index(text, `echo "apt reads `)
-	if start < 0 || end < start {
-		t.Fatal("the guest image's Dockerfile has no ubuntu stage ending in its mirror list setup")
-	}
-	end += strings.IndexByte(text[end:], '\n') + 1
-	return "ARG UBUNTU_IMAGE\n" + text[start:end]
+	return files
 }
 
 // runCheck runs scripts/ubuntu-pin.sh check in a repository of its own
-// holding the Taskfile's pin and one Dockerfile.
-func runCheck(t *testing.T, dockerfile string) (string, error) {
+// holding the Taskfile's pin, the given setup files, and one Dockerfile.
+func runCheck(t *testing.T, dockerfile string, setup map[string]string) (string, error) {
 	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("check:ubuntu is a bash script")
@@ -49,11 +54,13 @@ func runCheck(t *testing.T, dockerfile string) (string, error) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, body := range map[string]string{
+	files := map[string]string{
 		"Taskfile.yml":          "vars:\n" + pin + "\n",
 		"Dockerfile":            dockerfile,
 		"scripts/ubuntu-pin.sh": string(script),
-	} {
+	}
+	maps.Copy(files, setup)
+	for name, body := range files {
 		path := filepath.Join(dir, name)
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			t.Fatal(err)
@@ -75,14 +82,15 @@ func runCheck(t *testing.T, dockerfile string) (string, error) {
 	return string(out), err
 }
 
-// A stage whose apt steps go through apt-get-retry passes.
+// A stage that runs the setup and whose apt steps go through apt-get-retry
+// passes.
 func TestCheckAcceptsAptThroughAptGetRetry(t *testing.T) {
-	out, err := runCheck(t, ubuntuStage(t)+`RUN apt-get-retry update \
+	out, err := runCheck(t, ubuntuStage+`RUN apt-get-retry update \
     && apt-get-retry full-upgrade -y \
     && apt-get-retry install -y --no-install-recommends \
         ca-certificates \
     && apt-get clean; rm -rf /var/lib/apt/lists/*
-`)
+`, setupFiles(t))
 	if err != nil {
 		t.Fatalf("check refused apt through apt-get-retry: %v\n%s", err, out)
 	}
@@ -103,7 +111,7 @@ func TestCheckRefusesAptOutsideAptGetRetry(t *testing.T) {
 		"apt-get-retry next line": "RUN apt-get-retry \\\n    update\n",
 	} {
 		t.Run(name, func(t *testing.T) {
-			out, err := runCheck(t, ubuntuStage(t)+step)
+			out, err := runCheck(t, ubuntuStage+step, setupFiles(t))
 			if err == nil {
 				t.Fatalf("check passed %q:\n%s", step, out)
 			}
@@ -114,11 +122,80 @@ func TestCheckRefusesAptOutsideAptGetRetry(t *testing.T) {
 	}
 }
 
-// The setup block writes apt-get-retry, or the check refuses it.
-func TestCheckRefusesASetupWithoutAptGetRetry(t *testing.T) {
-	stage := strings.Replace(ubuntuStage(t), "> /usr/local/sbin/apt-get-retry \\", "> /usr/local/sbin/apt-retry \\", 1)
-	out, err := runCheck(t, stage)
-	if err == nil || !strings.Contains(out, "writes no /usr/local/sbin/apt-get-retry") {
-		t.Fatalf("check of a setup with no apt-get-retry = %v:\n%s", err, out)
+// A stage runs the setup by the two lines every stage does, before its first
+// apt step, and writes nothing the setup writes itself.
+func TestCheckRefusesAStageThatDoesNotRunTheSetupAsEveryStageDoes(t *testing.T) {
+	for name, c := range map[string]struct{ dockerfile, says string }{
+		"no setup": {
+			"ARG UBUNTU_IMAGE\nFROM ${UBUNTU_IMAGE}\nRUN apt-get-retry update\n",
+			"apt-get before the stage writes the mirror list",
+		},
+		"the setup from another mount": {
+			"ARG UBUNTU_IMAGE\nFROM ${UBUNTU_IMAGE}\nRUN --mount=type=bind,source=scripts/ubuntu-apt,target=/tmp/ubuntu-apt \\\n    sh /tmp/ubuntu-apt/setup\n",
+			"run the Ubuntu apt setup as every stage does",
+		},
+		"the mirror list written by hand": {
+			ubuntuStage + "RUN echo http://example.com/ubuntu > /etc/apt/mirrors/ubuntu.list\n",
+			"written outside scripts/ubuntu-apt/setup",
+		},
+		"apt-get-retry copied in": {
+			ubuntuStage + "COPY apt-get-retry /usr/local/sbin/apt-get-retry\n",
+			"written outside scripts/ubuntu-apt/setup",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			out, err := runCheck(t, c.dockerfile, setupFiles(t))
+			if err == nil || !strings.Contains(out, c.says) {
+				t.Fatalf("check = %v, want a refusal saying %q:\n%s", err, c.says, out)
+			}
+		})
+	}
+}
+
+// The setup is held to the pin's rules: it installs apt-get-retry, ages the
+// moving pockets out, and names only http mirrors; and the check refuses,
+// rather than passes, when apt-get-retry is missing.
+func TestCheckHoldsTheSetupToThePin(t *testing.T) {
+	for name, c := range map[string]struct {
+		edit func(map[string]string)
+		says string
+	}{
+		"no apt-get-retry installed": {
+			func(f map[string]string) {
+				f["scripts/ubuntu-apt/setup"] = strings.Replace(f["scripts/ubuntu-apt/setup"], `install -m 0755 "$here/apt-get-retry"`, `cp "$here/apt-get-retry"`, 1)
+			},
+			"does not install apt-get-retry",
+		},
+		"no Valid-Until-Max": {
+			func(f map[string]string) {
+				f["scripts/ubuntu-apt/setup"] = strings.Replace(f["scripts/ubuntu-apt/setup"], " 'Valid-Until-Max: 604800'", "", 1)
+			},
+			"no Valid-Until-Max",
+		},
+		"an https mirror": {
+			func(f map[string]string) {
+				f["scripts/ubuntu-apt/setup"] = strings.Replace(f["scripts/ubuntu-apt/setup"], "http://ftp.osuosl.org", "https://ftp.osuosl.org", 1)
+			},
+			"an https mirror",
+		},
+		"a trusted source": {
+			func(f map[string]string) {
+				f["scripts/ubuntu-apt/apt-get-retry"] += "echo 'Trusted: yes' >/dev/null\n"
+			},
+			"trusted without its signature",
+		},
+		"apt-get-retry missing": {
+			func(f map[string]string) { delete(f, "scripts/ubuntu-apt/apt-get-retry") },
+			"apt-get-retry: missing",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			files := setupFiles(t)
+			c.edit(files)
+			out, err := runCheck(t, ubuntuStage, files)
+			if err == nil || !strings.Contains(out, c.says) {
+				t.Fatalf("check = %v, want a refusal saying %q:\n%s", err, c.says, out)
+			}
+		})
 	}
 }

@@ -134,9 +134,13 @@
   no published guest has.
 - **A Linux stage builds on the Ubuntu pin, and its apt reads the mirror
   list.** A new stage starts `FROM ${UBUNTU_IMAGE}`, an earlier stage, or
-  `scratch`, and one on the image copies the mirror list setup block
-  unchanged before its first `apt-get`; a change to the block, a mirror
-  included, is made to every copy at once. Its apt steps run
+  `scratch`, and one on the image runs `scripts/ubuntu-apt/setup` by the
+  two-line bind mount of the `ubuntu-apt` context before its first
+  `apt-get`. A change to the setup, a mirror included, is made there once,
+  never in a Dockerfile; a new way of running or writing it (a heredoc, a
+  `COPY`, a second script) needs the check taught to refuse it in the same
+  change. A new build of a Dockerfile on the pin passes `ubuntu-apt`: without
+  it buildx looks for an image named `ubuntu-apt`. Its apt steps run
   `apt-get-retry update`, `install` or `full-upgrade`, never a bare
   `apt-get`: a mirror mid-sync fails a bare one on every mirror at once
   (#364). `apt-get-retry` rewrites the mirror list for each attempt and puts
@@ -172,8 +176,11 @@
   outside the key, so a pull request that changes it boots the prebuilt of
   the old key and reports it tested; an argument the release adds that the
   boot lacked pushes a build that never booted. A file the build reads
-  lives in the build context, which the key hashes whole. (ADR
-  26-12-15-101.)
+  lives in the build context or in a named context that is a directory,
+  both of which the key hashes whole; a named context buildx resolves itself
+  (another target, an image) is refused, since the key cannot hash it. (ADR
+  26-12-15-101 for the build context, and 26-12-18-293, which supersedes it
+  in part, for named contexts.)
 - **Nothing outside CI pulls a prebuilt, and no job that writes
   `disco-vm-ci` builds or boots.** Only `ci.yml`'s `libkrun` job and the
   prebuilt workflow's Boot set `PREBUILT`; a release never does. Push holds

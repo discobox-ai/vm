@@ -1,7 +1,7 @@
-// Package ubuntuapt_test checks apt-get-retry, the retrying apt-get the Ubuntu
-// mirror list setup writes into every stage on the Ubuntu pin, run as the
-// setup block writes it, with apt-get and apt-helper stubbed. See "Ubuntu" in
-// the root DESIGN.md.
+// Package ubuntuapt_test checks the Ubuntu apt setup every stage on the
+// Ubuntu pin runs (scripts/ubuntu-apt): apt-get-retry, run with apt-get and
+// apt-helper stubbed, and the check that holds the Dockerfiles and the setup
+// to the pin. See "Ubuntu" in the root DESIGN.md.
 package ubuntuapt_test
 
 import (
@@ -16,57 +16,15 @@ import (
 
 const aptMirrorList = "http://first/ubuntu\tpriority:1\nhttp://down/ubuntu\tpriority:2\nhttp://third/ubuntu\tpriority:3\n"
 
-// retryTarget is where the setup block writes apt-get-retry.
-const retryTarget = "/usr/local/sbin/apt-get-retry"
-
-// writeRetryScript runs the setup block's command that writes apt-get-retry,
-// from the guest image's Dockerfile (check:ubuntu holds every copy of the
-// block to the same text), with its target moved to path.
-func writeRetryScript(t *testing.T, path string) {
+// aptGetRetryScript returns apt-get-retry as every stage on the pin installs
+// it: the one file scripts/ubuntu-apt/setup copies into /usr/local/sbin.
+func aptGetRetryScript(t *testing.T) string {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join("..", "..", "pkg", "guest", "linux", "Dockerfile"))
+	raw, err := os.ReadFile(filepath.Join("..", "..", "scripts", "ubuntu-apt", "apt-get-retry"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The block's commands each start a line with "&& "; a command's other
-	// lines continue it, each ending in a backslash.
-	var commands []string
-	block := false
-	for line := range strings.SplitSeq(string(raw), "\n") {
-		if strings.Contains(line, `case "$(dpkg --print-architecture)" in`) {
-			block = true
-		}
-		if !block {
-			continue
-		}
-		trimmed := strings.TrimSpace(line)
-		cont := strings.HasSuffix(trimmed, `\`)
-		trimmed = strings.TrimSpace(strings.TrimSuffix(trimmed, `\`))
-		if rest, ok := strings.CutPrefix(trimmed, "&& "); ok {
-			commands = append(commands, rest)
-		} else if len(commands) > 0 {
-			commands[len(commands)-1] += " " + trimmed
-		}
-		if !cont {
-			break
-		}
-	}
-	var write string
-	for _, c := range commands {
-		if strings.HasSuffix(c, "> "+retryTarget) {
-			write = c
-		}
-	}
-	if write == "" {
-		t.Fatalf("the Dockerfile's mirror list setup has no command ending in > %s", retryTarget)
-	}
-	write = strings.TrimSuffix(write, retryTarget) + `"$1"`
-	if out, err := exec.CommandContext(t.Context(), "sh", "-c", write, "sh", path).CombinedOutput(); err != nil {
-		t.Fatalf("writing apt-get-retry: %v\n%s", err, out)
-	}
-	if err := os.Chmod(path, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	return string(raw)
 }
 
 // aptRetryRun runs apt-get-retry with apt-get and apt-helper stubbed.
@@ -110,7 +68,9 @@ for a; do case "$a" in http://down/*) exit 100 ;; esac; done
 		}
 	}
 	script := filepath.Join(dir, "apt-get-retry")
-	writeRetryScript(t, script)
+	if err := os.WriteFile(script, []byte(aptGetRetryScript(t)), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	cmd := exec.CommandContext(t.Context(), script, args...)
 	cmd.Env = append(os.Environ(),
 		"PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),

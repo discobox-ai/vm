@@ -25,10 +25,10 @@ vars:
   # Every Linux stage this repository builds is Ubuntu 26.04 LTS (resolute),
   # and this is the only place its image is named (the root DESIGN.md,
   # Ubuntu): a dated resolute image, by digest, to start from. Each stage's apt
-  # reads the release's live pockets from the mirror list it writes, through
-  # the apt-get-retry the same setup writes, the same text in every
-  # Dockerfile; go tool task check:ubuntu holds both, and
-  # go tool task ubuntu:bump moves the image.
+  # reads the release's live pockets from the mirror list, through
+  # apt-get-retry, both written by scripts/ubuntu-apt/setup, which every stage
+  # runs from the ubuntu-apt build context each build below passes; go tool
+  # task check:ubuntu holds both, and go tool task ubuntu:bump moves the image.
   UBUNTU_IMAGE: public.ecr.aws/docker/library/ubuntu:resolute-20261105.1@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db
   UBUNTU_ARGS: --build-arg UBUNTU_IMAGE={{.UBUNTU_IMAGE}}
   # The Depot project the Linux guest image's release builds in.
@@ -37,10 +37,11 @@ vars:
   # argument of their builds but the output, tag, and push, in one variable
   # each, which the build and the key of its prebuilt both read (ADR
   # 26-12-15-101 §2). An argument goes here or nowhere, so it is in the key
-  # with no second edit. RUNTIME_VERSION (a krun/vN tag, in a release) is
+  # with no second edit. A named context (ubuntu-apt) is in the key too, as a
+  # hash of its files. RUNTIME_VERSION (a krun/vN tag, in a release) is
   # what the runtime's runtime.json says, dev by default.
-  KRUN_KERNEL_TARGET: '{"context":"pkg/guest/linux/krun-kernel","platforms":["linux/amd64"],"args":{"UBUNTU_IMAGE":"{{.UBUNTU_IMAGE}}"}}'
-  KRUN_RUNTIME_TARGET: '{"context":"pkg/machine/libkrun/runtime","platforms":["linux/amd64"],"args":{"UBUNTU_IMAGE":"{{.UBUNTU_IMAGE}}","RUNTIME_VERSION":"{{trimPrefix "krun/" (.RUNTIME_VERSION | default "dev")}}"}}'
+  KRUN_KERNEL_TARGET: '{"context":"pkg/guest/linux/krun-kernel","contexts":{"ubuntu-apt":"scripts/ubuntu-apt"},"platforms":["linux/amd64"],"args":{"UBUNTU_IMAGE":"{{.UBUNTU_IMAGE}}"}}'
+  KRUN_RUNTIME_TARGET: '{"context":"pkg/machine/libkrun/runtime","contexts":{"ubuntu-apt":"scripts/ubuntu-apt"},"platforms":["linux/amd64"],"args":{"UBUNTU_IMAGE":"{{.UBUNTU_IMAGE}}","RUNTIME_VERSION":"{{trimPrefix "krun/" (.RUNTIME_VERSION | default "dev")}}"}}'
   # Each as internal/cmd/disco-vm-prebuilt takes it: its name, the
   # directory its build writes, and its bake target.
   KRUN_KERNEL: krun-kernel build/krun-kernel '{{.KRUN_KERNEL_TARGET}}'
@@ -49,7 +50,7 @@ vars:
   # The Linux guest image's bake file: its kernel built in the same graph
   # unless a build sets linux-guest.contexts.krun-kernel to a directory, a
   # pulled kernel's or an empty one.
-  LINUX_GUEST_BAKE: '{"target":{"krun-kernel":{{.KRUN_KERNEL_TARGET}},"linux-guest":{"context":"pkg/guest/linux","args":{"UBUNTU_IMAGE":"{{.UBUNTU_IMAGE}}"},"contexts":{"krun-kernel":"target:krun-kernel"}}}}'
+  LINUX_GUEST_BAKE: '{"target":{"krun-kernel":{{.KRUN_KERNEL_TARGET}},"linux-guest":{"context":"pkg/guest/linux","args":{"UBUNTU_IMAGE":"{{.UBUNTU_IMAGE}}"},"contexts":{"krun-kernel":"target:krun-kernel","ubuntu-apt":"scripts/ubuntu-apt"}}}}'
 
 tasks:
   default:
@@ -659,7 +660,7 @@ tasks:
     deps:
       - mod:download
     cmds:
-      - docker build {{.UBUNTU_ARGS}} --tag disco-vm-archil-container-base pkg/machine/archil/testdata/container-base
+      - docker build {{.UBUNTU_ARGS}} --build-context ubuntu-apt=scripts/ubuntu-apt --tag disco-vm-archil-container-base pkg/machine/archil/testdata/container-base
       - go test -count=1 -timeout 20m -v -run '^TestSystemdInAContainer$' ./pkg/machine/archil
 
   # disco-vm has nothing long-running to serve, so the loop only rebuilds.
@@ -785,6 +786,7 @@ tasks:
     desc: Run shellcheck on every tracked shell script
     cmds:
       - git ls-files -z '*.sh' | xargs -0 -r shellcheck
+      - shellcheck -s sh scripts/ubuntu-apt/setup scripts/ubuntu-apt/apt-get-retry
 
   check:actions:
     desc: Run actionlint on the workflows
@@ -792,9 +794,10 @@ tasks:
       - actionlint
 
   # The one Ubuntu pin (the root DESIGN.md, Ubuntu): UBUNTU_IMAGE named once,
-  # every Dockerfile building on it, an earlier stage, or scratch, every copy
-  # of the mirror list setup the same text, and every apt step run through
-  # the apt-get-retry it writes.
+  # every Dockerfile building on it, an earlier stage, or scratch, every stage
+  # on it running scripts/ubuntu-apt/setup from the ubuntu-apt context before
+  # its first apt step, that setup holding to the pin's rules, and every apt
+  # step run through the apt-get-retry it installs.
   check:ubuntu:
     desc: Check that every Linux stage builds on the one Ubuntu pin and its mirror list, and runs apt through apt-get-retry
     cmds:
