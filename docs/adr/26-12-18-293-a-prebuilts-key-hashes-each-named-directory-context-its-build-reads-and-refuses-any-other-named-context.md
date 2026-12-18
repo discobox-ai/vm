@@ -1,10 +1,12 @@
 # 26-12-18-293 — A prebuilt's key hashes each named directory context its build reads, and refuses any other named context
 
-- **Status**: Proposed (supersedes in part, since they have shipped:
+- **Status**: Accepted (supersedes in part, since they have shipped:
   [26-12-15-101](26-12-15-101-ci-takes-the-krun-kernel-and-runtime-prebuilt-by-the-hash-of-their-inputs-and-only-main-publishes-them.md)
   §1, the kernel's build context holding its inputs and nothing else; and
   §2, the key's text as a hash of the build context alone)
 - **Date**: 2026-12-18
+
+Accepted by merging #379, 2026-12-18.
 
 ## Context
 
