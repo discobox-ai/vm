@@ -125,6 +125,10 @@ func (t *fakeToken) honored() bool {
 }
 
 type fakeSandbox struct {
+	// afterPending is a test hook, not observed provider timing. The
+	// first poll returns pending, the next sees this status or a 404
+	// ("gone"). Empty leaves the start pending.
+	afterPending            string
 	id, name, status, image string
 	vcpus                   int
 	memMiB                  uint64
@@ -471,6 +475,14 @@ func (f *fakeAPI) getSandbox(w http.ResponseWriter, r *http.Request) {
 	defer f.mu.Unlock()
 	if s := f.sandbox(w, r); s != nil {
 		reply(w, http.StatusOK, s.view(), "")
+		if s.status == "pending" && s.afterPending != "" {
+			if s.afterPending == "gone" {
+				f.sandboxes = slices.DeleteFunc(f.sandboxes, func(other *fakeSandbox) bool { return other == s })
+			} else {
+				s.status = s.afterPending
+			}
+			s.afterPending = ""
+		}
 	}
 }
 
