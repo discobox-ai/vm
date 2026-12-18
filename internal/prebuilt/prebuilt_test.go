@@ -148,12 +148,36 @@ func TestTheKeyChangesWithEveryInputAndNothingElse(t *testing.T) {
 	})
 }
 
+// A named context is an input as the build context is: a file changed in it
+// changes the key.
+func TestTheKeyChangesWithANamedContextsFiles(t *testing.T) {
+	a := newContext(t)
+	named := filepath.Join(t.TempDir(), "ubuntu-apt")
+	write(t, filepath.Join(named, "setup"), "#!/bin/sh\n", 0o755)
+	a.Target = strings.Replace(a.Target, `"platforms"`, `"contexts":{"ubuntu-apt":"`+filepath.ToSlash(named)+`"},"platforms"`, 1)
+	base := key(t, a, buildPlatform)
+	text, err := a.KeyText(buildPlatform)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(text, "\ncontext ubuntu-apt ") {
+		t.Fatalf("the key text names no named context:\n%s", text)
+	}
+	write(t, filepath.Join(named, "setup"), "#!/bin/sh\n# a comment\n", 0o755)
+	if key(t, a, buildPlatform) == base {
+		t.Fatal("a comment added to a file of a named context left the key as it was")
+	}
+}
+
 func TestATargetMustNameOneContextAndOnePlatform(t *testing.T) {
 	for _, target := range []string{
 		`not json`,
 		`{"platforms":["linux/amd64"]}`,
 		`{"context":"x","platforms":[]}`,
 		`{"context":"x","platforms":["linux/amd64","linux/arm64"]}`,
+		`{"context":"x","contexts":{"k":"target:krun-kernel"},"platforms":["linux/amd64"]}`,
+		`{"context":"x","contexts":{"k":"docker-image://ubuntu"},"platforms":["linux/amd64"]}`,
+		`{"context":"x","contexts":{"k":""},"platforms":["linux/amd64"]}`,
 	} {
 		a := Artifact{Name: "krun-kernel", Dir: "d", Target: target}
 		if err := a.Check(); err == nil {
