@@ -29,6 +29,7 @@ func TestSecrets(t *testing.T) {
 		base   bool
 	}{
 		"archil":  {"apiKey", []string{"ARCHIL_API_KEY"}, true, true},
+		"boat":    {"apiKey", []string{"BOAT_API_KEY"}, true, true},
 		"boxd":    {"apiKey", []string{"BOXD_API_KEY", "BOXD_TOKEN"}, true, true},
 		"daytona": {"apiKey", []string{"DAYTONA_API_KEY"}, true, true},
 		"docker":  {base: true},
@@ -71,7 +72,7 @@ func TestSecrets(t *testing.T) {
 	}
 }
 
-// TestSecretSends resolves where boxd, archil and daytona send their keys under a
+// TestSecretSends resolves where boxd, archil, daytona and boat send their keys under a
 // configuration: its endpoint's value, else its default, else every host
 // the definition lists, each path below the endpoint URL's own.
 func TestSecretSends(t *testing.T) {
@@ -91,6 +92,8 @@ func TestSecretSends(t *testing.T) {
 		return machine.SecretSend{Endpoint: "baseUrl", Hosts: []string{host}, Protocol: machine.SendHTTPS, Path: path,
 			Header: "Authorization", ValuePrefix: "Bearer "}
 	}
+	// boat sends its key as daytona does, a bearer at baseUrl.
+	boat := daytona
 	for _, c := range []struct {
 		driver, config string
 		want           map[string][]machine.SecretSend
@@ -108,6 +111,10 @@ func TestSecretSends(t *testing.T) {
 			daytona("api.daytona.com:443", "/")}}},
 		{"daytona", `{"region":"us-east","baseUrl":"https://daytona.example:8443/v2/"}`, map[string][]machine.SecretSend{"apiKey": {
 			daytona("daytona.example:8443", "/v2/")}}},
+		{"boat", `{}`, map[string][]machine.SecretSend{"apiKey": {
+			boat("boat.dev:443", "/api/v1/")}}},
+		{"boat", `{"baseUrl":"https://boat.example:8443/x"}`, map[string][]machine.SecretSend{"apiKey": {
+			boat("boat.example:8443", "/x/api/v1/")}}},
 		{"fake", ``, map[string][]machine.SecretSend{"key": {}}},
 		{"docker", ``, map[string][]machine.SecretSend{}},
 	} {
