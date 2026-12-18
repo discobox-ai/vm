@@ -128,14 +128,21 @@ type Config struct {
 	// stand-in whose guest is this host's process, on its network and its
 	// mounts. The suite then looks from inside it for nothing only a machine
 	// of its own shows: no resolver answering a guest whose fence closes DNS
-	// (Egress.CloseDNS), and no process ended by a stop. The fence is still
-	// checked as the driver reports it.
+	// (Egress.CloseDNS), no process ended by a stop, and no target beyond a
+	// fence (a-fenced-instance). The fence is still checked as the driver
+	// reports it.
 	HostGuest string
 	// StopKeepsGuest, when set, says why a stop of this stand-in ends no
 	// process of its guest, which is a process of this host that the stand-in
 	// does not stop. The suite skips the check that a start right after a
 	// stop is a new boot, and no other that HostGuest would also skip.
 	StopKeepsGuest string
+	// SkipFenceProbe, when set, says why a fence is not asked from inside
+	// this stand-in's guest, which reaches what this host reaches: a fenced
+	// guest would reach every target, as no fence is between it and them.
+	// The fence is still checked as the driver reports it, and no other check
+	// that HostGuest would also skip is skipped.
+	SkipFenceProbe string
 	// GuestAgent is where the disco-vm agent is in the guest, which the
 	// suite runs as `dial-host` to reach a peer through a forward. Empty
 	// skips that subtest.
@@ -400,7 +407,7 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 	// marker.
 	var committed machine.Instance
 	wrote := false
-	t.Run("boot-write-commit", func(t *testing.T) {
+	ran := t.Run("boot-write-commit", func(t *testing.T) {
 		inst := create(t, start)
 		if start.From == nil {
 			guestOS = inst.GuestOS
@@ -458,6 +465,9 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 		wrote = true
 	})
 	if !wrote {
+		if ran {
+			t.Fatal("boot-write-commit did not run, and every later case needs it: name it in -run too")
+		}
 		t.FailNow()
 	}
 	// copied is a VM of the committed one, where the driver commits, and of
@@ -699,8 +709,35 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 
 	// An instance fenced at create, to nothing from the start and to a list
 	// from a committed VM where the driver commits, reports the fence as asked, while it runs and once it
-	// stops. A driver refuses each fence it does not hold.
+	// stops; and, from inside a linux guest that is a machine of its own, it
+	// holds: the guest reaches the host it allows and no other target
+	// (fenceTargets), each of which an unfenced guest reached first, so it is
+	// the fence that stopped it. One whose fence shakes hands for a target and
+	// sends nothing more fails, as that shows no refusal. A driver refuses each fence it does not hold.
 	t.Run("a-fenced-instance", func(t *testing.T) {
+		// control is what an unfenced guest of the same start reaches, nil
+		// where the suite does not look from inside one.
+		var control map[string]fenceAnswer
+		holds := caps.Fences(&machine.Egress{}) || caps.Fences(&machine.Egress{Allow: []string{"example.com"}})
+		switch {
+		case !holds:
+		case cfg.HostGuest != "":
+			t.Logf("the fence is not asked from inside the guest: %s", cfg.HostGuest)
+		case cfg.SkipFenceProbe != "":
+			t.Logf("the fence is not asked from inside the guest: %s", cfg.SkipFenceProbe)
+		case guestOS != machine.Linux:
+			t.Logf("the fence is not asked from inside a %s guest", guestOS)
+		default:
+			inst := create(t, start)
+			m := boot(t, inst)
+			var err error
+			if control, err = fenceControl(ctx, t, m, cfg.Timeout); err != nil {
+				// The fence as the driver reports it is still checked.
+				t.Errorf("the fence is not asked from inside the guest: %v", err)
+			}
+			shutdown(t, m)
+			remove(t, driver, inst)
+		}
 		held := 0
 		for i, from := range []struct {
 			spec  machine.InstanceSpec
@@ -733,6 +770,13 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 			fenced("once created")
 			m := boot(t, inst)
 			fenced("while it runs")
+			if control != nil {
+				var allowed []string
+				if len(from.allow) > 0 {
+					allowed = []string{fenceAllowed, fenceAllowedPlain}
+				}
+				holdsFence(ctx, t, m, control, allowed, cfg.Timeout)
+			}
 			shutdown(t, m)
 			fenced("once it stops")
 		}
