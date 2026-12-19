@@ -716,6 +716,25 @@ func TestCheckReadsCapabilitiesAgain(t *testing.T) {
 	}
 }
 
+// killLimited is a driver that reports a Capabilities.KillLimit.
+type killLimited struct{ machine.Driver }
+
+func (d *killLimited) Capabilities() machine.Capabilities {
+	caps := d.Driver.Capabilities()
+	caps.KillLimit = 11 * time.Minute
+	return caps
+}
+
+// A client reports the served driver's KillLimit, so an engine on the client
+// waits as long for a kill as one beside the driver does (vm#385).
+func TestClientReportsTheKillLimit(t *testing.T) {
+	driver := &killLimited{Driver: fakeDriver(t, agent(t), t.TempDir(), "p")}
+	c := client(t, serve(t, driver, served.Options{Version: "v1", Allow: []served.Op{served.OpCapabilities}}), "v1")
+	if got := c.Capabilities().KillLimit; got != 11*time.Minute {
+		t.Fatalf("KillLimit = %s, want the served driver's, 11m0s", got)
+	}
+}
+
 // A create asked to start runs the VM on the server when OpStart allows a
 // start, and is refused, making nothing, where it does not; a window is
 // refused on the client, as Start refuses one.

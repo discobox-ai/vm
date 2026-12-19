@@ -159,6 +159,9 @@ func (s *server) capabilities() machine.Capabilities {
 		// What the driver gives is what an instance gets, whatever a client
 		// may ask; FieldURLs only lets it ask of an optional one.
 		URLs: caps.URLs,
+		// A kill on the client is the driver's, through the server, so the
+		// client's engine waits as long for it.
+		KillLimit: caps.KillLimit,
 	}
 	switch {
 	case caps.Bare == machine.BareAlways:

@@ -381,7 +381,7 @@ func (e *Engine) Start(ctx context.Context, inst Instance, opts StartOptions) er
 		return fmt.Errorf("instance %s failed to start: %w", inst.Name, err)
 	}
 	if err := e.announceService(ctx, inst, m); err != nil {
-		killErr := forceOff(ctx, m)
+		killErr := forceOff(ctx, m, e.killBudget())
 		switch {
 		case state != Paused:
 			return err
@@ -411,7 +411,7 @@ func (e *Engine) Stop(ctx context.Context, inst Instance, timeout time.Duration)
 		if err != nil {
 			return fmt.Errorf("instance %s is paused, and did not resume to stop: %w", inst.Name, err)
 		}
-		err = (&Booted{Machine: m}).Shutdown(ctx, timeout)
+		err = e.booted(m).Shutdown(ctx, timeout)
 		// Read on a ctx detached from the caller's, as the kill is: one
 		// whose ctx ended was forced off, and is told so, not that it may
 		// still be running.
@@ -426,7 +426,7 @@ func (e *Engine) Stop(ctx context.Context, inst Instance, timeout time.Duration)
 	if err != nil {
 		return err
 	}
-	return (&Booted{Machine: m}).Shutdown(ctx, timeout)
+	return e.booted(m).Shutdown(ctx, timeout)
 }
 
 // Pause freezes a running instance whole, so that Start resumes it (ADR
@@ -640,6 +640,14 @@ func (e *Engine) announceService(ctx context.Context, inst Instance, g machine.G
 // as one call holds it.
 type Booted struct {
 	Machine machine.Machine
+	// killBudget bounds Shutdown's kill; zero is defaultKillBudget.
+	killBudget time.Duration
+}
+
+// booted is m, killed within the driver's budget when it will not stop in
+// order.
+func (e *Engine) booted(m machine.Machine) *Booted {
+	return &Booted{Machine: m, killBudget: e.killBudget()}
 }
 
 // BootOptions is one boot in this process.
@@ -668,7 +676,7 @@ func (e *Engine) Boot(ctx context.Context, inst Instance, opts BootOptions) (*Bo
 	if err != nil {
 		return nil, err
 	}
-	return &Booted{Machine: m}, nil
+	return e.booted(m), nil
 }
 
 // Shutdown powers a booted machine off in order: the guest is asked, and the
@@ -677,7 +685,8 @@ func (e *Engine) Boot(ctx context.Context, inst Instance, opts BootOptions) (*Bo
 // is not trustworthy, so every stop comes through here. timeout
 // bounds the request and the stop together: a driver may do real work before
 // its guest accepts (boxd flushes the guest's disks, then asks StopVm). The
-// kill gets its own budget (killBudget), past ctx's end, so Shutdown returns
+// kill gets its own budget (the driver's Capabilities.KillLimit, or a minute
+// for one that reports none), past ctx's end, so Shutdown returns
 // at most that long after the earlier of timeout and ctx's end; a kill that
 // does not finish in it is an error saying the machine may still be running.
 func (b *Booted) Shutdown(ctx context.Context, timeout time.Duration) error {
@@ -700,25 +709,40 @@ func (b *Booted) Shutdown(ctx context.Context, timeout time.Duration) error {
 			err = ctx.Err()
 		}
 	}
-	if killErr := forceOff(ctx, b.Machine); killErr != nil {
+	budget := b.killBudget
+	if budget <= 0 {
+		budget = defaultKillBudget
+	}
+	if killErr := forceOff(ctx, b.Machine, budget); killErr != nil {
 		return fmt.Errorf("not stopped in order (%w), nor forced off, so it may still be running: %w", err, killErr)
 	}
 	return fmt.Errorf("forced off: %w", err)
 }
 
-// killBudget bounds a forced stop. A kill is the fallback once an orderly
-// stop has failed or its caller's ctx has ended, so it is detached from that
-// ctx's cancellation, or a caller whose ctx just expired would get no kill at
-// all; and it is bounded, so that whatever a driver's Kill waits on, a caller
-// is held at most this long past the point it gave up.
-var killBudget = time.Minute
+// defaultKillBudget bounds a forced stop on a driver that reports no
+// Capabilities.KillLimit. A kill is the fallback once an orderly stop has
+// failed or its caller's ctx has ended, so it is detached from that ctx's
+// cancellation, or a caller whose ctx just expired would get no kill at all;
+// and it is bounded, so that whatever a driver's Kill waits on, a caller is
+// held at most its budget past the point it gave up.
+var defaultKillBudget = time.Minute
+
+// killBudget bounds a forced stop on e's driver: its Capabilities.KillLimit,
+// so that a Kill that waits on its provider to stop the machine is not
+// abandoned before its own bound (vm#385), or defaultKillBudget.
+func (e *Engine) killBudget() time.Duration {
+	if limit := e.Driver.Capabilities().KillLimit; limit > 0 {
+		return limit
+	}
+	return defaultKillBudget
+}
 
 // forceOff kills m, with the ctx's values but not its cancellation, and
-// waits at most killBudget for it: the wait does not rely on the driver's
-// Kill returning when its ctx ends (vz's and libkrun's wait for their VM to
-// end), so a Kill that never returns is left to finish on its own.
-func forceOff(ctx context.Context, m machine.Machine) error {
-	killCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), killBudget)
+// waits at most budget for it: the wait does not rely on the driver's Kill
+// returning when its ctx ends (vz's and libkrun's wait for their VM to end),
+// so a Kill that never returns is left to finish on its own.
+func forceOff(ctx context.Context, m machine.Machine, budget time.Duration) error {
+	killCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), budget)
 	defer cancel() // only once Kill returned, or killCtx is past its deadline
 	killed := make(chan error, 1)
 	go func() { killed <- m.Kill(killCtx) }()
@@ -733,7 +757,7 @@ func forceOff(ctx context.Context, m machine.Machine) error {
 		}
 	}
 	if err != nil && killCtx.Err() != nil {
-		return fmt.Errorf("not forced off within %s: %w", killBudget, err)
+		return fmt.Errorf("not forced off within %s: %w", budget, err)
 	}
 	return err
 }
