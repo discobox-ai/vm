@@ -18,8 +18,16 @@ var pollEvery = 2 * time.Second
 
 // killLimit bounds Kill on its own, since its callers pass a context with no
 // deadline: past it, Kill gives the machine up rather than hang its caller on
-// an API that does not answer.
-var killLimit = 5 * time.Minute
+// an API that does not answer. Tests shorten it; the driver reports
+// defaultKillLimit.
+var killLimit = defaultKillLimit
+
+// defaultKillLimit is killLimit outside tests.
+const defaultKillLimit = 5 * time.Minute
+
+// killMargin is how much longer than Kill's own bound, defaultKillLimit, the
+// engine waits for it (Capabilities.KillLimit).
+const killMargin = time.Minute
 
 // vm is a running boxd machine. Nothing ties it to this process, and any
 // number of processes may hold one for the same machine (Attach). Its guest

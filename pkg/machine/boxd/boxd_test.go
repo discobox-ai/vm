@@ -1226,3 +1226,12 @@ func TestKillScriptFindsOnlyItsToken(t *testing.T) {
 		t.Fatalf("the process with another token is gone: %v", err)
 	}
 }
+
+// The engine waits longer for a kill than Kill's own bound, so a boxd stop
+// still under way is not abandoned and a Kill that runs out returns its own
+// error (vm#385).
+func TestKillLimitOutlastsKillsOwnBound(t *testing.T) {
+	if limit := (&Driver{}).Capabilities().KillLimit; limit <= defaultKillLimit {
+		t.Fatalf("Capabilities.KillLimit %s, want more than Kill's own bound, %s", limit, defaultKillLimit)
+	}
+}

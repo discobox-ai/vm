@@ -41,6 +41,10 @@ func init() {
 // waitLimit bounds each wait for a sandbox to change state.
 const waitLimit = 10 * time.Minute
 
+// killMargin is how much longer than a Kill's own bound, waitLimit, the
+// engine waits for it (Capabilities.KillLimit).
+const killMargin = time.Minute
+
 // stopLimit bounds each ask of the driver's own stops (stopAndWait): Archil
 // is given this long from taking a stop to report the sandbox stopped, and
 // is then asked once more, the nearest Archil has to forcing a guest off, and
@@ -91,7 +95,13 @@ func (d *Driver) Capabilities() machine.Capabilities {
 	return machine.Capabilities{
 		GuestOS: []machine.OS{machine.Linux},
 		Keys:    machine.KeyCapabilities{Mode: machine.KeysNone},
-		Egress:  []machine.EgressFence{machine.EgressNone, machine.EgressAllow, machine.EgressCloseDNS},
+		// Kill asks Archil to stop the sandbox and waits for it, for
+		// waitLimit at most, and a stop regularly takes more than a minute
+		// (vm#385). The engine waits killMargin longer, so a Kill that runs
+		// out of time returns its own error, naming the status Archil last
+		// reported.
+		KillLimit: waitLimit + killMargin,
+		Egress:    []machine.EgressFence{machine.EgressNone, machine.EgressAllow, machine.EgressCloseDNS},
 		// A committed VM is its stopped sandbox, and a copy a fork of it.
 		Commit: true,
 		// A pause is Archil's caller pause (POST .../pause), which keeps

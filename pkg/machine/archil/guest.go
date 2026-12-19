@@ -85,7 +85,7 @@ type guestMachine struct {
 	// last is the status watch last read, so a Kill that runs out of time
 	// says what Archil was answering.
 	last atomic.Value
-	// killLimit bounds Kill's wait for the sandbox to stop.
+	// killLimit bounds Kill, from its call until the sandbox has stopped.
 	killLimit time.Duration
 }
 
@@ -292,27 +292,39 @@ func (m *guestMachine) finish(err error) {
 }
 
 // Kill kills systemd where the guest answers, without a flush, then stops
-// the sandbox through Archil and waits for it to stop, for killLimit at
-// most: a sandbox Archil leaves running or stopping is an error naming the
-// status it last reported, not a wait without end (vm#256), since a caller
-// may kill with no deadline of its own.
+// the sandbox through Archil and waits for it to stop, all within killLimit:
+// a sandbox Archil leaves running or stopping is an error naming the status
+// it last reported, not a wait without end (vm#256), since a caller may kill
+// with no deadline of its own. The driver reports killLimit, and a margin,
+// as its Capabilities.KillLimit, so the engine does not give up first
+// (vm#385).
 func (m *guestMachine) Kill(ctx context.Context) error {
 	m.watched()
 	m.killed.Store(true)
+	parent := ctx
+	ctx, cancel := context.WithTimeout(ctx, m.killLimit)
+	defer cancel()
 	if s, err := m.api.sandbox(ctx, m.id); err == nil && s.Status == "running" {
 		m.api.haltQuietly(ctx, m.id, m.name, "")
 	}
 	if err := m.stopSandbox(ctx); err != nil {
+		if parent.Err() == nil && ctx.Err() != nil {
+			return fmt.Errorf("archil: %s was not stopped within %s and may still be running: %w", m.name, m.killLimit, err)
+		}
 		return err
 	}
-	limit := time.NewTimer(m.killLimit)
-	defer limit.Stop()
 	select {
 	case <-m.done:
 		return nil
 	case <-ctx.Done():
-		return ctx.Err()
-	case <-limit.C:
+		select {
+		case <-m.done:
+			return nil
+		default:
+		}
+		if err := parent.Err(); err != nil {
+			return err
+		}
 		last, _ := m.last.Load().(string)
 		if last == "" {
 			last = "unknown"

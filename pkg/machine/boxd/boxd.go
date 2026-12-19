@@ -133,6 +133,11 @@ func (d *Driver) Capabilities() machine.Capabilities {
 		Bare:        machine.BareStrip,
 		Networks:    true,
 		Egress:      []machine.EgressFence{machine.EgressNone, machine.EgressAllow},
+		// Kill asks boxd to stop the machine and waits for it, for
+		// defaultKillLimit at most. The engine waits killMargin longer, so
+		// it does not abandon a stop boxd is still carrying out (vm#385),
+		// and a Kill that runs out returns its own error.
+		KillLimit: defaultKillLimit + killMargin,
 		// Ingress is the default proxy, closed for a VM whose ingress URL
 		// is asked off; the pool URL is the direct one on networks, else
 		// the ingress one.

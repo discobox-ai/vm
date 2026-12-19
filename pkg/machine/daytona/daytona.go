@@ -45,6 +45,9 @@ func init() {
 const (
 	// waitLimit bounds each wait for a sandbox to change status.
 	waitLimit = 10 * time.Minute
+	// killMargin is how much longer than a Kill's own bound, waitLimit,
+	// the engine waits for it (Capabilities.KillLimit).
+	killMargin = time.Minute
 	// pollEvery is how often a wait reads the sandbox again.
 	pollEvery = time.Second
 	// listLimit bounds a wait for Daytona's listing to catch up with a
@@ -92,6 +95,13 @@ func (*Driver) Capabilities() machine.Capabilities {
 	return machine.Capabilities{
 		GuestOS: []machine.OS{machine.Linux},
 		Keys:    machine.KeyCapabilities{Mode: machine.KeysNone},
+		// Kill asks Daytona to stop the sandbox and waits for it, for
+		// waitLimit at most. How long Daytona's stop takes has not been
+		// measured; archil's regularly takes more than the engine's default
+		// minute (vm#385). The engine waits killMargin longer than Kill's
+		// bound, so a Kill that runs out of time returns its own error,
+		// naming the status Daytona last reported.
+		KillLimit: waitLimit + killMargin,
 		// Daytona's network policy, outside the VM: block_all for nothing,
 		// allowed domains and IPv4 ranges for a list (edge.go). Not
 		// close-dns: Daytona's resolver answers an allowed name (an
