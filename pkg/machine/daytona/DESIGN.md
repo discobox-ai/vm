@@ -38,6 +38,13 @@ driver was rewritten on it, along archil's lines.
   between starts, then is paused, which keeps its memory, and Start resumes
   it, as a provider pause at a session's limit is. Every Start and Attach
   restarts the countdown (`api.renew`). No idle expiry.
+- **A kill is Daytona's stop, waited out.** `Kill` halts systemd, asks
+  Daytona to stop the sandbox, and waits for the watcher to see it stopped,
+  all within `killLimit` (`waitLimit`, 10 min). The driver reports
+  `Capabilities.KillLimit` a minute past that, so the engine does not
+  abandon a stop Daytona is still carrying out, as it did archil's at its
+  default minute (vm#385). How long Daytona's stop takes has not been
+  measured.
 - **A fresh VM** is a sandbox of the driver's base, an OCI image
   (`Config.Base`, `Format: OCIImage`) pulled into the project once under a
   name of its own (`baseImageName`, `POST /images`, replayed by a second
