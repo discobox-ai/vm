@@ -5,10 +5,11 @@ import (
 	"time"
 )
 
-// SetKillBudget sets how long a forced stop may take, for the length of t.
+// SetKillBudget sets how long a forced stop may take on a driver that
+// reports no Capabilities.KillLimit, for the length of t.
 func SetKillBudget(t *testing.T, d time.Duration) {
 	t.Helper()
-	old := killBudget
-	killBudget = d
-	t.Cleanup(func() { killBudget = old })
+	old := defaultKillBudget
+	defaultKillBudget = d
+	t.Cleanup(func() { defaultKillBudget = old })
 }

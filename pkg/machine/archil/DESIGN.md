@@ -191,7 +191,13 @@ nothing on the host, and the guest runs systemd (ADR 26-11-20-447):
   Destroy removes once Archil stops it, and the create's error says a sandbox is left. A
   create's stop so ends within `haltLimit`, two `stopLimit`s, and the
   reads and second ask between them (about 2.5 min), not `waitLimit`. The fake injects a stop taken and not carried out
-  (`hangStops`). A `Kill` that runs out says
+  (`hangStops`). `Kill` is bounded as a whole by `killLimit`
+  (`waitLimit`): its halt, its stop, and its wait for the watcher. The
+  driver reports `Capabilities.KillLimit` a minute past that, so the engine
+  does not abandon a kill Archil is still carrying out. Archil's stop
+  regularly takes more than the engine's default minute (2 min on
+  2026-12-18), and an engine that gave up first left the sandbox running
+  (vm#385). A `Kill` that runs out says
   the machine may still be running, with the status the watcher last read
   from Archil; the driver has no logger, and that error is how a sandbox
   stuck in a state shows.

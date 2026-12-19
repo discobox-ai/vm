@@ -344,6 +344,42 @@ func TestKillIsBoundedWhenTheSandboxNeverStops(t *testing.T) {
 	}
 }
 
+// TestKillIsBoundedWhileTheSandboxStaysPausing: killLimit bounds the whole
+// Kill, the wait for a sandbox still pausing before its stop included, so
+// the engine, which waits Capabilities.KillLimit for it, gets Kill's own
+// error rather than giving up first (vm#385).
+func TestKillIsBoundedWhileTheSandboxStaysPausing(t *testing.T) {
+	f := newFakeAPI(t, t.TempDir())
+	ctx := context.Background()
+	d := f.driver(t, "kills", "debian:sid")
+	if limit := d.Capabilities().KillLimit; limit <= waitLimit {
+		t.Fatalf("Capabilities.KillLimit %s, want more than Kill's own bound, %s", limit, waitLimit)
+	}
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "vm"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.Destroy(context.Background(), inst) })
+	f.mu.Lock()
+	f.sandboxes[0].status = "pausing"
+	f.mu.Unlock()
+	t.Cleanup(func() {
+		f.mu.Lock()
+		f.sandboxes[0].status = "stopped"
+		f.mu.Unlock()
+	})
+	m := newMachine(d.api, f.sandboxes[0].id, inst.Name)
+	m.killLimit = 3 * time.Second
+	start := time.Now()
+	err = m.Kill(ctx)
+	if err == nil || !strings.Contains(err.Error(), "was not stopped within 3s") || !strings.Contains(err.Error(), "may still be running") {
+		t.Fatalf("a kill of a sandbox that stays pausing: %v, want an error naming its bound", err)
+	}
+	if took := time.Since(start); took < m.killLimit || took > m.killLimit+5*time.Second {
+		t.Fatalf("a kill bounded by %s returned after %s", m.killLimit, took.Round(time.Second))
+	}
+}
+
 // TestStopAndWaitReturnsAStopArchilRefuses: the driver's own stop, refused
 // with a 409 while the sandbox runs or is still pending, fails with the
 // refusal rather than wait for a stop that was never accepted.

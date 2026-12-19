@@ -3,6 +3,7 @@ package daytona
 import (
 	"archive/tar"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1585,5 +1586,33 @@ func TestAServiceURLHoldsItsToken(t *testing.T) {
 	// The expiry is given to the second.
 	if life := c.Expires.Sub(before); life < urlLife-2*time.Second || life > urlLife+time.Minute {
 		t.Fatalf("a URL that lasts %s, want %s", life, urlLife)
+	}
+}
+
+// TestKillIsBoundedWhileTheSandboxStaysPausing: killLimit bounds the whole
+// Kill, the wait for a sandbox still pausing before its stop included, and
+// the engine waits longer for it (Capabilities.KillLimit), so a Daytona stop
+// still under way is not abandoned and a Kill that runs out returns its own
+// error (vm#385).
+func TestKillIsBoundedWhileTheSandboxStaysPausing(t *testing.T) {
+	if limit := (&Driver{}).Capabilities().KillLimit; limit <= waitLimit {
+		t.Fatalf("Capabilities.KillLimit %s, want more than Kill's own bound, %s", limit, waitLimit)
+	}
+	f, d, inst := startedVM(t)
+	t.Cleanup(func() { f.set(inst.ID, func(s *fakeSandbox) { s.status = statusStopped }) })
+	sb, err := d.api.sandbox(t.Context(), inst.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.set(inst.ID, func(s *fakeSandbox) { s.status = statusPausing })
+	m := newMachine(d.api, sb, inst.Name, pollEvery)
+	m.killLimit = 3 * time.Second
+	start := time.Now()
+	err = m.Kill(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "was not stopped within 3s") || !strings.Contains(err.Error(), "may still be running") {
+		t.Fatalf("a kill of a sandbox that stays pausing: %v, want an error naming its bound", err)
+	}
+	if took := time.Since(start); took < m.killLimit || took > m.killLimit+5*time.Second {
+		t.Fatalf("a kill bounded by %s returned after %s", m.killLimit, took.Round(time.Second))
 	}
 }
