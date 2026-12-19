@@ -46,10 +46,16 @@ binary, and its VMs outlive it.
 machine only if it will not answer or not stop within the timeout, or the
 caller's ctx ends first: a hard stop is a dirty unmount, and a VM committed
 from one is not trustworthy. The kill, there and where `Start` stops a guest
-it could not tell, gets its own budget of a minute, detached from the
-caller's ctx so a caller whose ctx just ended still gets one, and bounded so
-that whatever a driver's `Kill` waits on, `Stop` returns at most that long
-after the earlier of its timeout and its ctx's end. The engine waits for the
+it could not tell, gets its own budget, detached from the caller's ctx so a
+caller whose ctx just ended still gets one, and bounded so that whatever a
+driver's `Kill` waits on, `Stop` returns at most that long after the earlier
+of its timeout and its ctx's end. The budget is the driver's
+`Capabilities.KillLimit`, or a minute for a driver that reports none. A
+driver whose `Kill` asks its provider to stop the machine and waits for it
+(boxd, archil, daytona) reports more than its `Kill`'s own bound, so the
+engine does not cut that bound short. Archil's stop regularly takes more than
+a minute, and an engine that gave up at one left the sandbox running
+(vm#385). The engine waits for the
 kill itself, so the bound holds for a `Kill` that ignores its ctx (vz's and
 libkrun's wait for their VM to end), which is left to finish on its own. A
 kill that does not finish in it is an error saying the machine may still be

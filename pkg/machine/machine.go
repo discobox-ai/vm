@@ -228,6 +228,14 @@ type Capabilities struct {
 	// when asked (it can give one and withhold one), or always
 	// (InstanceSpec.URLs).
 	URLs URLCapabilities `json:"urls"`
+	// KillLimit is the longest the driver's Machine.Kill takes, given a ctx
+	// with no earlier deadline: the engine waits that long for a forced stop
+	// before it says the machine may still be running. Zero is the engine's
+	// default, a minute. A driver whose Kill asks its provider to stop the
+	// machine and waits for it to report stopped (boxd, archil, daytona)
+	// reports more than Kill's own bound on that wait and the requests
+	// before it.
+	KillLimit time.Duration `json:"killLimit,omitempty"`
 }
 
 // BareReach is whether a driver's machines hold nothing of its provider's

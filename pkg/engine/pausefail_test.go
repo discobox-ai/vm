@@ -17,7 +17,7 @@ import (
 // (resume), or the machine it returns fails a copy into its guest (write),
 // an orderly shutdown (shutdown), or a kill (kill, or hang: one that waits
 // until its ctx ends), as a provider that stopped answering would; onShutdown
-// sees the shutdown asked.
+// sees the shutdown asked. A machine it attaches to fails the same way.
 // Everything else is its Driver's.
 type breaking struct {
 	machine.Driver
@@ -25,6 +25,26 @@ type breaking struct {
 	hang                          bool
 	// onShutdown, if set, is called as the machine is asked to shut down.
 	onShutdown func()
+	// killAfter is how long a kill takes, as a provider's asynchronous
+	// stop does, before the machine is killed; killLimit, if set, is the
+	// driver's Capabilities.KillLimit.
+	killAfter, killLimit time.Duration
+}
+
+func (d *breaking) Capabilities() machine.Capabilities {
+	caps := d.Driver.Capabilities()
+	if d.killLimit > 0 {
+		caps.KillLimit = d.killLimit
+	}
+	return caps
+}
+
+func (d *breaking) Attach(ctx context.Context, inst machine.Instance) (machine.Machine, error) {
+	m, err := d.Driver.Attach(ctx, inst)
+	if err != nil {
+		return nil, err
+	}
+	return &broken{Machine: m, d: d}, nil
 }
 
 func (d *breaking) Start(ctx context.Context, inst machine.Instance, opts machine.BootOptions) (machine.Machine, error) {
@@ -69,12 +89,30 @@ func (m *broken) Kill(ctx context.Context) error {
 	if m.d.kill != nil {
 		return m.d.kill
 	}
+	if m.d.killAfter > 0 {
+		select {
+		case <-time.After(m.d.killAfter):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 	return m.Machine.Kill(ctx)
 }
 
 // pausedBehind starts a fake instance and pauses it, and returns an engine
 // on a breaking driver over the same fake, which the test sets to fail.
 func pausedBehind(t *testing.T, name string) (*engine.Engine, *breaking, engine.Instance) {
+	t.Helper()
+	return behind(t, name, true)
+}
+
+// runningBehind is pausedBehind with the instance left running.
+func runningBehind(t *testing.T, name string) (*engine.Engine, *breaking, engine.Instance) {
+	t.Helper()
+	return behind(t, name, false)
+}
+
+func behind(t *testing.T, name string, pause bool) (*engine.Engine, *breaking, engine.Instance) {
 	t.Helper()
 	ctx := context.Background()
 	e, _ := fakeEngine(t)
@@ -92,8 +130,10 @@ func pausedBehind(t *testing.T, name string) (*engine.Engine, *breaking, engine.
 	if err := e.Start(ctx, inst, engine.StartOptions{Timeout: 30 * time.Second}); err != nil {
 		t.Fatal(err)
 	}
-	if err := fake.Pause(ctx, base, inst); err != nil {
-		t.Fatal(err)
+	if pause {
+		if err := fake.Pause(ctx, base, inst); err != nil {
+			t.Fatal(err)
+		}
 	}
 	d := &breaking{Driver: base}
 	e.Driver = d
@@ -303,4 +343,33 @@ func TestStopOfAPausedInstanceWhoseContextEndsIsForcedOff(t *testing.T) {
 	if got := e.State(context.Background(), inst); got != engine.Stopped {
 		t.Fatalf("an instance forced off is %s", got)
 	}
+}
+
+// A Kill that outlasts the engine's default budget but not the driver's own
+// Capabilities.KillLimit, as an Archil stop that takes two minutes does
+// (vm#385), is waited out: Stop says the machine was forced off, not that it
+// may still be running, and it ends stopped. A driver that reports no
+// KillLimit still has the default budget.
+func TestStopWaitsOutAKillWithinTheDriversLimit(t *testing.T) {
+	engine.SetKillBudget(t, 100*time.Millisecond)
+	t.Run("within the driver's limit", func(t *testing.T) {
+		e, d, inst := runningBehind(t, "slow")
+		d.shutdown, d.killAfter, d.killLimit = errDown, 500*time.Millisecond, time.Minute
+		err := e.Stop(context.Background(), inst, time.Second)
+		if err == nil || !strings.HasPrefix(err.Error(), "forced off: ") || strings.Contains(err.Error(), "may still be running") {
+			t.Fatalf("stop whose kill takes longer than the default budget but within the driver's limit: %v, want it forced off", err)
+		}
+		if got := e.State(context.Background(), inst); got != engine.Stopped {
+			t.Fatalf("an instance forced off is %s", got)
+		}
+	})
+	t.Run("no limit of the driver's", func(t *testing.T) {
+		e, d, inst := runningBehind(t, "slower")
+		d.shutdown, d.killAfter = errDown, 500*time.Millisecond
+		err := e.Stop(context.Background(), inst, time.Second)
+		want := "not stopped in order (" + errDown.Error() + "), nor forced off, so it may still be running: not forced off within 100ms: "
+		if err == nil || !strings.HasPrefix(err.Error(), want) {
+			t.Fatalf("stop whose kill outlasts the default budget: %v, want %q", err, want)
+		}
+	})
 }
