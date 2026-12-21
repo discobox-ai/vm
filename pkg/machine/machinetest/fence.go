@@ -552,8 +552,9 @@ func controlResolve(control map[string]fenceAnswer, allowed []string) []string {
 // whether or not control had one, or an undecided answer where control had
 // one. missed is an allowed target that gave no answer, or another than
 // control had. Of the allowed host's two forms, only the one allowedTarget
-// picks is checked: the other is one the guest did not ask, since it asks
-// fenceAllowedPlain only where it has no curl for fenceAllowed.
+// picks is checked: fenceAllowed where the guest has curl, as a fence need
+// not let fenceAllowedPlain through, and fenceAllowedPlain where it has none,
+// as fenceAllowed is not asked there.
 func fenceBreaks(control, fenced map[string]fenceAnswer, allowed []string) (reached map[string]string, missed []string) {
 	reached = map[string]string{}
 	for _, u := range fenceTargets {
