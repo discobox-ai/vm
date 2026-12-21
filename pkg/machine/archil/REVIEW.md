@@ -162,6 +162,13 @@
   `haltScript` first; a new path that stops one goes through `stopAndWait`
   or the machine's `Shutdown` or `Kill`. The container fake's stop plays
   that grace and fails the test where a service outlives it.
+- **No error or debug line holds a signed URL's query.** The query is a
+  token. An error from the HTTP or WebSocket client quotes the whole URL, so
+  a new call to a signed URL passes its error through `withoutQuery` before
+  it wraps, logs, or returns the error. `withoutQuery` cleans only the
+  request's own URL, not the cause, so the call also uses `refuseRedirects`:
+  Go's client puts a malformed `Location`, which may repeat the token, in the
+  cause.
 - **A lost connection says nothing of the command.** It is
   `errConnectionLost` (`machine.ErrUnavailable`), and only what is safe to
   run again, though an earlier try still runs, goes through `rerunLost`.

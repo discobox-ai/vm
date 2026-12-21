@@ -234,6 +234,12 @@ nothing on the host, and the guest runs systemd (ADR 26-11-20-447):
   `dialTries` tries signs a new URL, with a growing wait, and the last
   refusal is `machine.ErrUnavailable`. Nothing was sent on a connection that
   was never made, so every process and kill is safe to dial again.
+- **A failed dial's error leaves out the signed URL's query**
+  (`withoutQuery`, vm#392). The query holds a token that opens the sandbox's
+  process API to anyone who has it, and callers log the errors they get. The
+  error keeps the rest of the URL, and wraps the cause. The dial follows no
+  redirect (`refuseRedirects`): Go's client sends the signed URL to the new
+  address as the `Referer`, and quotes a malformed `Location` in its error.
 - **A process whose connection is lost is unknown, not failed**
   (`errConnectionLost`, vm#345): a connection that ends before "started" or
   "exit" says nothing of the command, which may have run, in part or whole,

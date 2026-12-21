@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -161,6 +163,40 @@ func rerunLost(ctx context.Context, op func() error) error {
 	}
 }
 
+// withoutQuery is err, a failed dial of a signed URL, without the URL's
+// query. The query holds the token, which opens the sandbox to anyone who
+// has it, and callers log the errors they get. The *url.Error in err is
+// built again, because the errors that wrap it already hold its text. Its
+// cause stays wrapped. The URL is cut, not parsed, because the error may be
+// that it does not parse.
+func withoutQuery(err error) error {
+	ue, ok := errors.AsType[*url.Error](err)
+	if !ok {
+		return err
+	}
+	bare, _, _ := strings.Cut(ue.URL, "?")
+	return &url.Error{Op: ue.Op, URL: bare, Err: ue.Err}
+}
+
+// refuseRedirects fails a request that is answered with a redirect. The
+// http.Client that follows one sends the signed URL, token included, to the
+// new address as the Referer, and quotes a Location that does not parse in
+// its error. It reads the Location before it calls CheckRedirect, so the
+// redirect is refused here, where the client never sees it.
+type refuseRedirects struct{ next http.RoundTripper }
+
+func (t refuseRedirects) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := t.next.RoundTrip(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		_ = resp.Body.Close()
+		return nil, fmt.Errorf("refused a redirect (%d): the driver follows none from a signed URL", resp.StatusCode)
+	}
+	return resp, nil
+}
+
 // dialProcess opens the sandbox's process API. A URL whose handshake is
 // answered 401 or 404 is signed again and dialed, dialTries times at most:
 // the key is not what was refused, since the same key just signed the URL
@@ -173,7 +209,7 @@ func (a *api) dialProcess(ctx context.Context, sandbox string) (*websocket.Conn,
 			return nil, err
 		}
 		started := time.Now()
-		conn, resp, err := websocket.Dial(ctx, u, &websocket.DialOptions{HTTPClient: &http.Client{Transport: a.http.Transport}})
+		conn, resp, err := websocket.Dial(ctx, u, &websocket.DialOptions{HTTPClient: &http.Client{Transport: refuseRedirects{a.http.Transport}}})
 		if resp != nil && resp.Body != nil {
 			_ = resp.Body.Close()
 		}
@@ -181,6 +217,7 @@ func (a *api) dialProcess(ctx context.Context, sandbox string) (*websocket.Conn,
 			conn.SetReadLimit(-1)
 			return conn, nil
 		}
+		err = withoutQuery(err)
 		status := 0
 		if resp != nil {
 			status = resp.StatusCode
