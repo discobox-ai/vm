@@ -168,7 +168,7 @@ type guestMachine struct {
 	// last is the state watch last read, so a Kill that runs out of time
 	// says what Boat was answering.
 	last atomic.Value
-	// killLimit bounds Kill's wait for the sandbox to stop.
+	// killLimit bounds Kill, from its call until the sandbox has stopped.
 	killLimit time.Duration
 }
 
@@ -483,11 +483,12 @@ func (m *guestMachine) finish(err error) {
 }
 
 // Kill stops the sandbox without a flush (Boat's forced stop) and waits for
-// it to stop, for killLimit at most: a sandbox Boat leaves running or
-// archiving is an error naming the state it last reported, not a wait
-// without end, since a caller may kill with no deadline of its own. One
-// whose state could no longer be read is an error too, as it may still
-// run.
+// it to stop, all within killLimit: a sandbox Boat leaves running or
+// archiving, or will not yet take a stop, is an error naming its bound, not
+// a wait without end, since a caller may kill with no deadline of its own.
+// One whose state could no longer be read is an error too, as it may still
+// run. The driver reports killLimit, and a margin, as its
+// Capabilities.KillLimit, so the engine does not give up first (vm#385).
 func (m *guestMachine) Kill(ctx context.Context) error {
 	m.watched()
 	m.killed.Store(true)
@@ -497,6 +498,9 @@ func (m *guestMachine) Kill(ctx context.Context) error {
 	// stopped anyway: Boat's forced stop ends a graceful one under way.
 	if sb, err := m.d.api.sandbox(limit, m.id); err != nil || sb.State != stateArchived {
 		if err := m.d.stopWhenAble(limit, m.id, true); err != nil {
+			if ctx.Err() == nil && limit.Err() != nil {
+				return fmt.Errorf("boat: %s was not stopped within %s and may still be running: %w", m.name, m.killLimit, err)
+			}
 			return fmt.Errorf("boat: stop %s: %w", m.name, err)
 		}
 	}
@@ -507,6 +511,15 @@ func (m *guestMachine) Kill(ctx context.Context) error {
 		}
 		return nil
 	case <-limit.Done():
+		// A sandbox that stopped as the bound ran out has stopped.
+		select {
+		case <-m.done:
+			if lost := m.lost.Load(); lost != nil {
+				return fmt.Errorf("boat: %s was stopped, but may still be running: %w", m.name, *lost)
+			}
+			return nil
+		default:
+		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}

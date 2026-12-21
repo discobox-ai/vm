@@ -208,9 +208,13 @@ copy-of-a-copy ones included, and nothing left behind.
 - **Boat's own systemd** is the guest's; the driver starts nothing.
 - **A shutdown** is a `sync`, then Boat's stop; a kill is Boat's forced
   stop, sent to a sandbox still archiving too, and again while Boat
-  answers that one starting can't take it yet (409). A kill whose wait
-  lost the sandbox's state is an error, as it may still run. A reboot is
-  refused.
+  answers that one starting can't take it yet (409), all within
+  `killLimit` (`waitLimit`, 10 min), past which it is an error naming that
+  bound. The driver reports `Capabilities.KillLimit` a minute past it, so
+  the engine does not abandon a stop Boat is still carrying out, as it did
+  archil's at its default minute (vm#385). How long Boat's stop takes has
+  not been measured. A kill whose wait lost the sandbox's state is an
+  error, as it may still run. A reboot is refused.
 - **A service listens on the guest's loopback** (`Listen`,
   `127.0.0.1:7302`), where Boat's edge relays its URL (above), and nothing
   on the sandbox's public address reaches it.
