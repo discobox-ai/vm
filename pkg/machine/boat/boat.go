@@ -38,6 +38,9 @@ func init() {
 const (
 	// waitLimit bounds each wait for a sandbox to change state.
 	waitLimit = 10 * time.Minute
+	// killMargin is how much longer than a Kill's own bound, waitLimit,
+	// the engine waits for it (Capabilities.KillLimit).
+	killMargin = time.Minute
 	// pollEvery is how often a wait reads the sandbox again.
 	pollEvery = time.Second
 	// listLimit bounds a wait for Boat's listing to catch up with a create
@@ -103,6 +106,13 @@ func (*Driver) Capabilities() machine.Capabilities {
 		// Sandboxes have no path to each other's services, so a peer
 		// reaches one there too.
 		URLs: machine.URLCapabilities{Ingress: machine.URLAlways, Pool: machine.URLAlways, Credential: true, Shared: true},
+		// Kill asks Boat for its forced stop and waits for the sandbox to
+		// stop, all within waitLimit. How long Boat's stop takes has not been
+		// measured; archil's regularly takes more than the engine's default
+		// minute (vm#385). The engine waits killMargin longer than Kill's
+		// bound, so a Kill that runs out of time returns its own error,
+		// naming the state Boat last reported.
+		KillLimit: waitLimit + killMargin,
 	}
 }
 

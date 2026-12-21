@@ -437,6 +437,56 @@ func TestKillStopsASandboxItCouldNotRead(t *testing.T) {
 	}
 }
 
+// TestKillIsBoundedWhileTheSandboxWontStop: killLimit bounds the whole
+// Kill, the stop Boat will not yet take included, and the engine waits
+// longer for it (Capabilities.KillLimit), so a Boat stop still under way is
+// not abandoned and a Kill that runs out returns its own error (vm#385).
+func TestKillIsBoundedWhileTheSandboxWontStop(t *testing.T) {
+	if limit := (&Driver{}).Capabilities().KillLimit; limit <= waitLimit {
+		t.Fatalf("Capabilities.KillLimit %s, want more than Kill's own bound, %s", limit, waitLimit)
+	}
+	if testing.Short() {
+		t.Skip("boots the fake's guests")
+	}
+	f := newFakeAPI(t, t.TempDir())
+	d := f.driver(t, "p")
+	ctx := context.Background()
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "vm", Start: &machine.BootOptions{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	setState := func(state string) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		for _, s := range f.sandboxes {
+			if s.id == inst.ID {
+				s.state, s.next = state, ""
+			}
+		}
+	}
+	t.Cleanup(func() { setState(stateReady); _ = d.Destroy(context.Background(), inst) })
+	m, err := d.Attach(ctx, inst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gm, ok := m.(*guestMachine)
+	if !ok {
+		t.Fatalf("Attach gave a %T", m)
+	}
+	// A sandbox Boat holds as still provisioning: its stop is refused 409,
+	// and the kill tries again until its bound.
+	setState("provisioning")
+	gm.killLimit = 3 * time.Second
+	start := time.Now()
+	err = gm.Kill(ctx)
+	if err == nil || !strings.Contains(err.Error(), "was not stopped within 3s") || !strings.Contains(err.Error(), "may still be running") {
+		t.Fatalf("a kill of a sandbox that will not stop: %v, want an error naming its bound", err)
+	}
+	if took := time.Since(start); took < gm.killLimit || took > gm.killLimit+5*time.Second {
+		t.Fatalf("a kill bounded by %s returned after %s", gm.killLimit, took.Round(time.Second))
+	}
+}
+
 // TestACommitWhoseForkWentLeavesTheVM: the fork was removed before the old
 // sandbox's delete (by another commit's clearLeftovers, or a person), so
 // the commit fails and deletes nothing: the VM is as it was.

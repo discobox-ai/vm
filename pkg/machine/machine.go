@@ -232,7 +232,7 @@ type Capabilities struct {
 	// with no earlier deadline: the engine waits that long for a forced stop
 	// before it says the machine may still be running. Zero is the engine's
 	// default, a minute. A driver whose Kill asks its provider to stop the
-	// machine and waits for it to report stopped (boxd, archil, daytona)
+	// machine and waits for it to report stopped (boxd, archil, daytona, boat)
 	// reports more than Kill's own bound on that wait and the requests
 	// before it.
 	KillLimit time.Duration `json:"killLimit,omitempty"`

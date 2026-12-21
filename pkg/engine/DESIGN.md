@@ -52,7 +52,7 @@ driver's `Kill` waits on, `Stop` returns at most that long after the earlier
 of its timeout and its ctx's end. The budget is the driver's
 `Capabilities.KillLimit`, or a minute for a driver that reports none. A
 driver whose `Kill` asks its provider to stop the machine and waits for it
-(boxd, archil, daytona) reports more than its `Kill`'s own bound, so the
+(boxd, archil, daytona, boat) reports more than its `Kill`'s own bound, so the
 engine does not cut that bound short. Archil's stop regularly takes more than
 a minute, and an engine that gave up at one left the sandbox running
 (vm#385). The engine waits for the
