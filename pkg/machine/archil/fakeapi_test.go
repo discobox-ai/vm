@@ -60,7 +60,13 @@ type fakeAPI struct {
 	pageSize int
 	// refusePause answers a pause 409 and leaves the sandbox running, as
 	// Archil does one it will not pause as it is.
-	refusePause                  bool
+	refusePause bool
+	// pauseFindsPending has a pause find the sandbox pending, as one
+	// stopped and started under the driver's call is, and refuse it.
+	pauseFindsPending bool
+	// abandonPause takes a pause and gives it up: the sandbox is pausing,
+	// then running again, as seen on Archil on 2026-12-19 (vm#387).
+	abandonPause                 bool
 	refuseNetwork, ignoreNetwork bool
 	extraNetworkRule             any
 	// refuseStop answers a stop 409 and leaves the sandbox as it is. It is
@@ -593,11 +599,14 @@ func (f *fakeAPI) stopSandbox(w http.ResponseWriter, r *http.Request) {
 
 // pauseSandbox pauses a running sandbox, as Archil's pause does (and as it
 // does itself at a session's limit), answering 202. Its guest keeps running:
-// the fake's pause is its status alone.
+// the fake's pause is its status alone. abandonPause's is given up.
 func (f *fakeAPI) pauseSandbox(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	s := f.sandbox(w, r)
+	if s != nil && f.pauseFindsPending {
+		f.startAgain(s)
+	}
 	switch {
 	case s == nil:
 		return
@@ -606,7 +615,37 @@ func (f *fakeAPI) pauseSandbox(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.status = "paused"
+	if f.abandonPause {
+		f.abandon(s)
+	}
 	reply(w, http.StatusAccepted, s.view(), "")
+}
+
+// abandon plays a pause of s that Archil gives up: s is pausing for
+// longer than the driver waits between its reads, then running again. f.mu
+// is held.
+func (f *fakeAPI) abandon(s *fakeSandbox) {
+	s.status = "pausing"
+	time.AfterFunc(1500*time.Millisecond, func() {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if s.status == "pausing" {
+			s.status = "running"
+		}
+	})
+}
+
+// startAgain plays a sandbox started again: pending for longer than the
+// driver waits between its reads, then running. f.mu is held.
+func (f *fakeAPI) startAgain(s *fakeSandbox) {
+	s.status = "pending"
+	time.AfterFunc(1500*time.Millisecond, func() {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if s.status == "pending" {
+			s.status = "running"
+		}
+	})
 }
 
 func (f *fakeAPI) resumeSandbox(w http.ResponseWriter, r *http.Request) {

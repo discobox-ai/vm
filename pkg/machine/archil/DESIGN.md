@@ -207,10 +207,15 @@ nothing on the host, and the guest runs systemd (ADR 26-11-20-447):
   (`Capabilities.Pause`), reported since that pause was seen on Archil
   itself (2026-11-21: `machinetest`'s pause-and-resume, and by hand): a
   process Archil restores keeps its PID, and the guest's clock is current at
-  resume. Archil's docs count `max_ttl_seconds` against a powered-on session
-  only; whether Archil stops a sandbox left paused, and after how long, is
-  neither documented nor seen. A process a guest
-  operation starts in the background is killed with the operation's process
+  resume. Archil can give a pause up, the sandbox going from `pausing` back
+  to `running` (seen 2026-12-19, vm#387). Its docs say a sandbox whose pause
+  it has taken reports `pausing` until it is `paused`, so `running` after
+  that is a pause given up: `Pause` fails saying so, `Start` returns the
+  running machine, and a stop halts and flushes the guest before it asks
+  Archil to stop. The fake injects one (`abandonPause`). Archil's docs count
+  `max_ttl_seconds` against a powered-on session only; whether Archil stops a
+  sandbox left paused, and after how long, is neither documented nor seen. A
+  process a guest operation starts in the background is killed with the operation's process
   group, unless it leaves the group (`setsid`). A request to 7302 carrying a port token starts a stopped sandbox or
   resumes a paused one (seen 2026-11-16 of an exposed port: a stopped VM ran
   2.8 s after a `GET` of its URL), so a VM stopped by the engine can be

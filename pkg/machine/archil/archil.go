@@ -156,6 +156,16 @@ func (a *api) waitFor(ctx context.Context, id string, states ...string) (sandbox
 	}
 }
 
+// pauseEnded is s, read again once Archil is done pausing it: paused,
+// running again where Archil gave the pause up (seen 2026-12-19, vm#387), or
+// stopped. One not pausing is returned as it is.
+func (a *api) pauseEnded(ctx context.Context, s sandbox) (sandbox, error) {
+	if s.Status != "pausing" {
+		return s, nil
+	}
+	return a.waitFor(ctx, s.ID, "paused", "running", "stopped", "exited")
+}
+
 // stopAndWait stops a sandbox that runs and waits until it has: for
 // d.stopLimit once Archil has taken the stop, then, asking the stop again,
 // as long once more. One still not stopped then is errNotStopped, naming
@@ -168,15 +178,13 @@ func (d *Driver) stopAndWait(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
+	// Archil stops a paused sandbox, or a running one, not one still pausing.
+	if s, err = d.api.pauseEnded(ctx, s); err != nil {
+		return err
+	}
 	switch s.Status {
 	case "stopped", "exited", "failed":
 		return nil
-	case "pausing":
-		// Archil stops a paused sandbox, not one still pausing.
-		if _, err := d.api.waitFor(ctx, id, "paused"); err != nil {
-			return err
-		}
-		fallthrough
 	case "paused", "running", "pending":
 		if s.Status == "running" {
 			d.api.haltQuietly(ctx, id, s.Name, dataDiskPath)
@@ -594,7 +602,8 @@ func (d *Driver) Start(ctx context.Context, inst machine.Instance, opts machine.
 		return nil, err
 	}
 	if sb.Status == "stopping" || sb.Status == "pausing" {
-		if sb, err = d.api.waitFor(ctx, sb.ID, "stopped", "exited", "paused"); err != nil {
+		// A pause Archil gives up leaves the sandbox running.
+		if sb, err = d.api.waitFor(ctx, sb.ID, "stopped", "exited", "paused", "running"); err != nil {
 			return nil, err
 		}
 	}
