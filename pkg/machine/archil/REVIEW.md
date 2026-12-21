@@ -181,6 +181,10 @@
   `stopAccepted`, which reads the sandbox again, and every wait for a state
   is bounded (`waitFor`, `Kill`'s `killLimit`), never a bare wait on the
   watcher: a caller may pass `context.Background()`.
+- **A wait on a `pausing` sandbox also ends at `running`.** Archil can give
+  a pause up, and a wait that named only `paused` held `Start` for its
+  caller's 10 minutes (vm#387). A stop waits through `pauseEnded` before it
+  decides whether to run `haltScript`, since the guest may be running again.
 - **A stop the driver waits on is bounded by `stopLimit`, not `waitLimit`.**
   A sandbox that took its stop and runs on held a create in "starting" for
   minutes (vm#295). A new wait for a stop the driver asked goes through

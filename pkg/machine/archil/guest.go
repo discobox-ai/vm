@@ -176,7 +176,8 @@ func (m *guestMachine) Info(ctx context.Context) (machine.GuestInfo, error) {
 // down: a discobox has no shutdown to run, and Archil's stop of a guest
 // still running systemd waited out its grace, about 30 s (vm#217). A flush
 // that fails is an error, and no stop is asked: the caller's fallback is
-// Kill. A paused sandbox runs nothing to flush and is stopped as it is. A
+// Kill. A paused sandbox runs nothing to flush and is stopped as it is; one
+// still pausing is waited for, and flushed if Archil gives the pause up. A
 // reboot is refused: Archil has none, and a stop and a start would leave
 // the start in a goroutine of this process.
 func (m *guestMachine) Shutdown(ctx context.Context, reboot bool) error {
@@ -187,7 +188,12 @@ func (m *guestMachine) Shutdown(ctx context.Context, reboot bool) error {
 	if err != nil && !isNotFound(err) {
 		return fmt.Errorf("archil: %s: %w", m.name, err)
 	}
-	if err == nil && s.Status == "running" {
+	if err == nil {
+		if s, err = m.api.pauseEnded(ctx, s); err != nil {
+			return err
+		}
+	}
+	if s.Status == "running" {
 		if err := m.api.halt(ctx, m.id, m.name, dataDiskPath); err != nil {
 			return err
 		}
@@ -199,8 +205,8 @@ func (m *guestMachine) Shutdown(ctx context.Context, reboot bool) error {
 // paused. One still pausing is waited for, since Archil refuses its stop. A
 // stop Archil refuses, as stopAccepted reads a 409, is an error.
 func (m *guestMachine) stopSandbox(ctx context.Context) error {
-	if s, err := m.api.sandbox(ctx, m.id); err == nil && s.Status == "pausing" {
-		if _, err := m.api.waitFor(ctx, m.id, "paused"); err != nil {
+	if s, err := m.api.sandbox(ctx, m.id); err == nil {
+		if _, err := m.api.pauseEnded(ctx, s); err != nil {
 			return err
 		}
 	}
@@ -304,14 +310,24 @@ func (m *guestMachine) Kill(ctx context.Context) error {
 	parent := ctx
 	ctx, cancel := context.WithTimeout(ctx, m.killLimit)
 	defer cancel()
-	if s, err := m.api.sandbox(ctx, m.id); err == nil && s.Status == "running" {
-		m.api.haltQuietly(ctx, m.id, m.name, "")
-	}
-	if err := m.stopSandbox(ctx); err != nil {
+	// bounded says a wait that ran out of killLimit, not the caller's ctx,
+	// left the sandbox as it was.
+	bounded := func(err error) error {
 		if parent.Err() == nil && ctx.Err() != nil {
 			return fmt.Errorf("archil: %s was not stopped within %s and may still be running: %w", m.name, m.killLimit, err)
 		}
 		return err
+	}
+	if s, err := m.api.sandbox(ctx, m.id); err == nil {
+		if s, err = m.api.pauseEnded(ctx, s); err != nil {
+			return bounded(err)
+		}
+		if s.Status == "running" {
+			m.api.haltQuietly(ctx, m.id, m.name, "")
+		}
+	}
+	if err := m.stopSandbox(ctx); err != nil {
+		return bounded(err)
 	}
 	select {
 	case <-m.done:
@@ -336,7 +352,8 @@ func (m *guestMachine) Kill(ctx context.Context) error {
 // Pause pauses the sandbox through Archil (its caller pause), which
 // snapshots its memory and processes, and returns once Archil says it is
 // paused. One paused is left so, and one still pausing is waited out; one
-// still starting is paused once it runs. One stopped is
+// still starting is paused once it runs. A pause Archil gives up, the
+// sandbox running again, is an error at once. One stopped is
 // machine.ErrNotRunning.
 func (m *guestMachine) Pause(ctx context.Context) error {
 	s, err := m.api.sandbox(ctx, m.id)
@@ -347,8 +364,7 @@ func (m *guestMachine) Pause(ctx context.Context) error {
 	case "paused":
 		return nil
 	case "pausing":
-		_, err := m.api.waitFor(ctx, m.id, "paused")
-		return err
+		return m.waitPaused(ctx)
 	case "pending":
 		// Archil pauses a sandbox only once it runs.
 		if _, err := m.api.waitFor(ctx, m.id, "running"); err != nil {
@@ -363,23 +379,34 @@ func (m *guestMachine) Pause(ctx context.Context) error {
 			return fmt.Errorf("archil: pause %s: %w", m.name, err)
 		}
 		// A conflict is a sandbox that changed under the call, or one
-		// Archil will not pause as it is: one still running is refused.
+		// Archil will not pause as it is: one running, or starting, is
+		// refused, and has no pause to wait for.
 		s, serr := m.api.sandbox(ctx, m.id)
 		switch {
 		case serr != nil:
 			return fmt.Errorf("archil: pause %s: %w", m.name, errors.Join(err, serr))
-		case s.Status == "running":
+		case s.Status == "running" || s.Status == "pending":
 			return fmt.Errorf("archil: pause %s: %w", m.name, err)
 		}
 	}
-	s, err = m.api.waitFor(ctx, m.id, "paused", "stopped", "exited")
-	if err != nil {
+	// Archil's docs say a sandbox whose pause it has taken reports pausing
+	// until it is paused, so one running was given up.
+	return m.waitPaused(ctx)
+}
+
+// waitPaused waits until the sandbox, whose pause Archil has taken, is
+// paused, and says how the pause ended where it is not.
+func (m *guestMachine) waitPaused(ctx context.Context) error {
+	s, err := m.api.waitFor(ctx, m.id, "paused", "running", "stopped", "exited")
+	switch {
+	case err != nil:
 		return err
+	case s.Status == "paused":
+		return nil
+	case s.Status == "running":
+		return fmt.Errorf("archil: pause %s: Archil gave the pause up, and the sandbox is running again", m.name)
 	}
-	if s.Status != "paused" {
-		return fmt.Errorf("archil: %s is %s, not paused: %w", m.name, s.Status, machine.ErrNotRunning)
-	}
-	return nil
+	return fmt.Errorf("archil: %s is %s, not paused: %w", m.name, s.Status, machine.ErrNotRunning)
 }
 
 func (m *guestMachine) Done() <-chan struct{} { return m.watched() }
