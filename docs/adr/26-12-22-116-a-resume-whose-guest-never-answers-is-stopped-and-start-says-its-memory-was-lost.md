@@ -158,15 +158,13 @@ through every resume. A driver that always loses memory therefore fails.
 
 **Against Daytona itself.** `TestConformance/pause-and-resume` passes 20 times
 in a row. The runs count resumes and deaf resumes separately, which gives the
-rate that Context lacks.
-
-These runs use the company's Daytona account. The owner agrees to that use
-before they start, and the implementing PR links to the agreement.
-
-If no resume goes deaf in those runs, a loop of pauses
+rate that Context lacks. If no resume goes deaf in those runs, a loop of pauses
 and resumes continues until one does, up to 200 resumes. The proof table in the
 root `DESIGN.md` records the counts. If no deaf resume was seen, it says that
 this outcome is proven only on the fake.
+
+The 20 runs and the loop use the company's Daytona account. The owner agrees to
+that use before they start, and the implementing PR links to the agreement.
 
 ### Left to implementation, open
 
