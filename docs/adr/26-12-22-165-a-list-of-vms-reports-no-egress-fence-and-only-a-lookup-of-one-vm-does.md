@@ -63,8 +63,13 @@ request to `/network` for each VM goes away.
 ### 2. `Instance` reports the fence or fails
 
 `Instance` still reads the fence. If it cannot read the fence, it returns an
-error, and never a VM with a nil `Egress`. What each driver does when
-`/network` answers 404 does not change here.
+error, and not a VM with a nil `Egress`.
+
+Archil has one known exception. When `/network` answers 404, Archil's
+`Instance` returns the VM with a nil `Egress`, which a caller reads as open.
+This ADR does not change that. The contract in `pkg/machine/machine.go` names
+the exception, so that it does not promise more than Archil does. Daytona has
+no such exception: on a 404, its `Instance` returns `ErrNotFound`.
 
 boxd's `Instance` searches the list when boxd does not find a machine by
 name. That search must keep the fence, so it cannot use the result of the
@@ -133,11 +138,16 @@ one from `Instance`.
   Archil or Daytona.
 - A nil `Egress` has two meanings, and the type does not tell them apart. A
   caller that must know a VM's fence calls `Instance`.
+- On Archil, a nil `Egress` from `Instance` can still be wrong. If `/network`
+  answers 404, a fenced VM reads as open (section 2).
 - `Engine.Get` by ID makes one more lookup. It fails when that VM's fence
   cannot be read, as a lookup by name does.
 - boxd may make one more request at each boot, to read the fence itself.
-- The Go types and the served wire format do not change. discobox needs only
-  the new disco-vm version.
+- This change does not alter the Go types or the served wire format, and
+  discobox needs no code change for it. But the change is built on #404, which
+  removes API that discobox uses, such as `machine.EgressAllow` and
+  `Capabilities.Networks`. discobox therefore gets this change only together
+  with its move to #404's API.
 - The code changes on top of #404, which rewrites the same functions and
   changes the type of `Egress`. The change also adds a note to the status of
   ADR 26-12-17-180 that points here.
