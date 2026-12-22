@@ -66,6 +66,20 @@
   done, left the machine running unseen with its default proxy open. Retry
   a create's steps on NotFound, and confirm a destroy's NotFound against
   `ListVms`. (vm#169.)
+- **A removal boxd answered is not proof that its reads no longer find the
+  thing removed.** In `Destroy`, remove a snapshot or a machine with
+  `untilGone`, which reads both the lookup by name and the listing until
+  neither finds the ID. Checking only `GetSnapshot` misses a snapshot that
+  `ListSnapshots` still lists, which `Instance` then returns. `destroyVM`, the
+  cleanup after `Commit` and after a failed create, does not wait. After a
+  `Commit`, `Instance` finds the snapshot first, and `Destroy` later removes a
+  machine that was left. After a failed create, the caller was never given the
+  VM, and boxd refuses a new create while the old machine holds the name.
+  (vm#409.)
+- **Delete a snapshot by its ID, not its name.** A delete by name that is made
+  again can remove a new committed VM. It does so when another caller has
+  deleted the old snapshot, a `Commit` has reused the name, and a read still
+  finds the old one. (vm#409.)
 - **A proxy lock boxd answered OK is not yet a lock.** boxd applied
   `SetProxyPort` after it answered (region fra, 2026-11-21), and a create
   that read the proxy back once failed. `lockProxy` reads it back until it
