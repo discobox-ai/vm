@@ -344,6 +344,10 @@ how it ended (archil), so a caller waits it out as a network fault and
 never takes it for a refusal (archil, daytona, and boxd's API-key exchange,
 its one HTTP call; boxd's gRPC calls say so in their own code, `Unavailable`,
 which its guest also answers while it is not reachable yet).
+`State` and `Attach` also return `ErrUnavailable` for a machine that its
+provider still reports as starting or resuming when the driver stops waiting
+for it (archil). The machine may yet run, so a caller never takes the error to
+mean that it is stopped.
 
 `Bare` at create asks for a machine that holds nothing of the provider's
 account (ADR 26-11-17-311 §1). `Capabilities.Bare` says whether a driver
