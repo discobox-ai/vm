@@ -57,7 +57,9 @@ import (
 
 var (
 	binary string
-	tg     target
+	// runRoot is the state root tempRoot shares among a run's tests.
+	runRoot string
+	tg      target
 )
 
 // target is the driver the suite drives, and what its guest looks like.
@@ -86,6 +88,11 @@ type target struct {
 	// does not say which snapshot a machine was restored from), so ls and
 	// inspect show no FROM.
 	noFrom bool
+	// oneRoot says the provider is a service, which keeps every VM itself. A
+	// run then has one root for all of its tests, made for it when no root is
+	// given, so its commands share the token the command line keeps there
+	// (ADR 26-12-21-618 §8).
+	oneRoot bool
 	// remote says the driver has no case of its own (genericTarget): its
 	// URLs are a provider's, https.
 	remote bool
@@ -153,6 +160,7 @@ func targetFromEnv() target {
 		}
 		return target{
 			driver:     "boxd",
+			oneRoot:    true,
 			base:       os.Getenv("DISCO_VM_E2E_IMAGE"),
 			dir:        "/srv",
 			root:       os.Getenv("DISCO_VM_E2E_ROOT"),
@@ -170,6 +178,7 @@ func targetFromEnv() target {
 		}
 		return target{
 			driver:     "archil",
+			oneRoot:    true,
 			base:       image,
 			dir:        "/srv",
 			root:       os.Getenv("DISCO_VM_E2E_ROOT"),
@@ -186,6 +195,7 @@ func targetFromEnv() target {
 		}
 		return target{
 			driver:     "daytona",
+			oneRoot:    true,
 			base:       image,
 			dir:        "/srv",
 			root:       os.Getenv("DISCO_VM_E2E_ROOT"),
@@ -231,6 +241,7 @@ func genericTarget(driver string) target {
 	}
 	return target{
 		driver:     driver,
+		oneRoot:    true,
 		base:       os.Getenv("DISCO_VM_E2E_IMAGE"),
 		dir:        dir,
 		root:       os.Getenv("DISCO_VM_E2E_ROOT"),
@@ -246,14 +257,21 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "e2e: driver %s needs $DISCO_VM_E2E_ROOT, a state root that keeps its base install between runs\n", tg.driver)
 		os.Exit(2)
 	}
-	// A prebuilt binary lets the suite run where there is no Go toolchain,
-	// such as a cross-compiled test binary copied into a VM.
-	if binary = os.Getenv("DISCO_VM_TEST_BINARY"); binary != "" {
-		os.Exit(m.Run())
-	}
+	os.Exit(runTests(m))
+}
+
+// runTests runs the tests with what they share, which it removes at the end.
+func runTests(m *testing.M) int {
 	dir, err := os.MkdirTemp("", "disco-vm-e2e")
 	if err != nil {
 		panic(err)
+	}
+	defer os.RemoveAll(dir)
+	runRoot = filepath.Join(dir, "root")
+	// A prebuilt binary lets the suite run where there is no Go toolchain,
+	// such as a cross-compiled test binary copied into a VM.
+	if binary = os.Getenv("DISCO_VM_TEST_BINARY"); binary != "" {
+		return m.Run()
 	}
 	binary = filepath.Join(dir, "disco-vm")
 	if runtime.GOOS == "windows" {
@@ -264,9 +282,17 @@ func TestMain(m *testing.M) {
 	if err := build.Run(); err != nil {
 		panic(err)
 	}
-	code := m.Run()
-	_ = os.RemoveAll(dir)
-	os.Exit(code)
+	return m.Run()
+}
+
+// tempRoot is a state root for one test, or the run's own where the driver's
+// provider keeps every VM (target.oneRoot).
+func tempRoot(t *testing.T) string {
+	t.Helper()
+	if tg.oneRoot {
+		return runRoot
+	}
+	return t.TempDir()
 }
 
 type env struct {
@@ -408,7 +434,7 @@ func newEnv(t *testing.T, extra ...string) env {
 	t.Helper()
 	e := env{t: t, root: tg.root, extra: extra}
 	if tg.root == "" {
-		e.root = t.TempDir()
+		e.root = tempRoot(t)
 		if tg.driver != "fake" {
 			// A pool given by the environment is the run's own (test:driver
 			// makes one), whatever the driver's target.
@@ -705,7 +731,7 @@ func TestCommit(t *testing.T) {
 }
 
 func TestInfo(t *testing.T) {
-	e := env{t: t, root: t.TempDir()}
+	e := env{t: t, root: tempRoot(t)}
 	info := e.ok("info")
 	mustContain(t, info, "driver:   "+tg.driver, "check:    ok", "fake")
 	if tg.driver == "fake" && strings.Contains(info, `"install": [`) {
@@ -1376,7 +1402,7 @@ func TestInterruptedInstall(t *testing.T) {
 // refuse --from, and make nothing.
 func TestNoCommit(t *testing.T) {
 	// Asked before newEnv, which on a driver that commits makes e2e-base.
-	if tg.driver != "fake" && (env{t: t, root: t.TempDir()}).capabilities().Commit {
+	if tg.driver != "fake" && (env{t: t, root: tempRoot(t)}).capabilities().Commit {
 		t.Skipf("%s commits", tg.driver)
 	}
 	e := newEnv(t)
