@@ -307,6 +307,26 @@ included (`boxd/DESIGN.md:213`), so a fenced box would reach them.
   exactly the fence §5 writes. Otherwise it reads back as fenced to
   nothing, never as open, and a caller makes the machine again.
 
+**Amended 2026-12-22, while delivering #373: on boxd, a network alone is not
+a fence.** The rule above says that a boxd machine with networks never reads
+back as open. That rule cannot hold for a target. §5 puts every target on a
+network, and a target has no allowlist and reaches the internet. For boxd,
+these rules replace it:
+
+- A machine with an allowlist reads back as its target where it is exactly
+  the fence §5 writes. With any other allowlist it reads back as fenced to
+  nothing.
+- A machine with no allowlist reads back as open, even when it is on a
+  network, because it reaches every host. A target is one. So is a machine
+  that an older release put on a network without an allowlist.
+- The exception is a machine with no allowlist on the network of a target
+  other than itself. A create that stopped partway leaves such a machine. It
+  reads back as fenced to nothing, and Start refuses it.
+
+A caller that asked for a fence compares what it reads back with its target,
+so it refuses a machine that reads back as open. The rule for an archil
+sandbox with a policy does not change.
+
 ### 8. Left to implementation, not decided here
 
 - The local relay's guest port, and the address a guest program dials it

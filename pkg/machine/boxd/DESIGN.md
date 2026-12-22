@@ -258,7 +258,11 @@ machines and snapshots (the root
     time out. No machine outside its network answers it, by name or address.
     boxd accepts its connections to outside hosts on ports 80 and 443 itself,
     then answers `403` or closes the TLS handshake, so a TCP connection that
-    opens does not show a leak.
+    opens does not show a leak. It accepts one to `192.0.2.1`, where no host
+    is, in about a millisecond, and an open machine's times out. A web server
+    outside boxd logged an open machine's request and none of a fenced one's
+    (by hand, fra, 2026-12-22). Whether boxd connects to the outside host
+    before it closes the handshake is not visible from a guest.
   - **A copy is on its own fence's network, or none.** boxd restores a
     snapshot onto the networks of the machine it was taken of, with no
     allowlist (seen 2026-12-22). Left there, a copy of a target is reached by
