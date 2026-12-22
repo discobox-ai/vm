@@ -96,13 +96,22 @@ var ErrPaused = errors.New("machine: the instance is paused; start it to resume 
 var ErrGuestNotRunning = errors.New("machine: the guest's init is not running")
 
 // ErrGuestInitMissing reports a Driver.Boot or Start that failed because the
-// guest no longer has the service that runs its init. The driver registers
-// that service on the guest's root disk at Create and never removes it.
-// Either the provider lost the disk and booted a blank one, or something in
-// the guest deleted the service, so a caller checks which before it gives up
-// the root. Starting the VM again does not help. An init that has its service and exits is not this error. Only a
-// driver that registers such a service (archil) returns it. A running
-// instance's report says the same with ReasonInitMissing.
+// guest has no service to run its init. The driver registers that service on
+// the guest's root disk as the last step of Create and never removes it. There
+// are three ways to be without it: the provider lost the disk and booted a
+// blank one, something in the guest deleted the service, or Create was cut
+// short before it registered the service.
+//
+// The root does not boot as it is, and starting the VM again does not help.
+// The error does not say that the root's data is gone, and the driver cannot
+// tell a lost disk from a deleted service. A caller keeps the root for repair
+// and does not discard it on this error.
+//
+// It is a settled answer only from a Boot or Start called after Create has
+// succeeded. A running instance's report has ReasonInitMissing for the same
+// state, which can be temporary. An init that has its service and exits is
+// not this error. Only a driver that registers such a service (archil)
+// returns it.
 var ErrGuestInitMissing = errors.New("machine: the guest has no service to run its init")
 
 // ErrUnreachable reports a guest operation that failed before its guest
@@ -1211,8 +1220,12 @@ func (h Health) Known() bool {
 type Reason string
 
 // ReasonInitMissing is the reason of a ComponentGuestInit that is
-// HealthDown because the guest has no service to run its init. A Start of
-// the same guest fails with ErrGuestInitMissing.
+// HealthDown because the guest has no service to run its init when the
+// report is read. It can be temporary on a healthy instance: while Create
+// sets the guest up, before it registers the service, and while it is being
+// started, before the guest's supervisor may have read its services. A caller does not
+// give up an instance on it. ErrGuestInitMissing from a Start called after
+// Create has succeeded is the settled answer.
 const ReasonInitMissing Reason = "init-missing"
 
 // Known reports whether r is a reason the machine package names, or empty.

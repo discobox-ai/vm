@@ -636,9 +636,9 @@ func (d *Driver) Start(ctx context.Context, inst machine.Instance, opts machine.
 	// installs and registers nothing. One whose systemd is not launched is
 	// not left running.
 	if err := m.waitLaunched(ctx); err != nil {
-		// A guest whose supervisor has no service of systemd lost the root
-		// Create made, or had the service deleted. Only a running guest can say so, so it is asked
-		// before the stop. It is asked only once launchLimit has passed: a
+		// A guest whose supervisor has no service of systemd lost its root,
+		// had the service deleted, or is of a Create cut short. Only a
+		// running guest can say so, so it is asked before the stop. It is asked only once launchLimit has passed: a
 		// caller that gave up sooner may have caught the supervisor before
 		// it read its services. A supervisor that does not answer leaves
 		// the error as it is.
