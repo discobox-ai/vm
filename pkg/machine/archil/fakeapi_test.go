@@ -584,6 +584,10 @@ func (f *fakeAPI) startSandbox(w http.ResponseWriter, r *http.Request) {
 	reply(w, http.StatusOK, s.view(), "")
 }
 
+// stopSandbox stops a sandbox that is running or paused, and answers 409 for
+// any other. Archil was seen to accept a stop of a pending sandbox (once,
+// 2026-12-22). The fake refuses it so that tests cover a refused stop
+// (vm#256).
 func (f *fakeAPI) stopSandbox(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

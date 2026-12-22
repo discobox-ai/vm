@@ -124,8 +124,12 @@
 - **The fake keeps tokens worse than Archil does, on purpose.** They outlive
   their sandbox and a fork copies its source's, where Archil was seen to do
   neither (2026-11-18), so a revoke the driver drops shows as a token left
-  honored. It is the one place the fake departs from what Archil was seen
-  to do, and its comment says so.
+  honored. The fake's comment says so.
+- **The fake refuses a stop of a `pending` sandbox with a 409, and Archil was
+  seen to accept one** (once, 2026-12-22). The fake refuses it so that tests
+  cover a refused stop (vm#256). Don't take the fake's 409 as proof of what
+  Archil does. The tokens above and this 409 are the two places where the fake
+  departs from what Archil was seen to do.
 - **Every line a guest operation sends enters systemd's namespaces.** A
   process the driver starts runs in Archil's, where `systemctl` reaches no
   systemd and `/run` is not systemd's; only `ensureScript`, which makes
