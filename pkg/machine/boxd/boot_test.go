@@ -343,12 +343,16 @@ func TestBootEndsWhenTheMachineStops(t *testing.T) {
 	fake.startingReads = 1000
 	v := fake.vms[inst.ID]
 	fake.mu.Unlock()
+	fake.takeCalls()
 	go func() {
-		// Once the wait has seen the machine starting, stop it.
+		// Once the wait has seen the machine starting, stop it. Boot
+		// also calls GetVm before StartVm, and the start would undo a stop
+		// made between the two, so only a GetVm after StartVm counts.
 		for {
 			time.Sleep(10 * time.Millisecond)
 			fake.mu.Lock()
-			seen := slices.Contains(fake.calls, "GetVm")
+			started := slices.Index(fake.calls, "StartVm")
+			seen := started >= 0 && slices.Contains(fake.calls[started:], "GetVm")
 			if seen {
 				v.status, v.starting = "stopped", 0
 			}
@@ -358,7 +362,6 @@ func TestBootEndsWhenTheMachineStops(t *testing.T) {
 			}
 		}
 	}()
-	fake.takeCalls()
 	if _, err := d.Boot(ctx, inst, machine.BootOptions{}); err == nil || !strings.Contains(err.Error(), "stopped before it ran") {
 		t.Fatalf("boot of a machine stopped meanwhile: %v; want it to fail", err)
 	}
