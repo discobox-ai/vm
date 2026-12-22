@@ -79,7 +79,7 @@ func (b bundle) macAddress() (*vz.MACAddress, error) {
 // configuration is a macOS bundle's machine. It is the same set of devices
 // at install and at every boot, so the guest never sees its hardware change:
 // its disk, then the agent's drive, read-only; only shares are optional, and
-// the network device, which an instance fenced to nothing has none of. The
+// the network device, which a fenced instance has none of. The
 // installer alone runs with no drive.
 func (b bundle) configuration(cpus uint, memory uint64, shares []machine.Share, nic bool, drive string) (*vz.VirtualMachineConfiguration, error) {
 	platform, err := b.platform()

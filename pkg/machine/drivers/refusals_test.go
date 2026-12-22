@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/discobox-ai/vm/pkg/guest"
 	"github.com/discobox-ai/vm/pkg/machine"
 	_ "github.com/discobox-ai/vm/pkg/machine/drivers"
 )
@@ -22,13 +21,10 @@ import (
 // do: a commit or a copy without Commit, an install without
 // Install or of a guest OS it doesn't list, a key issued, listed or revoked
 // without KeysIssue (which answers ErrNoKey or ErrCannotIssue, and lists
-// none), a window without View, each fence it doesn't hold (create and
-// SetEgress, each on its own), a credential without one, networks,
-// a display, a bare machine it can't strip, a forward without Ports,
-// another pool's VM or forward without AcrossPools (no driver today lacks
-// AcrossPools but not Ports, so the forward is refused for Ports first),
-// and a strict URL request its reach can't meet. Each must answer
-// ErrUnsupported without a connection, so a driver can't take what its
+// none), a window without View, a fence to another VM without EgressTo, a
+// credential without one, a display, a bare machine it can't strip, another
+// pool's VM as From, and a strict URL request its reach can't meet. Each must
+// answer ErrUnsupported without a connection, so a driver can't take what its
 // Capabilities leave out, unseen without a provider account. The other
 // way, a driver that declares a capability and still refuses it, is
 // machinetest's to find. Each create refusal is asked both ways: fresh
@@ -120,25 +116,15 @@ func refusals(t *testing.T, name string, values map[string]string) {
 		refused("View without View", d.View(ctx, inst, "t"))
 		refused("ViewInstall without View", d.ViewInstall(ctx, "vm", "t", nil))
 	}
-	for _, fence := range []struct {
-		what string
-		e    machine.Egress
-	}{
-		{"an empty fence", machine.Egress{}},
-		{"an allow list", machine.Egress{Allow: []string{"example.com"}}},
-		{"an allow list closing DNS", machine.Egress{Allow: []string{"example.com"}, CloseDNS: true}},
-	} {
-		if !caps.Fences(&fence.e) {
-			create("a Create with "+fence.what+" the driver doesn't hold", machine.InstanceSpec{Egress: &fence.e})
-			_, err := d.SetEgress(ctx, inst, fence.e)
-			refused("SetEgress to "+fence.what+" the driver doesn't hold", err)
-		}
+	if !caps.EgressTo {
+		create("a Create fenced to an instance without EgressTo", machine.InstanceSpec{Egress: &machine.EgressTo{Instance: "peer"}})
+		create("a Create fenced to another pool's instance without EgressTo", machine.InstanceSpec{Egress: &machine.EgressTo{Pool: "other", Instance: "peer"}})
+	}
+	if caps.EgressTo != (caps.URLs.Pool != machine.URLNever) {
+		t.Errorf("EgressTo %t with a pool URL %s: only an instance fenced to another has a use for one", caps.EgressTo, caps.URLs.Pool)
 	}
 	if !caps.URLs.Credential {
 		refused("RevokeCredential without a credential", d.RevokeCredential(ctx, "cred-x"))
-	}
-	if !caps.Networks {
-		create("a Create on a network without Networks", machine.InstanceSpec{Networks: []string{"n"}})
 	}
 	if !caps.Display {
 		create("a Create shown on a display without Display", machine.InstanceSpec{Start: &machine.BootOptions{GUI: true}})
@@ -152,16 +138,10 @@ func refusals(t *testing.T, name string, values map[string]string) {
 	if !caps.Bare.Strips() {
 		create("a bare Create the driver can't strip", machine.InstanceSpec{Bare: true})
 	}
-	if !caps.Ports {
-		create("a forward without Ports", machine.InstanceSpec{Forwards: []machine.Forward{{Port: 7402, Instance: "peer", InstancePort: guest.AgentPort}}})
-	}
-	if !caps.AcrossPools {
-		if caps.Commit {
-			from := committed
-			from.Pool = "other"
-			create("a copy of another pool's VM without AcrossPools", machine.InstanceSpec{From: &from})
-		}
-		create("a forward to another pool without AcrossPools", machine.InstanceSpec{Forwards: []machine.Forward{{Port: 7402, Pool: "other", Instance: "peer", InstancePort: guest.AgentPort}}})
+	if caps.Commit {
+		from := committed
+		from.Pool = "other"
+		create("a copy of another pool's VM", machine.InstanceSpec{From: &from})
 	}
 	for _, scope := range machine.URLScopes {
 		var req machine.URLRequest

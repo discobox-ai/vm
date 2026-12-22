@@ -313,22 +313,32 @@ func TestAMachineTheNewKeyCannotSeeIsNotCalledGone(t *testing.T) {
 	for _, standIn := range []bool{false, true} {
 		_, fake := fakeDriver(t, t.TempDir())
 		member, org := fakeKeyOfKind(fake, "member"), fakeKeyOfKind(fake, "org")
+		if _, err := fakeKeyed(t, fake, machine.DefaultPool, machine.StaticKey(member)).Create(t.Context(), machine.InstanceSpec{Name: "target"}); err != nil {
+			t.Fatal(err)
+		}
 		var current atomic.Pointer[machine.Key]
 		current.Store(&member)
-		// The fence is read back first, so boxd has shown the machine.
-		fake.onGetVM = func() { current.Store(&org) }
+		replace := func() { current.Store(&org) }
+		// The fence is read back first, so boxd has shown the machine. The
+		// target is read before the machine is made, and replaces nothing.
+		fake.onGetVM = func() {
+			if len(fake.vms) == 2 {
+				replace()
+			}
+		}
 		if standIn {
 			text := machine.Key{Driver: "boxd", Secret: "stand-in-token"}
 			current.Store(&text)
 			fake.keys.jwts[text.Secret] = member.ID
-			fake.onGetVM = func() { fake.keys.jwts[text.Secret] = org.ID }
+			replace = func() { fake.keys.jwts[text.Secret] = org.ID }
 		}
 		d := fakeKeyed(t, fake, machine.DefaultPool, func(context.Context) (machine.Key, error) { return *current.Load(), nil })
-		_, err := d.Create(t.Context(), machine.InstanceSpec{Name: "dev", Egress: &machine.Egress{}})
+		_, err := d.Create(t.Context(), machine.InstanceSpec{Name: "dev", Egress: &machine.EgressTo{Instance: "target"}})
 		if err == nil {
 			t.Fatalf("stand-in %v: the create passed", standIn)
 		}
 		all, _ := sharedMachines(fake)
+		all-- // the target
 		if named := strings.Contains(err.Error(), "may be left"); named != standIn || (all != 0) != standIn {
 			t.Errorf("stand-in %v: %d machines left, named %v: %v", standIn, all, named, err)
 		}
@@ -464,7 +474,8 @@ func TestAPlain403IsNoKind(t *testing.T) {
 }
 
 // TestCapabilitiesFollowTheKeysKind: they are a member key's until the kind
-// is read, and an org key's issue no keys and run no driver in a machine.
+// is read, and an org key's issue no keys, run no driver in a machine, and fence
+// no VM.
 // They follow a key that is replaced by one of the other kind.
 func TestCapabilitiesFollowTheKeysKind(t *testing.T) {
 	_, fake := fakeDriver(t, t.TempDir())
@@ -475,6 +486,13 @@ func TestCapabilitiesFollowTheKeysKind(t *testing.T) {
 	d := fakeKeyed(t, fake, machine.DefaultPool, func(context.Context) (machine.Key, error) { return *current.Load(), nil })
 	expect := func(when string, inMachine bool, keys machine.KeyMode) {
 		t.Helper()
+		pool := machine.URLNever
+		if inMachine {
+			pool = machine.URLAlways
+		}
+		if caps := d.Capabilities(); caps.EgressTo != inMachine || caps.URLs.Pool != pool {
+			t.Errorf("%s: EgressTo %v and a pool URL %q, want %v and %q", when, caps.EgressTo, caps.URLs.Pool, inMachine, pool)
+		}
 		if caps := d.Capabilities(); caps.InMachine != inMachine || caps.Keys.Mode != keys {
 			t.Errorf("%s: InMachine %v and keys %s, want %v and %s", when, caps.InMachine, caps.Keys.Mode, inMachine, keys)
 		}
@@ -491,6 +509,37 @@ func TestCapabilitiesFollowTheKeysKind(t *testing.T) {
 	expect("once a member key replaced it", true, machine.KeysIssue)
 	if all, shared := sharedMachines(fake); all != 1 || shared != 0 {
 		t.Errorf("the member key made %d machines, %d shared, want 1 private", all, shared)
+	}
+}
+
+// TestAnOrgKeyFencesNoVM: a fenced create with an org key is ErrUnsupported,
+// even before the driver has reported so, and touches neither the target nor
+// anything else: the driver cannot tell whether a host-bound secret would open
+// the fence.
+func TestAnOrgKeyFencesNoVM(t *testing.T) {
+	_, fake := fakeDriver(t, t.TempDir())
+	ctx := t.Context()
+	key := machine.StaticKey(fakeKeyOfKind(fake, "org"))
+	if _, err := fakeKeyed(t, fake, machine.DefaultPool, key).Create(ctx, machine.InstanceSpec{Name: "target"}); err != nil {
+		t.Fatal(err)
+	}
+	d := fakeKeyed(t, fake, machine.DefaultPool, key)
+	if !d.Capabilities().EgressTo {
+		t.Fatal("the driver knows the key's kind before it has read it")
+	}
+	_, err := d.Create(ctx, machine.InstanceSpec{Name: "dev", Egress: &machine.EgressTo{Instance: "target"}})
+	if !errors.Is(err, machine.ErrUnsupported) || !strings.Contains(err.Error(), "org key") {
+		t.Errorf("a fenced create with an org key: %v, want ErrUnsupported naming the key", err)
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if len(fake.vms) != 1 {
+		t.Errorf("%d machines, want the target alone", len(fake.vms))
+	}
+	for _, vm := range fake.vms {
+		if len(vm.networks) != 0 {
+			t.Errorf("the target was put on %v", vm.networks)
+		}
 	}
 }
 

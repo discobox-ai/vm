@@ -187,9 +187,6 @@ func (b bundle) identity() (string, net.HardwareAddr, error) {
 // too, if the cache lacks it, so a runtime that will not pull or run fails
 // the Create, not the first start.
 func (h *Hypervisor) Prepare(ctx context.Context, inst local.InstanceSpec) error {
-	if err := checkForwards(inst.Forwards); err != nil {
-		return err
-	}
 	if err := checkHost(); err != nil {
 		return err
 	}

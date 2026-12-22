@@ -2,7 +2,6 @@ package local
 
 import (
 	"bufio"
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -202,7 +201,7 @@ func (d *Driver) listenService(ctx context.Context, id string) (l net.Listener, 
 }
 
 // runShim is the body of a shim: boot the instance, serve its control API,
-// its URL, and its forwards, and return when the machine stops. Canceling ctx
+// its URL, and the relay to its target, and return when the machine stops. Canceling ctx
 // (a signal) shuts the guest down in order first.
 func (d *Driver) runShim(ctx context.Context, id string, gui bool) error {
 	rec, err := d.readRecord(id)
@@ -211,8 +210,7 @@ func (d *Driver) runShim(ctx context.Context, id string, gui bool) error {
 	}
 	if rec.Pool != d.pool {
 		// A shim command an embedder names carries no pool, and it runs
-		// the VMs of every pool it makes (its Engine.From and Forwards
-		// reach across them): the record says which is the VM's, to the
+		// the VMs of every pool it makes: the record says which is the VM's, to the
 		// owner. A key the driver issued is its pool's alone.
 		if issued, err := d.caller(ctx); err != nil || issued != nil {
 			return fmt.Errorf("instance %s: %w", id, machine.ErrNotFound)
@@ -258,12 +256,12 @@ func (d *Driver) runShim(ctx context.Context, id string, gui bool) error {
 	heldShimLocksMu.Lock()
 	heldShimLocks = append(heldShimLocks, unlock)
 	heldShimLocksMu.Unlock()
-	forwards, err := d.serveForwards(m, inst.Forwards)
+	stopRelay, err := d.serveTarget(m, hs)
 	if err != nil {
 		_ = m.Kill(context.Background())
 		return err
 	}
-	defer forwards()
+	defer stopRelay()
 	serviceListener, serviceURL, loopback, removeService, err := d.listenService(ctx, id)
 	if err != nil {
 		_ = m.Kill(context.Background())
@@ -444,76 +442,61 @@ func serveService(l net.Listener, m machine.Machine, port uint32) {
 	}
 }
 
-// serveForwards listens for the guest on each forward's port and splices every
-// connection into its host socket, or into its peer's guest port through the
-// peer's shim. The returned func stops listening.
-func (d *Driver) serveForwards(m machine.Machine, forwards []machine.Forward) (func(), error) {
-	if len(forwards) == 0 {
+// serveTarget relays the one way out of a fenced guest: it splices every
+// connection the guest opens to the host on guest.TargetPort into its
+// target's service, through the target's shim. An open instance, and one
+// fenced to nothing, has no relay. The returned func stops listening.
+func (d *Driver) serveTarget(m machine.Machine, inst InstanceSpec) (func(), error) {
+	if !inst.Relays() {
 		return func() {}, nil
 	}
-	hl, ok := m.(machine.HostListener)
+	hl, ok := m.(HostListener)
 	if !ok {
 		return nil, errors.New("this machine cannot take a guest's connections to the host")
 	}
-	var listeners []net.Listener
-	closeAll := func() {
-		for _, l := range listeners {
-			_ = l.Close()
-		}
-	}
-	for _, f := range forwards {
-		l, err := hl.Listen(f.Port)
-		if err != nil {
-			closeAll()
-			return nil, err
-		}
-		listeners = append(listeners, l)
-		go func(l net.Listener, f machine.Forward) {
-			for {
-				conn, err := l.Accept()
-				if err != nil {
-					return
-				}
-				go func() {
-					// Not the shim's ctx: a guest shutting down in order after
-					// a signal may still connect out.
-					ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-					upstream, err := d.dialForward(ctx, f)
-					cancel()
-					if err != nil {
-						fmt.Fprintf(os.Stderr, "shim: forward port %d: %v\n", f.Port, err)
-						_ = conn.Close()
-						return
-					}
-					netutil.Splice(conn, upstream)
-				}()
-			}
-		}(l, f)
-	}
-	return closeAll, nil
-}
-
-// dialForward opens the far end of one of a forward's connections: its host
-// socket, or its peer's guest port through the shim that holds the peer,
-// found by name at every connection so a peer that restarted is followed.
-func (d *Driver) dialForward(ctx context.Context, f machine.Forward) (net.Conn, error) {
-	if !f.Peer() {
-		var dialer net.Dialer
-		return dialer.DialContext(ctx, "unix", f.Socket)
-	}
-	peer, err := d.instanceIn(cmp.Or(f.Pool, d.pool), f.Instance)
+	l, err := hl.Listen(guest.TargetPort)
 	if err != nil {
 		return nil, err
 	}
-	shim, err := d.openShim(peer.ID)
+	target := *inst.Egress
+	go func() {
+		for {
+			conn, err := l.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				// Not the shim's ctx: a guest shutting down in order after
+				// a signal may still connect out.
+				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				upstream, err := d.dialTarget(ctx, target)
+				cancel()
+				if err != nil {
+					fmt.Fprintf(os.Stderr, "shim: the relay to %s: %v\n", target, err)
+					_ = conn.Close()
+					return
+				}
+				netutil.Splice(conn, upstream)
+			}()
+		}
+	}()
+	return func() { _ = l.Close() }, nil
+}
+
+// dialTarget opens a connection to a target's service through the shim that
+// holds the target. The target is found by its name at every connection, so
+// one that restarted, or was made again under its name, is followed, and one
+// that is gone or stopped is reached by nothing.
+func (d *Driver) dialTarget(ctx context.Context, target machine.EgressTo) (net.Conn, error) {
+	inst, err := d.instanceIn(target.Pool, target.Instance)
 	if err != nil {
-		return nil, fmt.Errorf("instance %s: %w", peer.Name, machine.ErrNotRunning)
+		return nil, err
 	}
-	conn, err := shim.dial(ctx, f.InstancePort)
+	shim, err := d.openShim(inst.ID)
 	if err != nil {
-		return nil, fmt.Errorf("instance %s: %w", peer.Name, err)
+		return nil, machine.ErrNotRunning
 	}
-	return conn, nil
+	return shim.dial(ctx, guest.ServicePort)
 }
 
 // serveControl serves a shim's control API on listener, the Unix socket at

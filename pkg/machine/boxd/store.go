@@ -53,16 +53,15 @@ func (d *Driver) instanceName(name string) (string, bool) {
 func (d *Driver) instance(vm *boxdapi.GetVmResponse) machine.Instance {
 	name, _ := d.instanceName(vm.GetName())
 	return machine.Instance{
-		ID:       vm.GetVmId(),
-		Name:     name,
-		Pool:     d.pool,
-		GuestOS:  machine.Linux,
-		CPUs:     int(vm.GetVcpu()),
-		Memory:   vm.GetMemoryBytes(),
-		Created:  unixTime(vm.GetCreatedAt(), time.Second),
-		Bare:     vm.GetIsolated(),
-		Networks: vm.GetNetworks(),
-		Egress:   egressOf(vm.GetEgressAllow()),
+		ID:      vm.GetVmId(),
+		Name:    name,
+		Pool:    d.pool,
+		GuestOS: machine.Linux,
+		CPUs:    int(vm.GetVcpu()),
+		Memory:  vm.GetMemoryBytes(),
+		Created: unixTime(vm.GetCreatedAt(), time.Second),
+		Bare:    vm.GetIsolated(),
+		Egress:  egressOf(vm),
 	}
 }
 

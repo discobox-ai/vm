@@ -56,13 +56,6 @@ type fakeAPI struct {
 	lag       time.Duration
 	// stdinCalls counts the calls that carried stdin.
 	stdinCalls int
-	// pendingFence answers a fence pending once before it is applied, as
-	// Daytona did for a couple of seconds after a change.
-	pendingFence bool
-	// bootingFence is how many reads of a new sandbox's fence answer it
-	// pending, "waiting for running state (current status booting)", while
-	// the sandbox reads running, as Daytona did on Dec 8, 2026.
-	bootingFence int
 	// breakStreams cuts each process's first output stream after its first
 	// frame, with no eof, as a connection that breaks does.
 	breakStreams bool
@@ -142,14 +135,8 @@ type fakeAPI struct {
 	// renewStep, if set, is called with a sandbox's ID before its
 	// lifecycle is set, f.mu not held, and refuses it if it reports so.
 	renewStep func(id string) (fail bool)
-	// refuseNetwork refuses every policy write. staleNetwork takes one but
-	// goes on reporting the previous revision applied, as Daytona does until
-	// it applies the new one (applyNetwork catches up). wrongNetwork takes
-	// one and reports its revision applied with the rules held before.
-	refuseNetwork, staleNetwork, wrongNetwork bool
-	// networkPut, if set, is sent to, without blocking, once a policy
-	// write is taken.
-	networkPut chan struct{}
+	// refuseNetwork refuses every policy write.
+	refuseNetwork bool
 	// failLabels, if set, refuses each label write it reports.
 	failLabels func(id string, labels map[string]string) bool
 	// failDelete, if set, refuses the delete of each sandbox it reports.
@@ -181,13 +168,13 @@ type fakeSandbox struct {
 	desired, applied *networkRules
 	rev, lag         int64
 	// failed, if set, is the error Daytona reports applying the policy.
-	failed  string
-	pending bool
+	failed string
 	// waiting is a policy set while the sandbox was stopped, not applied
 	// until it starts.
 	waiting bool
-	// booting is how many more reads answer the policy pending while the
-	// sandbox boots (bootingFence).
+	// booting is how many more reads of a running sandbox's policy answer
+	// it pending, "waiting for running state (current status booting)", as
+	// Daytona did on Dec 8, 2026.
 	booting int
 	// stale is how many more reads by ID answer a running sandbox
 	// assigned, as Daytona's did right after a start.
@@ -573,11 +560,6 @@ func (f *fakeAPI) createSandbox(w http.ResponseWriter, r *http.Request) {
 	if s.memoryMiB == 0 {
 		s.memoryMiB = 1024
 	}
-	if req.Network != nil {
-		rules := *req.Network
-		s.desired, s.applied, s.rev, s.pending = &rules, &rules, 1, f.pendingFence
-		s.booting = f.bootingFence
-	}
 	if s.labels == nil {
 		s.labels = map[string]string{}
 	}
@@ -908,11 +890,6 @@ func (f *fakeAPI) setLifecycle(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *fakeSandbox) policy() map[string]any {
-	status := "applied"
-	if s.pending {
-		status = "pending"
-		s.pending = false
-	}
 	v := map[string]any{"desired": s.desired, "desired_revision": s.rev, "status": nil}
 	if s.failed != "" {
 		v["status"], v["error"] = "error", s.failed
@@ -928,22 +905,12 @@ func (s *fakeSandbox) policy() map[string]any {
 		return v
 	}
 	if s.rev > 0 {
-		v["status"] = status
-		if status == "applied" {
-			v["applied"], v["applied_revision"] = s.applied, s.rev
-			if s.lag > 0 {
-				v["applied_revision"] = s.lag
-			}
+		v["status"], v["applied"], v["applied_revision"] = "applied", s.applied, s.rev
+		if s.lag > 0 {
+			v["applied_revision"] = s.lag
 		}
 	}
 	return v
-}
-
-// applyNetwork applies a sandbox's waiting revision, as Daytona catches up.
-func (f *fakeAPI) applyNetwork(s *fakeSandbox) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	s.applied, s.lag = s.desired, 0
 }
 
 func (f *fakeAPI) getNetwork(w http.ResponseWriter, r *http.Request) {
@@ -993,21 +960,8 @@ func (f *fakeAPI) putNetwork(w http.ResponseWriter, r *http.Request) {
 	// Daytona applies a policy to a running sandbox alone; a stopped one's
 	// waits for its start.
 	s.waiting = s.status != statusRunning
-	switch {
-	case s.waiting || f.wrongNetwork:
-	case f.staleNetwork:
-		if s.lag == 0 {
-			s.lag = s.rev - 1
-		}
-	default:
+	if !s.waiting {
 		s.applied, s.lag = s.desired, 0
-	}
-	s.pending = f.pendingFence
-	if f.networkPut != nil {
-		select {
-		case f.networkPut <- struct{}{}:
-		default:
-		}
 	}
 	w.Header().Set("Etag", fmt.Sprintf(`"np-%d"`, s.rev))
 	reply(w, http.StatusOK, s.policy())

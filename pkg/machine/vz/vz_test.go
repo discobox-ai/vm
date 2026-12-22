@@ -66,15 +66,14 @@ func TestConformance(t *testing.T) {
 		t.Fatal(err)
 	}
 	machinetest.Run(t, driver, machinetest.Config{
-		From:          base,
-		CPUs:          4,
-		Memory:        8 << 30,
-		SkipSize:      "nothing outside the framework reads back the size a vz VM was configured with yet",
-		SkipSetEgress: "a local VM's network is set at boot: SetEgress refuses on a running one",
-		PowerOff:      []string{"/sbin/shutdown", "-h", "now"},
-		Timeout:       10 * time.Minute,
-		ScratchDir:    "/Users/Shared",
-		GuestAgent:    agentRunDir + "/disco-vm",
+		From:       base,
+		CPUs:       4,
+		Memory:     8 << 30,
+		SkipSize:   "nothing outside the framework reads back the size a vz VM was configured with yet",
+		PowerOff:   []string{"/sbin/shutdown", "-h", "now"},
+		Timeout:    10 * time.Minute,
+		ScratchDir: "/Users/Shared",
+		GuestAgent: agentRunDir + "/disco-vm",
 		Pool: func(pool string) machine.Driver {
 			d, err := driver.InPool(pool)
 			if err != nil {
@@ -90,14 +89,13 @@ func TestConformance(t *testing.T) {
 func TestConformanceLinux(t *testing.T) {
 	driver := linuxDriver(t)
 	machinetest.Run(t, driver, machinetest.Config{
-		CPUs:          2,
-		Memory:        2 << 30,
-		SkipSize:      "nothing outside the framework reads back the size a vz VM was configured with yet",
-		SkipSetEgress: "a local VM's network is set at boot: SetEgress refuses on a running one",
-		PowerOff:      []string{"systemctl", "poweroff"},
-		Timeout:       5 * time.Minute,
-		ScratchDir:    "/var/tmp",
-		GuestAgent:    "/run/disco-vm/disco-vm",
+		CPUs:       2,
+		Memory:     2 << 30,
+		SkipSize:   "nothing outside the framework reads back the size a vz VM was configured with yet",
+		PowerOff:   []string{"systemctl", "poweroff"},
+		Timeout:    5 * time.Minute,
+		ScratchDir: "/var/tmp",
+		GuestAgent: "/run/disco-vm/disco-vm",
 		Pool: func(pool string) machine.Driver {
 			d, err := driver.InPool(pool)
 			if err != nil {
@@ -137,7 +135,7 @@ func TestLinuxBesideMacOS(t *testing.T) {
 		return m
 	}
 	start(machine.InstanceSpec{Name: "beside-macos", From: &from})
-	linux := start(machine.InstanceSpec{Name: "beside-linux", Egress: &machine.Egress{}})
+	linux := start(machine.InstanceSpec{Name: "beside-linux", Egress: &machine.EgressTo{Instance: "beside-macos"}})
 	var out bytes.Buffer
 	if code, err := machine.Run(ctx, linux, machine.ExecRequest{Argv: []string{"ls", "/sys/class/net"}}, nil, &out, &out); err != nil || code != 0 {
 		t.Fatalf("ls /sys/class/net: exit %d, %v\n%s", code, err, out.String())
@@ -282,10 +280,10 @@ func TestParseOptions(t *testing.T) {
 }
 
 // TestNoRouteOffTheMachine is issue #5's proof, on each OS whose base is
-// named: an instance fenced to nothing has no network device and no route
+// named: an instance fenced to a target has no network device and no route
 // off the machine, yet its agent is reached over vsock (exec, and Dial
-// through the shim of an attached machine), and a Forward takes it to a
-// peer, itself fenced, which answers with a file only it holds.
+// through the shim of an attached machine). That it reaches its target's
+// service is the conformance suite's to show.
 func TestNoRouteOffTheMachine(t *testing.T) {
 	linuxBase, linux := linuxBaseFromEnv(t)
 	if !linux && os.Getenv(BaseEnv) == "" {
@@ -316,7 +314,7 @@ func TestNoRouteOffTheMachine(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		noRoute(t, driver, machine.InstanceSpec{From: &from}, agentRunDir+"/disco-vm", "/Users/Shared",
+		noRoute(t, driver, machine.InstanceSpec{From: &from},
 			// Every macOS guest has the Apple silicon peripheral interfaces
 			// (anpi0 and its en2) and the system's utun tunnels: none may be
 			// active or hold an address beyond link-local, nothing off the
@@ -340,7 +338,7 @@ ifconfig -l -u`)
 		if conf.Agent == "" {
 			t.Fatalf("$%s names no linux/arm64 disco-vm to boot the guest with", AgentEnv)
 		}
-		noRoute(t, driver, machine.InstanceSpec{}, "/run/disco-vm/disco-vm", "/var/tmp",
+		noRoute(t, driver, machine.InstanceSpec{},
 			// Only loopback, and no route but its own.
 			`set -e
 links=$(ls /sys/class/net)
@@ -350,30 +348,21 @@ echo "$links"`)
 	})
 }
 
-// noRoute starts a fenced peer holding a file, then a fenced instance with a
-// Forward to it, both from spec, and checks the instance from the host and
-// from inside: script, run in it by /bin/sh, fails where it finds a route
-// off the machine.
-func noRoute(t *testing.T, driver *local.Driver, spec machine.InstanceSpec, agent, scratch, script string) {
+// noRoute makes a target and starts an instance fenced to it, both from
+// spec, and checks the instance from the host and from inside: script, run in
+// it by /bin/sh, fails where it finds a route off the machine.
+func noRoute(t *testing.T, driver *local.Driver, spec machine.InstanceSpec, script string) {
 	t.Helper()
 	ctx := t.Context()
 	run := randomName()
-	start := func(spec machine.InstanceSpec) (machine.Instance, machine.Machine) {
+	create := func(spec machine.InstanceSpec) machine.Instance {
 		t.Helper()
-		spec.Egress = &machine.Egress{}
 		inst, err := driver.Create(ctx, spec)
 		if err != nil {
 			t.Fatalf("create %s: %v", spec.Name, err)
 		}
 		t.Cleanup(func() { _ = driver.Destroy(context.Background(), inst) })
-		startCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
-		defer cancel()
-		m, err := driver.Start(startCtx, inst, machine.BootOptions{})
-		if err != nil {
-			t.Fatalf("start %s: %v", spec.Name, err)
-		}
-		t.Cleanup(func() { _ = m.Kill(context.Background()) })
-		return inst, m
+		return inst
 	}
 	exec := func(m machine.Machine, argv ...string) string {
 		t.Helper()
@@ -385,17 +374,22 @@ func noRoute(t *testing.T, driver *local.Driver, spec machine.InstanceSpec, agen
 		return out.String()
 	}
 
-	peerSpec := spec
-	peerSpec.Name = "noroute-peer-" + run
-	peer, pm := start(peerSpec)
-	proof := "proof-" + run
-	exec(pm, "/bin/sh", "-c", `printf %s "$1" > "$0"/noroute.txt && sync`, scratch, proof)
+	target := spec
+	target.Name = "noroute-target-" + run
+	create(target)
 
 	spec.Name = "noroute-" + run
-	spec.Forwards = []machine.Forward{{Port: 7402, Instance: peer.Name, InstancePort: guest.AgentPort}}
-	inst, m := start(spec)
+	spec.Egress = &machine.EgressTo{Instance: target.Name}
+	inst := create(spec)
+	startCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	defer cancel()
+	m, err := driver.Start(startCtx, inst, machine.BootOptions{})
+	if err != nil {
+		t.Fatalf("start %s: %v", spec.Name, err)
+	}
+	t.Cleanup(func() { _ = m.Kill(context.Background()) })
 	got, err := driver.Instance(ctx, inst.Name)
-	if err != nil || got.Egress == nil || len(got.Egress.Allow) != 0 {
+	if err != nil || got.Egress == nil || got.Egress.Instance != target.Name {
 		t.Fatalf("the instance reports its fence as %+v: %v", got.Egress, err)
 	}
 
@@ -417,11 +411,6 @@ func noRoute(t *testing.T, driver *local.Driver, spec machine.InstanceSpec, agen
 	_ = conn.Close()
 	if !strings.Contains(string(answer), " 200 ") {
 		t.Fatalf("the agent's port through the shim answered %q", answer)
-	}
-
-	request := `GET /v1/files?path=` + scratch + `/noroute.txt HTTP/1.0\r\nHost: guest\r\n\r\n`
-	if out := exec(m, "/bin/sh", "-c", `printf "$1" | "$0" dial-host 7402`, agent, request); !strings.Contains(out, proof) {
-		t.Fatalf("the peer did not answer through the forward with its file; the guest read %q", out)
 	}
 }
 

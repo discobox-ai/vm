@@ -135,8 +135,8 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o <its own dir>/disco-vm ./cmd/d
   `conformance`, including the retained legacy disk case, from a fresh VM of
   that image. It then runs `internal/e2e` in pool `e2e`, from a fresh VM of
   `debian:sid`. Don't set `DISCO_VM_ARCHIL_IMAGE` to `debian:sid`: the image
-  has no systemd, and a VM whose fence blocks every host can't install it, so
-  the suite's fenced cases fail. Against the fake API, with no key:
+  has no systemd, and a fenced VM reaches no mirror to install it from, so
+  `egress-to` fails. Against the fake API, with no key:
   `go test ./pkg/machine/archil -run TestConformanceFakeAPI`.
 - A guest's server through the ingress URL: run it under Archil's own
   supervisor so it outlives the exec, `exec dev /opt/archil/archil-client

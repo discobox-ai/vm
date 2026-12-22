@@ -25,9 +25,10 @@ func (*Driver) Listen(context.Context, machine.Instance) (string, error) {
 // default proxy, which Create pinned to it unless its ingress URL was asked
 // off: its ingress URL, the same across stop and start. A machine whose
 // default proxy is closed (locked to closedPort), or that has none, has no
-// ingress URL. A machine on networks is reached by its peers there directly,
-// at its name on boxd's internal DNS, <machine>.boxd, on every port: its pool
-// URL; one on none, by its ingress URL, if it has one.
+// ingress URL. Its pool URL is its name on boxd's
+// internal DNS, <machine>.boxd, which answers on every port on the network a
+// fence puts it on (targetNetwork): to the VMs fenced to it, and to the VM it
+// is fenced to. An org key, which fences no VM, gives none.
 func (d *Driver) Service(ctx context.Context, inst machine.Instance) (machine.Service, error) {
 	api, err := d.api.API(ctx)
 	if err != nil {
@@ -55,8 +56,9 @@ func (d *Driver) Service(ctx context.Context, inst machine.Instance) (machine.Se
 		}
 		service.IngressURL = "https://" + def.GetDomain()
 	}
-	service.PoolURL = service.IngressURL
-	if len(inst.Networks) > 0 {
+	if d.kind.last() == kindMember {
+		// As Capabilities reports it, once the kind is known: an org key
+		// makes no fenced VM, so no one would dial it.
 		service.PoolURL = "http://" + net.JoinHostPort(d.machineName(inst.Name)+".boxd", strconv.FormatUint(uint64(guest.ServicePort), 10))
 	}
 	return service, nil

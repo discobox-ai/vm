@@ -103,7 +103,7 @@ if ! need; then
 		update="-o APT::Update::Error-Mode=any"
 	fi
 	if ! { DEBIAN_FRONTEND=noninteractive apt-get $apt $update update && DEBIAN_FRONTEND=noninteractive apt-get $apt install -y --no-install-recommends systemd systemd-sysv dbus util-linux; } >"$log" 2>&1 || ! need; then
-		echo "the base has no /lib/systemd/systemd, and installing it failed (a VM fenced from its base's package mirror, as --egress none is, needs a base with systemd):" >&2
+		echo "the base has no /lib/systemd/systemd, and installing it failed (a VM fenced to another reaches no package mirror, and needs a base with systemd):" >&2
 		tail -n 5 "$log" >&2
 		rm -f "$log"
 		exit 3

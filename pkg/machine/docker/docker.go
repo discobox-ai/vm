@@ -49,11 +49,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"net"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -189,9 +187,9 @@ func (d *Driver) Capabilities() machine.Capabilities {
 		Keys:    machine.KeyCapabilities{Mode: machine.KeysNone},
 
 		// Ingress is the port the daemon publishes on its host's loopback,
-		// where the daemon is this host's; pool the container's address on
-		// its network.
-		URLs: machine.URLCapabilities{Ingress: ingress, Pool: machine.URLAlways},
+		// where the daemon is this host's. No container can be fenced to
+		// another, so none has a pool URL (ADR 26-12-17-180 §3).
+		URLs: machine.URLCapabilities{Ingress: ingress, Pool: machine.URLNever},
 	}
 }
 
@@ -421,20 +419,17 @@ func (d *Driver) create(ctx context.Context, spec machine.InstanceSpec) (machine
 	if err := machine.ValidateName(spec.Name); err != nil {
 		return machine.Instance{}, err
 	}
-	if len(spec.Forwards) > 0 {
-		return machine.Instance{}, fmt.Errorf("docker: forwards: %w", machine.ErrUnsupported)
-	}
 	if spec.From != nil && machine.OtherPool(spec.From.Pool, d.pool) {
 		return machine.Instance{}, fmt.Errorf("docker: a VM from another pool's (%s): %w", spec.From.Pool, machine.ErrUnsupported)
 	}
-	if spec.Bare || len(spec.Networks) > 0 {
-		return machine.Instance{}, fmt.Errorf("docker: a bare machine, or networks: %w", machine.ErrUnsupported)
+	if spec.Bare {
+		return machine.Instance{}, fmt.Errorf("docker: a bare machine: %w", machine.ErrUnsupported)
 	}
 	if err := spec.URLs.Check(d.Capabilities().URLs); err != nil {
 		return machine.Instance{}, fmt.Errorf("docker: %w", err)
 	}
 	if spec.Egress != nil {
-		return machine.Instance{}, fmt.Errorf("docker: egress: %w", machine.ErrUnsupported)
+		return machine.Instance{}, fmt.Errorf("docker: egress to one instance: %w", machine.ErrUnsupported)
 	}
 	if spec.From == nil && d.base == "" {
 		return machine.Instance{}, fmt.Errorf("docker: a fresh VM needs a base image, which is the driver's configuration: set %s to one, such as debian:sid: %w", machine.BaseEnv, machine.ErrUnsupported)
@@ -886,9 +881,8 @@ func (*Driver) RevokeCredential(context.Context, string) error {
 // host's loopback at a port the daemon picked when the container started, so
 // its ingress URL lasts only as long as the container runs. A daemon on
 // another host (Daemon.Remote) publishes on its own loopback, which this
-// process does not reach, so its instances have no ingress URL. Its PoolURL
-// is the port at the container's address on its network, which another
-// container there dials, as it does every other port.
+// process does not reach, so its instances have no ingress URL. No
+// instance has a pool URL: none can be fenced to another.
 func (d *Driver) Service(ctx context.Context, inst machine.Instance) (machine.Service, error) {
 	var service machine.Service
 	if image(inst) {
@@ -916,23 +910,7 @@ func (d *Driver) Service(ctx context.Context, inst machine.Instance) (machine.Se
 	if d.remote {
 		service.IngressURL = ""
 	}
-	// A container with no IPv4 address on its network (an IPv6-only one) has
-	// no pool URL, and its ingress URL still serves.
-	if addr := containerAddress(c); addr != "" {
-		service.PoolURL = "http://" + net.JoinHostPort(addr, strconv.FormatUint(uint64(guest.ServicePort), 10))
-	}
 	return service, nil
-}
-
-// containerAddress is a running container's address on its network: the
-// first by name, on the rare container on more than one.
-func containerAddress(c containerInfo) string {
-	for _, name := range slices.Sorted(maps.Keys(c.NetworkSettings.Networks)) {
-		if addr := c.NetworkSettings.Networks[name].IPAddress; addr != "" {
-			return addr
-		}
-	}
-	return ""
 }
 
 // removeContainer is best-effort cleanup of a container the driver made for
@@ -998,11 +976,6 @@ func containerName(pool, name string) string {
 // for a VM of a name: `<pool>--<name>--`, which a random end completes.
 // No name has "--" in it, so no other name's tags start the same way.
 func baseTag(pool, name string) string { return machine.ResourcePrefix("", pool) + name + "--" }
-
-// SetEgress returns ErrUnsupported because this driver holds no egress fence.
-func (*Driver) SetEgress(context.Context, machine.Instance, machine.Egress) (machine.Egress, error) {
-	return machine.Egress{}, machine.ErrUnsupported
-}
 
 // Report is empty: the daemon runs the container's systemd as its PID 1,
 // under nothing that reports on it.

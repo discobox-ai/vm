@@ -60,10 +60,17 @@ const DisplayPort uint32 = 7301
 // that pick a fixed one (machine.Service).
 const ServicePort uint32 = 7302
 
+// TargetPort is the port on the host a fenced guest dials (DialHost) to reach
+// the one instance its fence names (machine.EgressTo), where the hypervisor
+// boots the guest with no network device: the shim splices each connection
+// into that instance's service. It is neither AgentPort nor ServicePort,
+// since libkrun maps each guest port one way, and those two are the host's
+// way in.
+const TargetPort uint32 = 7303
+
 // DialablePort reports whether a caller may dial port in a guest
-// (machine.Machine.Dial through the seam, a peer forward's InstancePort): the
-// agent's and the service's, on every driver, and no other (ADR
-// 26-11-03-247). libkrun reaches a guest port from the host only if it was
+// (machine.Machine.Dial): the agent's and the service's, on every driver, and
+// no other (ADR 26-11-03-247). libkrun reaches a guest port from the host only if it was
 // mapped at boot, so no driver reaches more.
 func DialablePort(port uint32) bool { return port == AgentPort || port == ServicePort }
 

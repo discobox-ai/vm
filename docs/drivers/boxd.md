@@ -66,8 +66,8 @@ the `boxd` CLI and SDKs also use. The parts that matter here:
 | seam | boxd |
 |---|---|
 | `Install` | not offered (`Capabilities.Install` is off): a fresh VM starts from boxd's image. No agent either: `Capabilities.Agent` is off. |
-| `Create` | the machine `dvm-<pool>--<name>`, at most 63 characters: fresh, with `CreateVm` (restart policy `never`) of the driver's base (`machine.Config.Base`), or of `GetConfig`'s `default_image` when it has none; or, from a committed VM, restored from its snapshot by name (`CreateVmFromSnapshot`, at the VM's size when it asks for one); a `From` that is no ready snapshot of its name and ID, a machine or a snapshot gone, is `ErrNotFound`, since boxd restores only a snapshot. An `Egress` set at once and read back ([Egress](#egress)), idle timers off, then, unless its ingress URL is asked off, the proxy pinned (`SetBotProtection` off, `SetProxyPort` pins the default proxy, the one `ListProxies` marks `is_default`, to 7302), and for one asked off the default proxy closed, locked to port 0 (`SetProxyPort`), every other proxy removed (`DeleteProxy`), `ListProxies` read back with the default one alone and closed, and only then `SetBotProtection` off, then, once the guest is settled (as for `Commit`, but for up to 2 minutes in all, after which the create fails), `sync` in the guest, `StopVm`, and wait for `stopped`: the first boot is a cold boot of the disk. With `Start` (ADR 26-11-23-458), a fresh machine skips the stop and is left running, its boot from the image a cold one, and a restored one is stopped as ever and then started as `Start` does. A step that fails, the start included, destroys the machine. A name the pool has, as a machine or a committed VM's snapshot, is `ErrExists`: the snapshot of the name is read first (`GetSnapshot`, at once with the `From`'s own on a restore), and a machine of the name is boxd's to refuse, which it does with `FAILED_PRECONDITION` to `CreateVm` and `ALREADY_EXISTS` to `CreateVmFromSnapshot` (nyc, 2026-11-16), so a create refused with either reads the machine of the name (`GetVm`) to tell; any other error is the create's own. |
-| VM | `Instances` is `ListVms` and `ListSnapshots`; `Instance` reads one name instead, `GetSnapshot` of it first (a ready snapshot is the committed VM) and `GetVm` of it only when there is no ready one, and the listing only when neither finds the name (boxd's `GetVm` has answered NotFound for a machine just made), so a lookup that finds its VM lists nothing; keeping the pool's names whose rest is a VM name (`machine.ValidateName`). That a VM is committed is the caller's to record (ADR 26-11-03-606); the driver tells a committed VM by its kind, the ready snapshot of its name whose ID is the VM's, when a call on it as a machine fails. A VM is its machine: its ID, its name less the pool's prefix, its size, when it was made, whether it is bare (boxd's `isolated`), and its networks and egress allowlist. boxd does not say which snapshot a machine was restored from, so `From` is empty. A committed VM is a `ready` snapshot of the same name: its ID is the snapshot's, its size and creation the snapshot's. A snapshot and a machine of one name are a `Commit` that has not deleted the machine yet: the committed VM is listed, and the machine is not. A `failed` snapshot with no machine of its name is listed the same way, a VM nothing runs, so that `Destroy` can remove it. `Instance` finds a name among them. |
+| `Create` | the machine `dvm-<pool>--<name>`, at most 63 characters: fresh, with `CreateVm` (restart policy `never`) of the driver's base (`machine.Config.Base`), or of `GetConfig`'s `default_image` when it has none; or, from a committed VM, restored from its snapshot by name (`CreateVmFromSnapshot`, at the VM's size when it asks for one); a `From` that is no ready snapshot of its name and ID, a machine or a snapshot gone, is `ErrNotFound`, since boxd restores only a snapshot. With an `Egress`, the machine is created `isolated`, its target's machine joins the target's network first (`SetVmNetworks`), and the allowlist is `["none"]` (`SetVmEgressAllow`) before anything else is done to it ([Egress](#egress)). Idle timers off, then, unless its ingress URL is asked off, the proxy pinned (`SetBotProtection` off, `SetProxyPort` pins the default proxy, the one `ListProxies` marks `is_default`, to 7302), and for one asked off the default proxy closed, locked to port 0 (`SetProxyPort`), every other proxy removed (`DeleteProxy`), `ListProxies` read back with the default one alone and closed, and only then `SetBotProtection` off, then, once the guest is settled (as for `Commit`, but for up to 2 minutes in all, after which the create fails), `sync` in the guest, `StopVm`, and wait for `stopped`: the first boot is a cold boot of the disk. With `Start` (ADR 26-11-23-458), a fresh machine skips the stop and is left running, its boot from the image a cold one, and a restored one is stopped as ever and then started as `Start` does. A step that fails, the start included, destroys the machine. A name the pool has, as a machine or a committed VM's snapshot, is `ErrExists`: the snapshot of the name is read first (`GetSnapshot`, at once with the `From`'s own on a restore), and a machine of the name is boxd's to refuse, which it does with `FAILED_PRECONDITION` to `CreateVm` and `ALREADY_EXISTS` to `CreateVmFromSnapshot` (nyc, 2026-11-16), so a create refused with either reads the machine of the name (`GetVm`) to tell; any other error is the create's own. |
+| VM | `Instances` is `ListVms` and `ListSnapshots`; `Instance` reads one name instead, `GetSnapshot` of it first (a ready snapshot is the committed VM) and `GetVm` of it only when there is no ready one, and the listing only when neither finds the name (boxd's `GetVm` has answered NotFound for a machine just made), so a lookup that finds its VM lists nothing; keeping the pool's names whose rest is a VM name (`machine.ValidateName`). That a VM is committed is the caller's to record (ADR 26-11-03-606); the driver tells a committed VM by its kind, the ready snapshot of its name whose ID is the VM's, when a call on it as a machine fails. A VM is its machine: its ID, its name less the pool's prefix, its size, when it was made, whether it is bare (boxd's `isolated`), and the VM it is fenced to: the target its network names where it is isolated, on that network alone, and allowed `["none"]`, and nothing for any other allowlist ([Egress](#egress)). boxd does not say which snapshot a machine was restored from, so `From` is empty. A committed VM is a `ready` snapshot of the same name: its ID is the snapshot's, its size and creation the snapshot's. A snapshot and a machine of one name are a `Commit` that has not deleted the machine yet: the committed VM is listed, and the machine is not. A `failed` snapshot with no machine of its name is listed the same way, a VM nothing runs, so that `Destroy` can remove it. `Instance` finds a name among them. |
 | `Boot`, `Start` | a committed VM, a snapshot with no machine (a listed `failed` one too), is `ErrCommitted`. `Start` asks `StartVm` first, with nothing read before it: the expected machine is stopped, and boxd answers `StartVm` OK for one starting or running too, and resumes a suspended one. A `StartVm` refused is `ErrCommitted` for a committed VM's snapshot, and is otherwise left to the wait. The wait polls `GetVm` every 200 ms: a machine still `stopping` is waited out and started (after `ResizeVm` when the instance asks for another size), a suspended one resumed, a hibernated one woken. A machine `StartVm` started at another size than the instance asks boots at its old size first, so it is flushed (`sync`), stopped, resized and started again, once: a size change costs a second boot. One the wait first finds running, which Boot did not start, is left at its size, and one that stops once it has come up ends the wait with an error rather than being started again. Returns once `GetVm` says `running`: nothing in the guest is waited for. boxd holds an Exec sent while the guest boots until the guest answers (seen 2026-11-16, nyc and fra: about a second after `StartVm`); one it answers `Unavailable` before the guest answers anything is `machine.ErrUnreachable`, which the engine tries again. boxd owns the machine, so `Start` is `Boot`, but for one `suspended`, in `standby`, or `hibernated`, which `Start` resumes or wakes and `Boot` refuses with `ErrPaused`: `Boot` reads `GetVm` before anything else, and one NotFound for a machine just made reads as stopped and goes on to `StartVm`. |
 | `State` | as `Attach`: `suspended`, `standby`, or `hibernated` is paused (the driver turns boxd's idle timers off, so only someone else's `SuspendVm` leaves one so), running is running, and anything else is stopped. |
 | `Pause` | `SuspendVm`, then `GetVm` until it is `suspended`; one suspended, in standby, or hibernated is left so, and one not running is `ErrNotRunning` (`Capabilities.Pause`). `Start` resumes it. |
@@ -80,7 +80,7 @@ the `boxd` CLI and SDKs also use. The parts that matter here:
 | `Machine.Shutdown` | a power-off is an Exec of `sync` as root, tried again while it is `machine.ErrUnreachable` for up to 2 minutes, then `StopVm`; the watcher sees `stopped`. A reboot is `RebootVm`. Nothing in the guest is asked to power off. |
 | `Commit` | a committed VM is `ErrCommitted`, and the machine must be `stopped`, after an orderly shutdown. Start it, wait until the guest is settled (an Exec of `systemctl is-system-running`, which does not wait, every 200 ms, each for up to 5 s and in all up to 5 minutes, until it prints `running`, `degraded` or `maintenance`; its exit code and stderr count for nothing), snapshot it as `dvm-<pool>--<name>`, the machine's own name, wait for the snapshot `ready`, and destroy the machine: boxd snapshots only a running machine. A snapshot that boxd has answered for and then does not find was deleted (a `Destroy` of the machine), and the commit fails. The snapshot's disk is the one the guest flushed. The committed VM keeps nothing else. |
 | `Destroy` | `DestroyVm`; one already gone is not an error. The snapshot of the machine's name is read first (`GetSnapshot`): `ready` is a `Commit` that finished, the committed VM, and stays; `pending` or `failed` is deleted (`DeleteSnapshot`) before `DestroyVm`, since boxd makes a pending snapshot `ready` once its machine is destroyed; and one that appears meanwhile, the machine's own `Commit`'s, is deleted after. A committed VM, the snapshot of its name and ID (ready, or a listed failed one): `DeleteSnapshot`, and `DestroyVm` of any machine of its name a `Commit` left. A machine restored from the snapshot has a disk of its own, and outlives it. |
-| `Service` | a committed VM is `ErrCommitted`. Listen on `tcp:0.0.0.0:7302`; the ingress URL is `https://` and the default proxy's domain, `ListProxies`, the same across stop and start, and none for a machine whose default proxy is closed, locked to port 0 (one whose ingress URL was asked off), or that has none. The pool URL is `http://<machine>.boxd:7302` for a machine on networks, and the ingress URL for one on none. |
+| `Service` | a committed VM is `ErrCommitted`. Listen on `tcp:0.0.0.0:7302`; the ingress URL is `https://` and the default proxy's domain, `ListProxies`, the same across stop and start, and none for a machine whose default proxy is closed, locked to port 0 (one whose ingress URL was asked off), or that has none. The pool URL is `http://<machine>.boxd:7302`, which only a VM fenced to this one, or the VM this one is fenced to, is meant to use; an `org` key gives none. |
 
 Exec runs as boxd's `boxd` user, who has passwordless sudo, so every guest
 operation goes through `sudo -n`, as root by default. An image installed
@@ -154,8 +154,7 @@ credential only has to outlive the command it was given to. Inside a discobox,
 whose `discobox-access run` hands out a sentinel that lives five minutes, that
 is what makes an instance usable past its `run`. A single command longer than
 that still outlives its sentinel. `ls` shows an instance boxd cannot be asked
-about as `unknown`, and an engine's `Forwards` (`Engine.Forwards`) are refused:
-nothing would hold the forwards' listeners. A shim an older disco-vm started for an instance is ended
+about as `unknown`. A shim an older disco-vm started for an instance is ended
 the next time the instance is started, stopped or removed: it is asked for its
 status with its token first, so a reused PID is never signaled, and the
 machine is left as it is.
@@ -252,9 +251,13 @@ What is different with an `org` key:
   machine's disk after the machine is gone. Remove the committed VMs as well
   as the running ones to end the org's access.
 - **The org must hold no host-bound secret of scope `all` or `shared`.** A
-  machine reaches the hosts of such a secret whatever its egress fence says.
+  machine reaches the hosts of such a secret whatever egress boxd allows it.
   `shared` is the scope boxd gives a secret by default. disco-vm cannot check
   this, because boxd does not let an `org` key list secrets. `Check` passes.
+- **No VM can be fenced.** `create --egress-to` fails with `ErrUnsupported`,
+  and `disco-vm info` shows `egressTo` as `false` and no pool URL. disco-vm
+  cannot tell whether a host-bound secret would open the fence. Use a `member`
+  key for a pool whose VMs need one.
 - **The key issues no keys.** `key issue`, `key ls`, and `key revoke` fail with
   `ErrCannotIssue`.
 - **A machine it makes cannot run the driver on its own token**
@@ -285,79 +288,70 @@ Against boxd (2026-12-22, fra and nyc, an `org` API key, `computer:0.1.59`):
 
 The key's token had no `scope_kind` claim.
 
-## A bare machine, and networks
+## A bare machine
 
-`create --bare` and `--network N` (`InstanceSpec.Bare`, `Networks`;
-`Capabilities.Bare` strip, `Networks`) are `CreateVm`'s `isolated` and
-`networks`. `isolated` strips the in-VM boxd
-CLI, the git credential helper, the integrations, and the default network's
-peers. It is immutable, and a restore from a snapshot of an isolated machine
-is isolated (boxd's API docs). A restore takes no networks of its own, so the
-driver sets them with `SetVmNetworks`, and refuses networks on a restore that
-is not asked `--bare`: until they are set it would peer on the default
-network. An isolated machine with networks
-peers with exactly the non-isolated machines on them, which is how a machine
-that holds no token reaches one that does. Against boxd (2026-10-24): `run
---isolated` (now `--bare`) of the default image made a machine `GetVm` reports `isolated`.
+`create --bare` (`InstanceSpec.Bare`; `Capabilities.Bare` strip) is
+`CreateVm`'s `isolated`. It strips the in-VM boxd CLI, the git credential
+helper, the integrations, and the default network's peers. It is immutable, and
+a restore from a snapshot of an isolated machine is isolated (boxd's API docs).
+Against boxd (2026-10-24): `run --isolated` (now `--bare`) of the default image
+made a machine `GetVm` reports `isolated`.
 
 ## Egress
 
-`run --egress HOST` (`InstanceSpec.Egress`; ADR 26-10-29-129) fences what the
-machine reaches beyond its networks to boxd's egress allowlist: hostnames,
-`*.domain` wildcards, public IPv4 addresses and ranges. `--egress none`, an
-empty `Allow`, is boxd's `["none"]`, which reaches nothing on the internet
-but the hosts of the host-bound secrets the machine holds: boxd admits those
-on top of any allowlist. A machine holds every secret in its scope: the
-org's `all` secrets, its `shared` ones on a shared machine, and its owner's
-`private` ones on a private machine (a `member` key's machines are its owner's), and
+A VM reaches whatever boxd lets it reach, unless it was made with
+`create --egress-to`. A fenced VM reaches its target's pool URL,
+`http://<machine>.boxd:7302`, and every other port of the target. The target
+reaches every port of the fenced VM. The fenced VM reaches no other machine and
+no outside host, and no resolver gives it an outside name.
+[pkg/machine/boxd/DESIGN.md](../../pkg/machine/boxd/DESIGN.md) says how it
+works.
+
+**A target loses the org's default network.** boxd lets the machines that name
+no network reach each other at `<machine>.boxd`. Fencing a VM to a target puts
+the target on a network of its own, and boxd then takes the target out of the
+default one. The org's other machines no longer reach the target at that name,
+and the target no longer reaches them. The target keeps its internet access and
+its ingress URL. Removing the fenced VM does not undo it.
+
+This test checks the fence on boxd itself, with four billable machines that it
+removes:
+
+```bash
+DISCO_VM_INTEGRATION=1 BOXD_API_KEY=bxd_... BOXD_REGION=fra \
+  go test -run '^TestTheFenceOnBoxd$' -v ./pkg/machine/boxd
+```
+
+It passed in fra and nyc on 2026-12-22, before and after a stop and a start.
+Each of two VMs fenced to one target reached the target and not the other, by
+name or address. boxd's resolver refused their queries for outside names
+(`REFUSED`), and public resolvers did not answer. Connections to outside hosts were answered `403` by boxd (port 80), closed in
+the TLS handshake (port 443), or timed out (ports 22 and 853).
+
+### Host-bound secrets
+
+boxd lets a machine reach the hosts of the host-bound secrets it holds, on top
+of any allowlist, `["none"]` included. A machine holds every secret in its
+scope: the org's `all` secrets, its `shared` ones on a shared machine, and its
+owner's `private` ones on a private machine (a `member` key's machines are its owner's).
 `isolated` does not strip them, only keeps them from boot (boxd's
 docs.boxd.sh/guides/env-secrets). A secret is scoped to the org or a person,
-never to a network. disco-vm binds none, so the fence holds only while no
-host-bound secret is in a scope its machines are in, and `Check` refuses
-a `member` key until none is (ADR 26-11-15-274). With an `org` key it cannot
-tell ([With an org key](#with-an-org-key)). It lists the secrets with no org
-(`ListVars`), which boxd resolves as it does a create, which names none
-either: to the org an API key or a machine's token is fenced to ("" resolves
-to it, boxd's credential fence), and for a login to its own scope. It fails
+never to a network.
+
+`Check` therefore refuses a `member` key while a host-bound secret reaches its
+machines (ADR 26-11-15-274). With an `org` key it cannot tell, so no VM is
+fenced with one ([With an org key](#with-an-org-key)). It lists the secrets with no org (`ListVars`), which boxd
+resolves as it does a create, which names none either: to the org an API key or
+a machine's token is fenced to, and for a login to its own scope. It fails
 naming each host-bound one of scope `all` or `private`, or of no scope (boxd
-ignores a personal secret's scope and does not say what it lists one as),
-with its scope and hosts; boxd returns no value. `shared` ones reach only
-shared machines, and `unattached` and `private-unattached` only a machine
-whose spec lists them, which disco-vm's never do. An in-machine token is
-checked the same way. Checked against the fake API only: that `ListVars`
-with no org answers an API key and a machine's token with the fenced org's
-secrets, and whether it lists only the caller's own `private` ones or every
-member's, are not confirmed against boxd.
-boxd's empty allowlist is none at all. boxd enforces it outside the machine, where its
-root cannot loosen it, and its resolver answers only the names the list
-admits. Neither `CreateVm` nor `CreateVmFromSnapshot` takes it, so Create
-calls `SetVmEgressAllow` as soon as either answers, before the idle timers,
-the networks, and the proxy, and reads it back from `GetVm`'s
-`egress_allow`: a machine that does not report it as asked is destroyed.
-The read-back compares entries as written, in any order, so an entry boxd
-rewrites (letter case, a range not at its network address) fails Create
-rather than pass; write them as boxd keeps them. Between the create's answer
-and the allowlist taking hold, a second or so, the machine runs unfenced:
-that is the guest's own boot, or a restored guest's processes resuming,
-never anything of the caller's, which Create has not returned to yet.
-It is the spec's: a restore starts unrestricted, unless its snapshot is of
-a boxd machine spec with `egress`, which disco-vm never makes.
-
-The pool URL (`url --scope pool`) is where a peer on the machine's networks
-reaches its service: `http://<machine>.boxd:7302`, boxd's internal DNS name
-of the machine, which resolves only on machines of the same owner, and
-follows the networks rule. Every port the guest listens on is reachable
-there, and nothing crosses boxd's proxy. A machine on no networks has its
-ingress URL as its pool URL.
-
-Against boxd (2026-10-29, `computer:0.1.53`): an isolated machine on network
-`dvm-t25` with `--egress none` reported egress `{}`. Its resolver answered
-`dvm-vtest25--dvm-hub.boxd` (a non-isolated machine on the same network) and
-no internet name, and a connection to `1.1.1.1:443` by address was closed in
-the TLS handshake. It reached the hub's pool URL and its port 8080, and
-did after a stop and a start. Restores of its snapshot got the fence each
-asked for: `none`, `example.com` (example.com answered, github.com did not
-resolve), and none at all, which reached both.
+ignores a personal secret's scope and does not say what it lists one as), with
+its scope and hosts; boxd returns no value. `shared` ones reach only shared
+machines, and `unattached` and `private-unattached` only a machine whose spec
+lists them, which disco-vm's never do. An in-machine token is checked the same
+way. This is checked against the fake API only. Two things are not confirmed
+against boxd: that `ListVars` with no org answers an API key and a machine's
+token with the fenced org's secrets, and whether it lists only the caller's own
+`private` ones or every member's.
 
 ## The org's machine limit
 
@@ -409,8 +403,8 @@ can be used in both, as boxd's names can. Keys are the account's, so a key
 issued from any region reaches the org's machines in every one.
 
 A machine's ingress URL is its default proxy's domain, which boxd reports in
-the machine's region's zone (`<machine>.nyc.boxd.sh`). A machine's pool URL,
-`<machine>.boxd`, is reached from its region alone, as boxd's networks are.
+the machine's region's zone (`<machine>.nyc.boxd.sh`). boxd's internal names, `<machine>.boxd`, and its
+networks are reached from their region alone.
 
 ## The ingress URL
 

@@ -219,11 +219,10 @@ func targetFromEnv() target {
 // driver's default base), written in $DISCO_VM_E2E_DIR (/srv by default),
 // and what its URLs do said by $DISCO_VM_E2E_LASTING_URL and
 // $DISCO_VM_E2E_NO_FROM ("1" for true). It is held to the remote drivers'
-// checks: the service file's tcp:0.0.0.0:7302, an https ingress URL, a pool
-// URL that is the ingress URL (unless the token is in the URL), and, with a
-// lasting URL, the same ingress and pool URL running and stopped.
-// What it does not check is a driver's own (daytona's signed URLs, boxd's
-// networks): give the driver a case of its own once it needs one. The
+// checks: the service file's tcp:0.0.0.0:7302, an https ingress URL, no pool
+// URL where its Capabilities say it has none, and, with a lasting URL, the
+// same URLs running and stopped.
+// What it does not check is a driver's own (daytona's signed URLs): give the driver a case of its own once it needs one. The
 // driver's key is the command line's to find, as for any run.
 func genericTarget(driver string) target {
 	dir := os.Getenv("DISCO_VM_E2E_DIR")
@@ -999,6 +998,8 @@ func TestURL(t *testing.T) {
 		args := []string{"url", "--scope", string(scope), "svc"}
 		out, code := e.run(args...)
 		switch {
+		case scope == machine.URLPool && e.caps.URLs.Pool == machine.URLNever:
+			// Checked below, of a running one.
 		case tg.lastingURL && (code != 0 || !strings.HasPrefix(out, "http")):
 			t.Fatalf("%s of a stopped instance on %s: exit %d, want its URL\n%s", strings.Join(args, " "), tg.driver, code, out)
 		case tg.lastingURL:
@@ -1072,28 +1073,24 @@ func TestURL(t *testing.T) {
 			t.Fatalf("url svc = %q, want a Unix socket", url)
 		}
 	}
-	// A container's peers dial its address on its network; a boxd machine
-	// on no network, or an archil sandbox, is reached by its peers at its
-	// ingress URL, a fake
-	// guest's share its loopback, and a vz, libkrun, or hcs guest's reach it
-	// through the shims, at its socket.
+	// A driver that fences no VM to another has no pool URL. An archil
+	// sandbox's is its ingress URL, and so are a fake guest's loopback URL and
+	// the socket of a vz or libkrun guest's shim. A boxd machine's is a direct
+	// path, http:// to its name on boxd's internal DNS.
 	pool, code := e.run("url", "--scope", "pool", "svc")
 	pool = strings.TrimSpace(pool)
-	if tg.lastingURL && !inURL && pool != stopped[machine.URLPool] {
+	direct := strings.HasPrefix(pool, "http://") && strings.HasPrefix(url, "https://")
+	switch {
+	case e.caps.URLs.Pool == machine.URLNever:
+		if code == 0 || !strings.Contains(pool, "no pool URL") {
+			t.Fatalf("url --scope pool svc on %s, which has none: exit %d\n%s", tg.driver, code, pool)
+		}
+	case inURL && (code != 0 || !strings.HasPrefix(pool, "https://")):
+		t.Fatalf("url --scope pool svc: exit %d, want an https URL", code)
+	case !inURL && (code != 0 || pool != url && !direct):
+		t.Fatalf("url --scope pool svc = %q, exit %d; want the ingress URL, %s, or a direct http:// one", pool, code, url)
+	case tg.lastingURL && !inURL && pool != stopped[machine.URLPool]:
 		t.Fatalf("url --scope pool svc = %q running, and %q stopped", pool, stopped[machine.URLPool])
-	}
-	switch tg.driver {
-	case "docker":
-		if code != 0 || !strings.HasPrefix(pool, "http://") || !strings.HasSuffix(pool, ":7302") || pool == url {
-			t.Fatalf("url --scope pool svc = %q, exit %d; want the container's address at 7302", pool, code)
-		}
-	default:
-		switch {
-		case inURL && (code != 0 || !strings.HasPrefix(pool, "https://")):
-			t.Fatalf("url --scope pool svc: exit %d, want an https URL", code)
-		case !inURL && (code != 0 || pool != url):
-			t.Fatalf("url --scope pool svc = %q, exit %d; want the ingress URL, %s", pool, code, url)
-		}
 	}
 
 	var guestOS struct {
@@ -1245,54 +1242,49 @@ func (e env) serveInGuest(inst string) bool {
 	return true
 }
 
-// TestEgress: none takes no other entry beside it; a fence the driver holds
-// makes a VM that inspect reports fenced as asked (vz and libkrun hold none
-// alone, as an instance with no network device; boxd holds none and a list),
-// and one it does not hold is refused and makes nothing.
+// TestEgress: a VM fenced to another is reported so by inspect, with the
+// target's pool whether it was named or not; a target that does not exist, or
+// that is not named whole, is refused and makes nothing; and so is any target
+// on a driver that fences no VM to another.
 func TestEgress(t *testing.T) {
 	e := newEnv(t)
-	t.Cleanup(func() { e.run("rm", "-f", "fenced") })
-	fenced := append([]string{"create", "fenced"}, e.base()...)
-	if out, code := e.run(append(fenced, "--egress", "none,example.com")...); code == 0 || !strings.Contains(out, "takes no other entry") {
-		t.Fatalf("create --egress none,example.com: exit %d\n%s", code, out)
+	t.Cleanup(func() { e.run("rm", "-f", "fenced", "target") })
+	create := func(name string, flags ...string) []string {
+		return slices.Concat([]string{"create", name}, e.base(), flags)
 	}
-	for _, empty := range [][]string{{"--egress", ""}, {"--egress", "", "--egress", "example.com"}, {"--egress", "example.com,"}} {
-		args := append(slices.Clone(fenced), empty...)
-		if out, code := e.run(args...); code == 0 || !strings.Contains(out, "no empty entry") {
-			t.Fatalf("create %q: exit %d\n%s", empty, code, out)
+	refused := func(want string, flags ...string) {
+		t.Helper()
+		if out, code := e.run(create("fenced", flags...)...); code == 0 || !strings.Contains(out, want) {
+			t.Fatalf("create %q on %s: exit %d, want %q\n%s", flags, tg.driver, code, want, out)
+		}
+		if out, code := e.run("inspect", "fenced"); code == 0 {
+			t.Fatalf("a refused create made an instance:\n%s", out)
 		}
 	}
-	if out, code := e.run(append(slices.Clone(fenced), "--close-dns")...); code == 0 || !strings.Contains(out, "needs --egress") {
-		t.Fatalf("create --close-dns with no --egress: exit %d\n%s", code, out)
+	for _, partial := range []string{"", "/", "pool/", "/target"} {
+		refused("--egress-to takes [POOL/]INSTANCE", "--egress-to", partial)
 	}
-	for _, c := range []struct {
-		flags    []string
-		fence    machine.EgressFence
-		allow    []string
-		closeDNS bool
-	}{
-		{[]string{"--egress", "example.com"}, machine.EgressAllow, []string{"example.com"}, false},
-		{[]string{"--egress", "example.com", "--close-dns"}, machine.EgressCloseDNS, []string{"example.com"}, true},
-		{[]string{"--egress", "none"}, machine.EgressNone, nil, false},
-	} {
-		out, code := e.run(append(slices.Clone(fenced), c.flags...)...)
-		if !slices.Contains(e.caps.Egress, c.fence) {
-			if code == 0 || !strings.Contains(out, "cannot") {
-				t.Fatalf("create %q on %s: exit %d\n%s", c.flags, tg.driver, code, out)
-			}
-			if out, code := e.run("inspect", "fenced"); code == 0 {
-				t.Fatalf("a refused create made an instance:\n%s", out)
-			}
-			continue
-		}
-		if code != 0 {
-			t.Fatalf("create %q on %s: exit %d\n%s", c.flags, tg.driver, code, out)
-		}
+	e.ok(create("target")...)
+	if !e.caps.EgressTo {
+		refused("not supported", "--egress-to", "target")
+		return
+	}
+	refused("not found", "--egress-to", "missing")
+
+	var target struct {
+		Pool string `json:"pool"`
+	}
+	if err := json.Unmarshal([]byte(e.ok("inspect", "target")), &target); err != nil || target.Pool == "" {
+		t.Fatalf("inspect of the target reports pool %q, %v", target.Pool, err)
+	}
+	want := machine.EgressTo{Pool: target.Pool, Instance: "target"}
+	for _, named := range []string{"target", want.String()} {
+		e.ok(create("fenced", "--egress-to", named)...)
 		var inspected struct {
-			Egress *machine.Egress `json:"egress"`
+			Egress *machine.EgressTo `json:"egress"`
 		}
-		if err := json.Unmarshal([]byte(e.ok("inspect", "fenced")), &inspected); err != nil || inspected.Egress == nil || !slices.Equal(inspected.Egress.Allow, c.allow) || (c.closeDNS && !inspected.Egress.CloseDNS) {
-			t.Fatalf("inspect of an instance fenced to %q reports %+v, %v", c.flags, inspected.Egress, err)
+		if err := json.Unmarshal([]byte(e.ok("inspect", "fenced")), &inspected); err != nil || inspected.Egress == nil || *inspected.Egress != want {
+			t.Fatalf("inspect of an instance fenced to %s reports %+v, %v, want %s", named, inspected.Egress, err, want)
 		}
 		e.ok("rm", "fenced")
 	}

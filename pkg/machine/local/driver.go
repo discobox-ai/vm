@@ -1,7 +1,6 @@
 package local
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,7 +15,6 @@ import (
 
 	"github.com/discobox-ai/vm/internal/fsutil"
 	"github.com/discobox-ai/vm/internal/proc"
-	"github.com/discobox-ai/vm/pkg/guest"
 	"github.com/discobox-ai/vm/pkg/machine"
 )
 
@@ -85,14 +83,19 @@ func (d *Driver) Capabilities() machine.Capabilities {
 
 // urlCapabilities is the URLs the shim serves (ADR 26-11-14-610 §2): a
 // loopback port where the hypervisor's guests share the host's loopback
-// (fake), both scopes' URL always; otherwise (vz, libkrun, hcs) an
-// owner-only local socket spliced into the guest's vsock, the pool's URL
-// always and the caller's ingress unless asked off.
+// (fake), always; otherwise (vz, libkrun, hcs) an owner-only local socket
+// spliced into the guest's vsock, the caller's ingress unless asked off. The
+// pool's URL is the same one, always, where the hypervisor fences an
+// instance to another, and never elsewhere (ADR 26-12-17-180 §3).
 func urlCapabilities(hv Hypervisor) machine.URLCapabilities {
+	urls := machine.URLCapabilities{Ingress: machine.URLOptional}
 	if hv.SharesLoopback() {
-		return machine.URLCapabilities{Ingress: machine.URLAlways, Pool: machine.URLAlways}
+		urls.Ingress = machine.URLAlways
 	}
-	return machine.URLCapabilities{Ingress: machine.URLOptional, Pool: machine.URLAlways}
+	if hv.Capabilities().EgressTo {
+		urls.Pool = machine.URLAlways
+	}
+	return urls
 }
 
 // Check is the hypervisor's, and the driver's key.
@@ -148,12 +151,26 @@ type instanceRecord struct {
 	// that withholds it (urlCapabilities): its shim still serves the
 	// service, at the pool's URL, and Service gives no ingress URL.
 	NoIngress bool `json:"noIngress,omitempty"`
+	// LegacyForwards are the forwards an older release gave the VM. None is
+	// written now or served, and one that names an instance fences the VM to
+	// nothing (readRecord).
+	LegacyForwards []legacyForward `json:"forwards,omitempty"`
 	// Upgrading is the root an unfinished upgrade gave the VM, as an older
 	// release wrote it; none is written now. While it is set the VM does not
 	// boot or commit (whole).
 	LegacyData  json.RawMessage `json:"data,omitempty"`
 	LegacyCache json.RawMessage `json:"cache,omitempty"`
 	Upgrading   *upgradeTarget  `json:"upgrading,omitempty"`
+}
+
+// legacyForward is one of a VM's forwards, as an older release recorded it: to
+// a host socket, or to another instance.
+type legacyForward struct {
+	Port         uint32 `json:"port"`
+	Socket       string `json:"socket,omitempty"`
+	Instance     string `json:"instance,omitempty"`
+	InstancePort uint32 `json:"instancePort,omitempty"`
+	Pool         string `json:"pool,omitempty"`
 }
 
 // installingRecord is installing.json: the record of the VM an install is
@@ -204,6 +221,13 @@ func (d *Driver) readRecord(id string) (instanceRecord, error) {
 	if rec.ID != id || machine.ValidatePool(rec.Pool) != nil {
 		return instanceRecord{}, fmt.Errorf("instance %s: %w", id, machine.ErrNotFound)
 	}
+	// A record of an older release never boots open by mistake (ADR
+	// 26-12-17-180 §7). Its allowlist fence reads as an EgressTo that names
+	// nothing, since the two share a key and no field, and one whose
+	// forwards named an instance is given that fence here.
+	if rec.Egress == nil && slices.ContainsFunc(rec.LegacyForwards, func(f legacyForward) bool { return f.Instance != "" }) {
+		rec.Egress = &machine.EgressTo{}
+	}
 	if rec.Release == nil {
 		// A record from before Install returned the release: the
 		// hypervisor may still keep it with the VM's files.
@@ -253,11 +277,11 @@ func (d *Driver) readPool(id string) (instanceRecord, error) {
 	return rec, err
 }
 
-// readFrom reads the committed VM from by its ID: of the driver's pool, or
-// of the pool from names (machine.Capabilities.AcrossPools), its name from's.
+// readFrom reads the committed VM from by its ID, of the driver's pool, its
+// name from's.
 func (d *Driver) readFrom(from machine.Instance) (instanceRecord, error) {
-	rec, err := d.readRecord(from.ID)
-	if err == nil && (rec.Pool != cmp.Or(from.Pool, d.pool) || rec.Name != from.Name) {
+	rec, err := d.readPool(from.ID)
+	if err == nil && rec.Name != from.Name {
 		err = fmt.Errorf("instance %s: %w", from.Name, machine.ErrNotFound)
 	}
 	if err == nil {
@@ -266,21 +290,29 @@ func (d *Driver) readFrom(from machine.Instance) (instanceRecord, error) {
 	return rec, err
 }
 
-// acrossPools refuses another pool, a From's or a Forward's (pool not
-// empty and not the driver's), to a caller with a key the driver issued:
-// that key is the driver's pool's alone. The owner, the program that embeds
-// the engine, names any pool of the root.
-func (d *Driver) acrossPools(issued *keyRecord, pool string) error {
-	if !machine.OtherPool(pool, d.pool) {
-		return nil
+// target is the instance egress names, its pool spelled out, or nil for an
+// open instance. It is refused where the hypervisor holds no fence, where
+// the caller's key, issued for the driver's pool, does not reach the target's
+// pool (ADR 26-12-17-180 §4), and where there is no such instance. The owner,
+// who holds no issued key, names any pool of the root.
+func (d *Driver) target(issued *keyRecord, egress *machine.EgressTo) (*machine.EgressTo, error) {
+	if egress == nil {
+		return nil, nil
 	}
-	if !d.hv.Capabilities().AcrossPools {
-		return fmt.Errorf("%s reaches no other pool's VMs (%s): %w", d.hv.Name(), pool, machine.ErrUnsupported)
+	if !d.hv.Capabilities().EgressTo {
+		return nil, fmt.Errorf("%s cannot fence an instance to another: %w", d.hv.Name(), machine.ErrUnsupported)
 	}
-	if issued != nil {
-		return fmt.Errorf("%s: key %s is pool %s's, and reaches no VM of pool %s: %w", d.hv.Name(), issued.ID, d.pool, pool, machine.ErrUnauthorized)
+	target, err := egress.Target(d.pool)
+	if err != nil {
+		return nil, err
 	}
-	return machine.ValidatePool(pool)
+	if issued != nil && target.Pool != d.pool {
+		return nil, fmt.Errorf("%s: key %s is pool %s's, and reaches no VM of pool %s: %w", d.hv.Name(), issued.ID, d.pool, target.Pool, machine.ErrUnauthorized)
+	}
+	if _, err := d.instanceIn(target.Pool, target.Instance); err != nil {
+		return nil, fmt.Errorf("the instance to reach, %s: %w", target, err)
+	}
+	return &target, nil
 }
 
 // readInstance reads a VM of the driver's pool by its ID.
@@ -345,7 +377,6 @@ func (d *Driver) spec(rec instanceRecord) (InstanceSpec, error) {
 	spec := InstanceSpec{
 		ID: rec.ID, Dir: d.machineDir(rec.ID), GuestOS: rec.GuestOS,
 		CacheDir: d.cacheDir(), Egress: rec.Egress,
-		Forwards: rec.Forwards,
 	}
 	if d.hv.Chains() && rec.FromID != "" {
 		chain, err := d.chain(rec.FromID)
@@ -422,26 +453,11 @@ func (d *Driver) create(ctx context.Context, spec machine.InstanceSpec) (machine
 	if err := machine.ValidateName(spec.Name); err != nil {
 		return machine.Instance{}, err
 	}
-	if len(spec.Forwards) > 0 && !d.hv.Capabilities().Ports {
-		return machine.Instance{}, fmt.Errorf("%s cannot forward a guest's connections: %w", d.hv.Name(), machine.ErrUnsupported)
+	if spec.From != nil && machine.OtherPool(spec.From.Pool, d.pool) {
+		return machine.Instance{}, fmt.Errorf("%s copies no VM of another pool (%s): %w", d.hv.Name(), spec.From.Pool, machine.ErrUnsupported)
 	}
-	if err := checkForwards(spec.Name, d.pool, spec.Forwards); err != nil {
-		return machine.Instance{}, err
-	}
-	if spec.From != nil {
-		if err := d.acrossPools(issued, spec.From.Pool); err != nil {
-			return machine.Instance{}, err
-		}
-	}
-	for _, f := range spec.Forwards {
-		if f.Peer() {
-			if err := d.acrossPools(issued, f.Pool); err != nil {
-				return machine.Instance{}, err
-			}
-		}
-	}
-	if spec.Bare || len(spec.Networks) > 0 {
-		return machine.Instance{}, fmt.Errorf("%s: a bare machine, or networks: %w", d.hv.Name(), machine.ErrUnsupported)
+	if spec.Bare {
+		return machine.Instance{}, fmt.Errorf("%s: a bare machine: %w", d.hv.Name(), machine.ErrUnsupported)
 	}
 	if err := spec.URLs.Check(d.Capabilities().URLs); err != nil {
 		return machine.Instance{}, fmt.Errorf("%s: %w", d.hv.Name(), err)
@@ -449,12 +465,13 @@ func (d *Driver) create(ctx context.Context, spec machine.InstanceSpec) (machine
 	if spec.From != nil && !d.hv.Capabilities().Commit {
 		return machine.Instance{}, fmt.Errorf("%s cannot create a VM from another: %w", d.hv.Name(), machine.ErrUnsupported)
 	}
-	if !d.hv.Capabilities().Fences(spec.Egress) {
-		return machine.Instance{}, fmt.Errorf("%s cannot fence an instance's egress to %q: %w", d.hv.Name(), spec.Egress.Allow, machine.ErrUnsupported)
+	egress, err := d.target(issued, spec.Egress)
+	if err != nil {
+		return machine.Instance{}, err
 	}
 	rec := instanceRecord{
 		Pool: d.pool, ID: fsutil.RandomHex(6), Name: spec.Name, CPUs: spec.CPUs, Memory: spec.Memory,
-		Created: time.Now().UTC(), Forwards: spec.Forwards, Egress: spec.Egress,
+		Created: time.Now().UTC(), Egress: egress,
 		NoIngress: spec.URLs.Ingress.Mode == machine.URLOff && d.Capabilities().URLs.Ingress == machine.URLOptional,
 	}
 	if spec.From == nil {
@@ -472,9 +489,6 @@ func (d *Driver) create(ctx context.Context, spec machine.InstanceSpec) (machine
 			return machine.Instance{}, fmt.Errorf("instance %s is running; stop and commit it to create from it", from.Name)
 		}
 		rec.GuestOS, rec.From, rec.FromID, rec.Release = from.GuestOS, from.Name, from.ID, from.Release
-		if from.Pool != d.pool {
-			rec.FromPool = from.Pool
-		}
 	}
 	if err := d.claim(rec.Name, rec.ID); err != nil {
 		return machine.Instance{}, err
@@ -594,7 +608,7 @@ func (d *Driver) Instance(ctx context.Context, name string) (machine.Instance, e
 }
 
 // instanceIn is pool's VM of a name, committed or not, or ErrNotFound: the
-// driver's own pool's, or, for a forward the owner set, another's.
+// driver's own pool's, or, for a fenced instance's target, another's.
 func (d *Driver) instanceIn(pool, name string) (machine.Instance, error) {
 	if machine.ValidateName(name) != nil || machine.ValidatePool(pool) != nil {
 		return machine.Instance{}, fmt.Errorf("instance %q: %w", name, machine.ErrNotFound)
@@ -904,9 +918,9 @@ func (d *Driver) RevokeCredential(context.Context, string) error {
 }
 
 // Service is the URL the instance's shim serves its service at while it
-// runs (listenService): both scopes' where the guests share the host's
-// loopback, and otherwise the pool's, and the ingress's unless it was asked
-// off (urlCapabilities).
+// runs (listenService): the ingress's, unless it was asked off, and the
+// pool's, where the hypervisor fences an instance to another
+// (urlCapabilities).
 func (d *Driver) Service(ctx context.Context, inst machine.Instance) (machine.Service, error) {
 	if err := d.authorizeInstance(ctx, inst); err != nil {
 		return machine.Service{}, err
@@ -931,7 +945,9 @@ func (d *Driver) Service(ctx context.Context, inst machine.Instance) (machine.Se
 		}
 		return service, fmt.Errorf("instance %s: %w", inst.Name, machine.ErrNotRunning)
 	}
-	service.PoolURL = url
+	if d.hv.Capabilities().EgressTo {
+		service.PoolURL = url
+	}
 	if !rec.NoIngress {
 		service.IngressURL = url
 	}
@@ -943,48 +959,6 @@ func short(id string) string {
 		return id[:12]
 	}
 	return id
-}
-
-// checkForwards refuses forwards of the VM name, in pool, that make no
-// sense: each goes to exactly one of an absolute host socket, or another
-// instance, of pool or of the valid pool it names, and its agent's or
-// service's port, and no port is forwarded twice.
-// The engine checks the same before it asks, but a driver may be called
-// without one (a served driver's server, pkg/machine/served), so it refuses
-// them itself.
-func checkForwards(name, pool string, forwards []machine.Forward) error {
-	ports := map[uint32]bool{}
-	for _, f := range forwards {
-		switch {
-		case f.Port == 0:
-			return errors.New("a forward needs a port")
-		case f.Socket != "" && f.Peer():
-			return fmt.Errorf("port %d forwards to both a socket and instance %s", f.Port, f.Instance)
-		case f.Peer() && machine.ValidateName(f.Instance) != nil:
-			return fmt.Errorf("port %d forwards to %q, which is not an instance name", f.Port, f.Instance)
-		case f.Peer() && machine.ValidatePool(cmp.Or(f.Pool, pool)) != nil:
-			return fmt.Errorf("port %d forwards to instance %s of %q, which is not a pool name", f.Port, f.Instance, f.Pool)
-		case f.Peer() && f.Instance == name && !machine.OtherPool(f.Pool, pool):
-			return fmt.Errorf("port %d forwards to the instance itself", f.Port)
-		case !f.Peer() && f.Pool != "":
-			return fmt.Errorf("port %d names the pool of no instance", f.Port)
-		case f.Peer() && !guest.DialablePort(f.InstancePort):
-			return fmt.Errorf("port %d forwards to port %d of instance %s, and a peer is reached at its agent's port or its service's alone: %w", f.Port, f.InstancePort, f.Instance, machine.ErrUnsupported)
-		case !f.Peer() && f.InstancePort != 0:
-			return fmt.Errorf("port %d names a port of no instance", f.Port)
-		case !f.Peer() && !filepath.IsAbs(f.Socket):
-			return fmt.Errorf("port %d forwards to %q, which is not an absolute path", f.Port, f.Socket)
-		case ports[f.Port]:
-			return fmt.Errorf("port %d is forwarded twice", f.Port)
-		}
-		ports[f.Port] = true
-	}
-	return nil
-}
-
-// SetEgress returns ErrUnsupported because a local VM’s network is set at boot.
-func (*Driver) SetEgress(context.Context, machine.Instance, machine.Egress) (machine.Egress, error) {
-	return machine.Egress{}, machine.ErrUnsupported
 }
 
 // Report is empty: a local guest's init is its kernel's PID 1, under nothing

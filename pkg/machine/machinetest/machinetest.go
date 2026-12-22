@@ -19,8 +19,9 @@
 // or the driver refuses the removal with ErrInUse, while a driver that does
 // not refuses a commit and a copy and changes nothing (ADR 26-11-03-868),
 // and every other subtest starts from a fresh VM, so needs no commit; VMs
-// run side by side; Kill always works; a VM fenced at create keeps its fence
-// across a boot, or the driver refuses the fence; a started machine is
+// run side by side; Kill always works; a VM fenced to one instance at
+// create reaches that instance's service and nothing else, across a stop and
+// a start, or the driver refuses the fence; a started machine is
 // attached to from another call, its service has an ingress URL this process
 // connects to where the driver gives one, and a pool URL that is an HTTP URL
 // or the ingress one where it has one, and it is found stopped once its
@@ -28,8 +29,7 @@
 // Config.SkipPowerOff says why not; nothing that ran before a stop runs after the
 // start that follows it at once; a
 // guest's agent port is dialed through an attached machine and no port but
-// the agent's and the service's is, and a guest reaches a peer's agent port
-// through a forward and no other of its ports, or the driver refuses both; a
+// the agent's and the service's is, or the driver refuses both; a
 // workspace stays on the root across a boot and a refused root replacement;
 // and a key
 // the driver issues runs the pool's machines, cannot issue another, and
@@ -85,12 +85,6 @@ type Config struct {
 	// SkipSize, when set, says why no Size reads a declaring driver's
 	// size back, and the suite skips that subtest saying so.
 	SkipSize string
-	// SkipSetEgress, when set, says why the driver sets no fence on a
-	// running instance though it holds fences at create (a local VM's
-	// network is set at boot). The suite then checks that SetEgress
-	// refuses with ErrUnsupported and changes nothing; without it, a
-	// driver that holds a fence must set it in place.
-	SkipSetEgress string
 	// Timeout bounds each boot until the guest answers, and each shutdown.
 	Timeout time.Duration
 	// ScratchDir is a guest directory the suite may write into.
@@ -127,34 +121,45 @@ type Config struct {
 	// HostGuest, when set, says why the guest is no machine of its own: a
 	// stand-in whose guest is this host's process, on its network and its
 	// mounts. The suite then looks from inside it for nothing only a machine
-	// of its own shows: no resolver answering a guest whose fence closes DNS
-	// (Egress.CloseDNS), no process ended by a stop, and no target beyond a
-	// fence (a-fenced-instance). The fence is still checked as the driver
-	// reports it.
+	// of its own shows: no process ended by a stop, and no host, resolver, or
+	// instance beyond a fence (egress-to). The fence is still checked as the
+	// driver reports it, and through the relay of a driver that has one
+	// (GuestAgent).
 	HostGuest string
 	// StopKeepsGuest, when set, says why a stop of this stand-in ends no
 	// process of its guest, which is a process of this host that the stand-in
 	// does not stop. The suite skips the check that a start right after a
 	// stop is a new boot, and no other that HostGuest would also skip.
 	StopKeepsGuest string
+	// FencedAddress, when set, is where egress-to has a fenced guest dial its
+	// target's pool URL, by the URL's hostname in TLS: a driver whose fence
+	// leaves the guest no resolver, and whose provider connects it by that name
+	// whatever address it dials.
+	FencedAddress string
 	// SkipFenceProbe, when set, says why a fence is not asked from inside
 	// this stand-in's guest, which reaches what this host reaches: a fenced
 	// guest would reach every target, as no fence is between it and them.
 	// The fence is still checked as the driver reports it, and no other check
 	// that HostGuest would also skip is skipped.
 	SkipFenceProbe string
-	// GuestAgent is where the disco-vm agent is in the guest, which the
-	// suite runs as `dial-host` to reach a peer through a forward. Empty
-	// skips that subtest.
+	// GuestAgent is where the disco-vm agent is in the guest, on a driver
+	// whose fenced guest reaches its target through the host, at
+	// guest.TargetPort: the suite runs it as `dial-host` to ask the target.
+	// Empty is a driver whose fenced guest reaches its target at the target's
+	// pool URL, which the suite asks with the guest's curl.
 	GuestAgent string
 	// Keyed is the driver again, for the same pool, calling its
 	// provider with the key keys answers. A driver whose Capabilities.Keys
 	// issues needs it.
 	Keyed func(keys machine.KeySource) machine.Driver
 	// Pool is the driver again, as its owner, for another pool of the
-	// same provider (root). A driver that lists Capabilities.AcrossPools
-	// needs it.
+	// same provider (root). A driver that lists Capabilities.EgressTo
+	// needs it, or OnePool.
 	Pool func(pool string) machine.Driver
+	// OnePool says the driver reaches its own pool alone, as a served one
+	// does: a target of another pool is refused with ErrUnauthorized, and the
+	// suite fences to one of the driver's own.
+	OnePool bool
 	// Pause pauses a running instance as its provider would (fake's Pause,
 	// a stand-in's paused sandbox). Nil skips the subtest of a paused
 	// instance, for a driver that cannot be made to pause one.
@@ -214,6 +219,9 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 		if len(caps.GuestOS) == 0 {
 			t.Fatal("no guest OS")
 		}
+		if caps.EgressTo != (caps.URLs.Pool != machine.URLNever) {
+			t.Fatalf("the driver reports EgressTo %t and a pool URL %s: only an instance fenced to another has a use for one", caps.EgressTo, caps.URLs.Pool)
+		}
 		// A driver that installs makes VMs only from what it installs, by
 		// copying it (ADR 26-11-03-868 §3).
 		if len(caps.Install) > 0 && !caps.Commit {
@@ -232,13 +240,12 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 	// cleanup has removed what it made: a VM or cache of this run still in
 	// a pool the suite used is one a removal left behind, which fails the
 	// suite, and is removed again so it does not outlive the run. The
-	// other pool across-pools makes is the run's alone, and its VMs and
-	// this pool's are made from each other, so both are swept together.
+	// other pool egress-to makes is the run's alone.
 	suite.Cleanup(func() {
 		pools := []sweptPool{{driver, func(name string) bool {
 			return name == "conformance-"+run || strings.HasPrefix(name, "conformance-"+run+"-")
 		}}}
-		if caps.AcrossPools && caps.Commit && cfg.Pool != nil {
+		if caps.EgressTo && cfg.Pool != nil {
 			pools = append(pools, sweptPool{cfg.Pool("conformance-" + run), func(string) bool { return true }})
 		}
 		sweep(suite, pools)
@@ -712,191 +719,302 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 		shutdown(t, m)
 	})
 
-	// An instance fenced at create, to nothing from the start and to a list
-	// from a committed VM where the driver commits, reports the fence as asked, while it runs and once it
-	// stops; and, from inside a linux guest that is a machine of its own, it
-	// holds: the guest reaches the host it allows and no other target
-	// (fenceTargets), each of which an unfenced guest reached first, so it is
-	// the fence that stopped it. One whose fence shakes hands for a target and
-	// sends nothing more fails, as that shows no refusal. A driver refuses each fence it does not hold.
-	t.Run("a-fenced-instance", func(t *testing.T) {
-		// control is what an unfenced guest of the same start reaches, nil
-		// where the suite does not look from inside one.
-		var control map[string]fenceAnswer
-		holds := caps.Fences(&machine.Egress{}) || caps.Fences(&machine.Egress{Allow: []string{"example.com"}})
+	// An instance fenced to one other (InstanceSpec.Egress, ADR 26-12-17-180)
+	// reaches that instance's service and nothing else. The target is in
+	// another pool where the suite can make one there. The way back is the
+	// fenced instance's own pool URL. A create fenced to an instance that does
+	// not exist makes nothing; one the target's stop, and its removal, leave
+	// reaching nothing; and one made again under the target's name is reached
+	// at the next connection through a relay (Config.GuestAgent), and
+	// otherwise from the fenced instance's next start. A driver that cannot
+	// fence an instance to another refuses.
+	t.Run("egress-to", func(t *testing.T) {
+		named := func(e machine.EgressTo) machine.InstanceSpec {
+			spec := copied
+			spec.Name, spec.CPUs, spec.Memory, spec.Egress = newName(), cfg.CPUs, cfg.Memory, &e
+			return spec
+		}
+		if !caps.EgressTo {
+			target := create(t, start)
+			refusedEgress(ctx, t, driver, named(machine.EgressTo{Instance: target.Name}), machine.ErrUnsupported, "an instance, on a driver that cannot")
+			t.Skip("the driver fences no instance to another")
+		}
+		other := "conformance-" + run
+		od, targetSpec := driver, start
 		switch {
-		case !holds:
-		case cfg.HostGuest != "":
-			t.Logf("the fence is not asked from inside the guest: %s", cfg.HostGuest)
-		case cfg.SkipFenceProbe != "":
-			t.Logf("the fence is not asked from inside the guest: %s", cfg.SkipFenceProbe)
-		case guestOS != machine.Linux:
-			t.Logf("the fence is not asked from inside a %s guest", guestOS)
+		case cfg.OnePool:
+			refusedEgress(ctx, t, driver, named(machine.EgressTo{Pool: other, Instance: "target"}), machine.ErrUnauthorized, "another pool's instance, on a driver that reaches its own alone")
+		case cfg.Pool == nil:
+			t.Fatal("the driver fences an instance to another, and Config.Pool is nil")
+		case start.From == nil:
+			od = cfg.Pool(other)
+		case cfg.From == "":
+			// Another pool's VM is made from what that pool holds.
+			od = cfg.Pool(other)
+			installed, err := od.Install(ctx, cfg.Install, "installed")
+			if err != nil {
+				t.Fatalf("install in pool %s: %v", other, err)
+			}
+			t.Cleanup(func() { remove(t, od, installed) })
+			targetSpec = of(installed)
 		default:
-			inst := create(t, start)
-			m := boot(t, inst)
-			var err error
-			if control, err = fenceControl(ctx, t, m, cfg.Timeout); err != nil {
-				// The fence as the driver reports it is still checked.
-				t.Errorf("the fence is not asked from inside the guest: %v", err)
-			}
-			shutdown(t, m)
-			remove(t, driver, inst)
+			t.Logf("the target is in the driver's own pool: pool %s has no VM to make one from", other)
 		}
-		held := 0
-		for i, from := range []struct {
-			spec  machine.InstanceSpec
-			allow []string
-		}{
-			{start, nil},
-			{copied, []string{"example.com"}},
-		} {
-			spec := from.spec
-			spec.Egress = &machine.Egress{Allow: from.allow}
-			if !caps.Fences(spec.Egress) {
-				spec.Name = fmt.Sprintf("conformance-%s-fenced-%d", run, i)
-				if inst, err := driver.Create(ctx, spec); !errors.Is(err, machine.ErrUnsupported) {
-					if err == nil {
-						remove(t, driver, inst)
-					}
-					t.Fatalf("a driver that does not hold the fence %q made an instance fenced to it: %v, want ErrUnsupported", from.allow, err)
-				}
-				continue
-			}
-			held++
-			inst := create(t, spec)
-			fenced := func(when string) {
-				t.Helper()
-				got, err := driver.Instance(ctx, inst.Name)
-				if err != nil || got.Egress == nil || !sameFence(*got.Egress, *spec.Egress) {
-					t.Fatalf("an instance fenced to %q %s reports %+v: %v", from.allow, when, got.Egress, err)
-				}
-			}
-			fenced("once created")
-			m := boot(t, inst)
-			fenced("while it runs")
-			if control != nil {
-				var allowed []string
-				if len(from.allow) > 0 {
-					allowed = []string{fenceAllowed, fenceAllowedPlain}
-				}
-				holdsFence(ctx, t, m, control, allowed, cfg.Timeout)
-			}
-			shutdown(t, m)
-			fenced("once it stops")
+		refusedEgress(ctx, t, driver, named(machine.EgressTo{Instance: "conformance-" + run + "-missing"}), machine.ErrNotFound, "an instance that does not exist")
+		if !cfg.OnePool {
+			refusedEgress(ctx, t, driver, named(machine.EgressTo{Pool: other, Instance: "missing"}), machine.ErrNotFound, "an instance another pool does not have")
 		}
-		if held == 0 {
-			t.Skip("the driver holds no fence")
-		}
-	})
 
-	// A fence set on a running instance (SetEgress), to a list and then to
-	// nothing where the driver holds each, is returned and reported as set;
-	// the instance keeps its ID, stays running, and its guest still
-	// answers; and the last fence set is kept once it stops. A driver
-	// whose Config.SkipSetEgress says it sets no fence in place refuses
-	// with ErrUnsupported and changes nothing; any other refusal fails. A
-	// driver refuses a fence it does not hold (pkg/machine/drivers'
-	// refusals).
-	t.Run("a-fence-set-in-place", func(t *testing.T) {
-		var fences []machine.Egress
-		for _, e := range []machine.Egress{{Allow: []string{"example.com"}}, {}} {
-			if caps.Fences(&e) {
-				fences = append(fences, e)
+		run := func(t *testing.T, d machine.Driver, inst machine.Instance) machine.Machine {
+			t.Helper()
+			startCtx, cancel := context.WithTimeout(ctx, cfg.Timeout)
+			defer cancel()
+			m, err := d.Start(startCtx, inst, machine.BootOptions{})
+			if err != nil {
+				t.Fatalf("start %s of pool %s: %v", inst.Name, inst.Pool, err)
 			}
+			t.Cleanup(func() { _ = m.Kill(context.Background()) })
+			reachable(t, m)
+			return m
 		}
-		if len(fences) == 0 {
-			t.Skip("the driver holds no fence")
+		serviceOf := func(d machine.Driver, inst machine.Instance) machine.Service {
+			t.Helper()
+			service, err := d.Service(ctx, inst)
+			if err != nil || service.PoolURL == "" {
+				t.Fatalf("the service of %s, for its pool URL: %s, %v", inst.Name, redactService(service), err)
+			}
+			return service
 		}
-		inst := create(t, start)
-		// Started, not booted: a machine Boot runs is this process's, which
-		// no Attach finds and State reads stopped on local drivers.
-		startCtx, cancel := context.WithTimeout(ctx, cfg.Timeout)
-		m, err := driver.Start(startCtx, inst, machine.BootOptions{})
+		// makeServing makes and starts an instance of d's pool whose service answers
+		// with what it returns, and returns the server's end.
+		makeServing := func(d machine.Driver, spec machine.InstanceSpec) (machine.Instance, machine.Machine, string, func()) {
+			t.Helper()
+			spec.CPUs, spec.Memory = cfg.CPUs, cfg.Memory
+			if spec.Name == "" {
+				spec.Name = newName()
+			}
+			inst, err := d.Create(ctx, spec)
+			if err != nil {
+				t.Fatalf("create %s: %v", spec.Name, err)
+			}
+			t.Cleanup(func() { remove(t, d, inst) })
+			m := run(t, d, inst)
+			answer := "answer-" + randomHex(8)
+			return inst, m, answer, serve(ctx, t, cfg, d, inst, m, answer)
+		}
+		// asks is whether a guest can be asked what it reaches: a stand-in's
+		// guest is this host's process, whose reach shows nothing but through
+		// the driver's relay. outside is whether it can be asked for what
+		// lies beyond its fence.
+		asks := cfg.GuestAgent != "" || cfg.HostGuest == "" && cfg.SkipFenceProbe == ""
+		outside := cfg.HostGuest == "" && cfg.SkipFenceProbe == "" && guestOS == machine.Linux
+		serveOne := func(d machine.Driver, inst machine.Instance, m machine.Machine) (string, func()) {
+			t.Helper()
+			answer := "answer-" + randomHex(8)
+			if !asks {
+				return answer, func() {}
+			}
+			return answer, serve(ctx, t, cfg, d, inst, m, answer)
+		}
+
+		targetSpec.Name, targetSpec.CPUs, targetSpec.Memory = "target", cfg.CPUs, cfg.Memory
+		if od == driver {
+			targetSpec.Name = newName()
+		}
+		target, err := od.Create(ctx, targetSpec)
+		if err != nil {
+			t.Fatalf("create the target %s: %v", targetSpec.Name, err)
+		}
+		// Whichever instance has the target's name at the end.
+		t.Cleanup(func() { remove(t, od, target) })
+		egress := machine.EgressTo{Pool: target.Pool, Instance: target.Name}
+		if caps.Keys.Mode == machine.KeysIssue && caps.Keys.Scope == machine.ScopePool && od != driver {
+			key, err := driver.IssueKey(ctx, machine.IssueRequest{Name: other + "-egress", TTL: time.Hour})
+			if err != nil {
+				t.Fatalf("issue: %v", err)
+			}
+			t.Cleanup(func() { revoke(t, driver, key) })
+			refusedEgress(ctx, t, cfg.Keyed(machine.StaticKey(key)), named(egress), machine.ErrUnauthorized, "another pool's instance, with a key issued for one pool")
+		}
+		tm := run(t, od, target)
+		answer, stopServing := serveOne(od, target, tm)
+
+		// Created running: the fence is there from the first boot.
+		spec := named(egress)
+		spec.Start = &machine.BootOptions{}
+		createCtx, cancel := context.WithTimeout(ctx, cfg.Timeout)
+		inst, err := driver.Create(createCtx, spec)
 		cancel()
 		if err != nil {
-			t.Fatalf("start: %v", err)
+			t.Fatalf("create an instance fenced to %s, started: %v", egress, err)
 		}
-		t.Cleanup(func() { _ = m.Kill(context.Background()) })
-		reachable(t, m)
-		reads := func(e machine.Egress, when string) {
+		t.Cleanup(func() {
+			if m, err := driver.Attach(context.Background(), inst); err == nil {
+				_ = m.Kill(context.Background())
+			}
+			if !suiteOwned[inst.Name] {
+				remove(t, driver, inst)
+			}
+		})
+		fenced := func(when string) {
 			t.Helper()
 			got, err := driver.Instance(ctx, inst.Name)
-			if err != nil || got.Egress == nil || !sameFence(*got.Egress, e) {
-				t.Fatalf("an instance fenced in place to %q reports %+v %s: %v", e.Allow, got.Egress, when, err)
-			}
-			if got.ID != inst.ID {
-				t.Fatalf("an instance fenced in place to %q is %s %s, was %s", e.Allow, got.ID, when, inst.ID)
+			if err != nil || got.Egress == nil || *got.Egress != egress {
+				t.Fatalf("an instance fenced to %s reports %+v %s: %v", egress, got.Egress, when, err)
 			}
 		}
-		if cfg.SkipSetEgress != "" {
-			if _, err := driver.SetEgress(ctx, inst, fences[0]); !errors.Is(err, machine.ErrUnsupported) {
-				t.Fatalf("fence a running instance to %q on a driver whose Config.SkipSetEgress says it sets none: %v, want ErrUnsupported", fences[0].Allow, err)
-			}
-			if read, err := driver.Instance(ctx, inst.Name); err != nil || read.Egress != nil {
-				t.Fatalf("an instance whose fence was refused in place reports %+v: %v, want no fence", read.Egress, err)
-			}
-			wantState(t, driver, inst, machine.StateRunning, "after a fence refused in place")
-			shutdown(t, m)
-			t.Skip(cfg.SkipSetEgress)
+		fenced("once created")
+		m, err := driver.Attach(ctx, inst)
+		if err != nil {
+			t.Fatalf("attach to an instance created started: %v", err)
 		}
-		for _, e := range fences {
-			got, err := driver.SetEgress(ctx, inst, e)
+		reachable(t, m)
+		// kept is written before a stop, and read after the next start.
+		if err := m.CopyTo(ctx, marker, tarOf(t, "fenced.txt", "kept")); err != nil {
+			t.Fatalf("write in the fenced guest: %v", err)
+		}
+		if !asks {
+			t.Log("nothing is asked from inside the guest: ", cfg.HostGuest, cfg.SkipFenceProbe)
+		} else {
+			service := serviceOf(od, target)
+			reaches(t, "the target", answer, func() string { return askServiceFenced(ctx, t, cfg, guestOS, m, service) })
+			back, stopBack := serveOne(driver, inst, m)
+			own := serviceOf(driver, inst)
+			reaches(t, "the fenced instance, at its pool URL,", back, func() string {
+				if cfg.GuestAgent != "" {
+					// The relay's drivers give a socket of this host's, which
+					// no guest opens.
+					return getSocketURL(ctx, own.PoolURL)
+				}
+				return askService(ctx, t, cfg, guestOS, tm, own)
+			})
+			stopBack()
+		}
+		if cfg.GuestAgent != "" {
+			for _, port := range []uint32{guest.AgentPort, guest.DisplayPort, guest.ServicePort} {
+				if got := runAsk(ctx, t, m, askPort(cfg, guestOS, port)); strings.Contains(got, "HTTP/1.") {
+					t.Fatalf("a fenced guest is answered at the host's port %d: %q", port, got)
+				}
+			}
+		}
+		if outside {
+			// An open instance is the control, and one no fenced guest reaches.
+			open, om, openAnswer, _ := makeServing(driver, start)
+			control, err := fenceControl(ctx, t, om, cfg.Timeout)
 			if err != nil {
-				t.Fatalf("fence a running instance to %q: %v", e.Allow, err)
+				t.Errorf("what lies beyond the fence is not asked: %v", err)
+			} else {
+				holdsFence(ctx, t, m, control, egress, cfg.Timeout)
 			}
-			if !sameFence(got, e) {
-				t.Fatalf("fence a running instance to %q: read back %+v", e.Allow, got)
+			var out bytes.Buffer
+			resolves := machine.ExecRequest{Argv: []string{"bash", "-c", resolveScript}}
+			// The open guest finds one, or the fenced one's silence shows less.
+			if code, err := machine.Run(ctx, om, resolves, nil, &out, &out); err != nil || code != 1 || !strings.Contains(out.String(), "answered over udp") {
+				t.Logf("an open guest finds no resolver over UDP either: exit %d, %v\n%s", code, err, out.String())
 			}
-			reads(e, "while it runs")
-			wantState(t, driver, inst, machine.StateRunning, fmt.Sprintf("fenced in place to %q", e.Allow))
-			if _, err := m.Info(ctx); err != nil {
-				t.Fatalf("the guest of an instance fenced in place to %q: %v", e.Allow, err)
+			out.Reset()
+			if code, err := machine.Run(ctx, m, resolves, nil, &out, &out); err != nil || code != 0 {
+				t.Fatalf("a guest fenced to %s finds a resolver: exit %d, %v\n%s", egress, code, err, out.String())
 			}
+			if cfg.GuestAgent == "" {
+				// A pool URL is an address a guest may try. No instance is
+				// reached at its own but the target: not an open one of either
+				// pool, nor another fenced to the same target.
+				type bystander struct {
+					what    string
+					service machine.Service
+					answer  string
+				}
+				near, _, nearAnswer, _ := makeServing(od, func() machine.InstanceSpec { s := targetSpec; s.Name = ""; return s }())
+				sibling, _, siblingAnswer, _ := makeServing(driver, func() machine.InstanceSpec { s := copied; s.Egress = &egress; return s }())
+				for _, b := range []bystander{
+					{"an open instance of its pool", serviceOf(driver, open), openAnswer},
+					{"an open instance of the target's pool", serviceOf(od, near), nearAnswer},
+					{"another instance fenced to the same target", serviceOf(driver, sibling), siblingAnswer},
+				} {
+					// Its service answers its own guest's port, or this shows
+					// nothing.
+					asked := false
+					for deadline := time.Now().Add(30 * time.Second); !asked && time.Now().Before(deadline); time.Sleep(time.Second) {
+						asked = strings.Contains(askService(ctx, t, cfg, guestOS, om, b.service), b.answer) ||
+							strings.Contains(askService(ctx, t, cfg, guestOS, tm, b.service), b.answer)
+					}
+					if !asked {
+						t.Logf("no other guest reaches %s either, so a fenced one's silence shows less", b.what)
+					}
+					for range 3 {
+						if got := askServiceFenced(ctx, t, cfg, guestOS, m, b.service); strings.Contains(got, b.answer) {
+							t.Fatalf("a guest fenced to %s reached %s", egress, b.what)
+						}
+					}
+					if cfg.FencedAddress != "" {
+						if got := askFronted(ctx, t, cfg, m, serviceOf(od, target), b.service); strings.Contains(got, b.answer) {
+							t.Fatalf("a guest fenced to %s reached %s by naming it in a Host header", egress, b.what)
+						}
+					}
+				}
+			}
+		}
+
+		// A target stopped, and one removed, is reached by nothing.
+		silent := func(when, answer string, service machine.Service) {
+			t.Helper()
+			if !asks {
+				return
+			}
+			if got := askServiceFenced(ctx, t, cfg, guestOS, m, service); strings.Contains(got, answer) {
+				t.Fatalf("a target %s still answers: %q", when, got)
+			}
+		}
+		var before machine.Service
+		if asks {
+			before = serviceOf(od, target)
+		}
+		shutdown(t, tm)
+		stopServing()
+		silent("stopped", answer, before)
+		// A request to a stopped target may have started it (archil), and with
+		// no server there Archil starts it again after every stop, until its
+		// port tokens are revoked. Destroy revokes them, and Kill does not, so
+		// it is destroyed as it is.
+		if err := od.Destroy(ctx, target); err != nil {
+			t.Fatalf("remove the target: %v", err)
+		}
+		silent("removed", answer, before)
+		fenced("once its target is gone")
+
+		// One made again under its name.
+		again, err := od.Create(ctx, targetSpec)
+		if err != nil {
+			t.Fatalf("make the target again: %v", err)
+		}
+		target = again
+		tm = run(t, od, target)
+		answer, _ = serveOne(od, target, tm)
+		if cfg.GuestAgent != "" {
+			reaches(t, "a target made again", answer, func() string { return askServiceFenced(ctx, t, cfg, guestOS, m, machine.Service{}) })
+		} else if asks {
+			silent("made again, before the fenced instance starts again,", answer, serviceOf(od, target))
 		}
 		shutdown(t, m)
-		reads(fences[len(fences)-1], "once it stops")
-	})
+		fenced("once it stops")
+		m = run(t, driver, inst)
+		fenced("once started again")
+		if got := readMarker(t, m, marker+"/fenced.txt"); got != "kept" {
+			t.Fatalf("a fenced instance reads %q after a stop and a start", got)
+		}
+		if asks {
+			service := serviceOf(od, target)
+			reaches(t, "a target made again, once the fenced instance started again,", answer, func() string { return askServiceFenced(ctx, t, cfg, guestOS, m, service) })
+		}
+		shutdown(t, m)
 
-	// A fence that closes DNS, to an allowed host, is reported so, and,
-	// from inside the guest, no name resolves: neither through the guest's
-	// resolver, nor at any resolver its resolv.conf names, nor at 8.8.8.8 or
-	// 1.1.1.1 (ADR 26-11-17-311 §§2, 5). A driver that holds a list and not
-	// this refuses it.
-	t.Run("close-dns", func(t *testing.T) {
-		spec := copied
-		spec.Egress = &machine.Egress{Allow: []string{"example.com"}, CloseDNS: true}
-		if !caps.Fences(spec.Egress) {
-			if !slices.Contains(caps.Egress, machine.EgressAllow) {
-				t.Skip("the driver holds no list")
+		// The fence is the spec's, never a committed VM's.
+		if caps.Commit {
+			from := commit(t, inst)
+			if made := create(t, of(from)); made.Egress != nil {
+				t.Fatalf("a VM made from a fenced one's commit is fenced to %s", made.Egress)
 			}
-			spec.Name, spec.CPUs, spec.Memory = newName(), cfg.CPUs, cfg.Memory
-			if inst, err := driver.Create(ctx, spec); !errors.Is(err, machine.ErrUnsupported) {
-				if err == nil {
-					remove(t, driver, inst)
-				}
-				t.Fatalf("a driver that does not close DNS made an instance fenced to close it: %v, want ErrUnsupported", err)
-			}
-			return
-		}
-		inst := create(t, spec)
-		if got, err := driver.Instance(ctx, inst.Name); err != nil || got.Egress == nil || !got.Egress.CloseDNS || !slices.Equal(got.Egress.Allow, spec.Egress.Allow) {
-			t.Fatalf("an instance fenced to %+v reports %+v: %v", *spec.Egress, got.Egress, err)
-		}
-		if guestOS != machine.Linux && inst.GuestOS != machine.Linux {
-			t.Skip("the suite looks for a resolver from a linux guest")
-		}
-		if cfg.HostGuest != "" {
-			t.Skip(cfg.HostGuest)
-		}
-		m := boot(t, inst)
-		var out bytes.Buffer
-		code, err := machine.Run(ctx, m, machine.ExecRequest{Argv: []string{"bash", "-c", resolveScript}}, nil, &out, &out)
-		if err != nil {
-			t.Fatalf("look for a resolver in the guest: %v\n%s", err, out.String())
-		}
-		if code != 0 {
-			t.Fatalf("a guest whose fence closes DNS resolves names:\n%s", out.String())
 		}
 	})
 
@@ -1043,8 +1161,7 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 	})
 
 	// A bare instance is made where the driver strips one or gives none
-	// anything, and reported bare; a driver that cannot refuses it. A
-	// driver that does not place machines on networks refuses them.
+	// anything, and reported bare; a driver that cannot refuses it.
 	t.Run("bare", func(t *testing.T) {
 		spec := copied
 		spec.Bare = true
@@ -1060,16 +1177,6 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 			inst := create(t, spec)
 			if got, err := driver.Instance(ctx, inst.Name); err != nil || !got.Bare {
 				t.Fatalf("an instance made bare reports %+v: %v", got, err)
-			}
-		}
-		if !caps.Networks {
-			spec := copied
-			spec.Name, spec.CPUs, spec.Memory, spec.Networks = newName(), cfg.CPUs, cfg.Memory, []string{"conformance"}
-			if inst, err := driver.Create(ctx, spec); !errors.Is(err, machine.ErrUnsupported) {
-				if err == nil {
-					remove(t, driver, inst)
-				}
-				t.Fatalf("a driver that places no machine on networks made one on them: %v, want ErrUnsupported", err)
 			}
 		}
 	})
@@ -1118,254 +1225,6 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 		answer, _ := io.ReadAll(conn)
 		if !strings.HasPrefix(string(answer), "HTTP/1.0 200") && !strings.HasPrefix(string(answer), "HTTP/1.1 200") {
 			t.Fatalf("the agent's port answered %q", answer)
-		}
-	})
-
-	// A guest reaches a peer's guest port through a forward, and it is the
-	// peer that answers: the agent's port of an instance holding a file the
-	// other does not, which the request reads back. While the peer is stopped
-	// the guest's connection is closed with nothing read, and a peer started
-	// again is followed. A forward to a peer's port other than its agent's or
-	// its service's is refused at Create.
-	t.Run("a-peer-forward", func(t *testing.T) {
-		if caps.Ports {
-			spec := start
-			spec.Name = fmt.Sprintf("conformance-%s-other-port", run)
-			spec.Forwards = []machine.Forward{{Port: 7402, Instance: "peer", InstancePort: guest.DisplayPort}}
-			if inst, err := driver.Create(ctx, spec); !errors.Is(err, machine.ErrUnsupported) {
-				if err == nil {
-					remove(t, driver, inst)
-				}
-				t.Fatalf("a forward to a peer's port %d, neither its agent's nor its service's: %v, want ErrUnsupported", guest.DisplayPort, err)
-			}
-		}
-		if !caps.Ports {
-			spec := start
-			spec.Name = fmt.Sprintf("conformance-%s-forwarded", run)
-			spec.Forwards = []machine.Forward{{Port: 7402, Instance: "peer", InstancePort: guest.AgentPort}}
-			if inst, err := driver.Create(ctx, spec); !errors.Is(err, machine.ErrUnsupported) {
-				if err == nil {
-					remove(t, driver, inst)
-				}
-				t.Fatalf("a driver that reaches no guest port made a peer forward: %v, want ErrUnsupported", err)
-			}
-			t.Skip("the driver reaches no guest port")
-		}
-		if cfg.GuestAgent == "" {
-			t.Skip("no GuestAgent to dial the host from inside the guest")
-		}
-		start := func(t *testing.T, inst machine.Instance) machine.Machine {
-			t.Helper()
-			startCtx, cancel := context.WithTimeout(ctx, cfg.Timeout)
-			defer cancel()
-			m, err := driver.Start(startCtx, inst, machine.BootOptions{})
-			if err != nil {
-				t.Fatalf("start %s: %v", inst.Name, err)
-			}
-			t.Cleanup(func() { _ = m.Kill(context.Background()) })
-			reachable(t, m)
-			return m
-		}
-		peer := create(t, copied)
-		pm := start(t, peer)
-		proof := randomHex(8)
-		if err := pm.CopyTo(ctx, marker, tarOf(t, "peer.txt", proof)); err != nil {
-			t.Fatal(err)
-		}
-		// The peer is killed below, a power cut, and must still hold the
-		// file when it starts again.
-		if guestOS != machine.Windows {
-			if code, err := machine.Run(ctx, pm, machine.ExecRequest{Argv: []string{"sync"}}, nil, io.Discard, io.Discard); err != nil || code != 0 {
-				t.Fatalf("sync the peer: exit %d, %v", code, err)
-			}
-		}
-		spec := copied
-		spec.Forwards = []machine.Forward{{Port: 7402, Instance: peer.Name, InstancePort: guest.AgentPort}}
-		inst := create(t, spec)
-		got, err := driver.Instance(ctx, inst.Name)
-		if err != nil || len(got.Forwards) != 1 || got.Forwards[0] != spec.Forwards[0] {
-			t.Fatalf("an instance with a peer forward reports %+v: %v", got.Forwards, err)
-		}
-		m := start(t, inst)
-		request := "GET /v1/files?path=" + marker + "/peer.txt HTTP/1.0\r\nHost: guest\r\n\r\n"
-		argv := []string{"/bin/sh", "-c", `printf "$1" | "$0" dial-host 7402`, cfg.GuestAgent, strings.ReplaceAll(request, "\r\n", `\r\n`)}
-		if guestOS == machine.Windows {
-			argv = []string{"powershell", "-NoProfile", "-Command", "\"" + strings.ReplaceAll(request, "\r\n", "`r`n") + "\" | & '" + cfg.GuestAgent + "' dial-host 7402"}
-		}
-		ask := func(t *testing.T) string {
-			t.Helper()
-			var out bytes.Buffer
-			if _, err := machine.Run(ctx, m, machine.ExecRequest{Argv: argv}, nil, &out, &out); err != nil {
-				t.Fatalf("dial-host through the forward: %v\n%s", err, out.String())
-			}
-			return out.String()
-		}
-		if got := ask(t); !strings.Contains(got, proof) {
-			t.Fatalf("the peer's agent did not answer with its file; the guest read %q", got)
-		}
-		if err := pm.Kill(ctx); err != nil {
-			t.Fatal(err)
-		}
-		// Kill returns once the stop is asked; the peer is stopped once its
-		// machine says so, and only then may it start again.
-		select {
-		case <-pm.Done():
-		case <-time.After(cfg.Timeout):
-			t.Fatal("the peer did not stop after Kill")
-		}
-		if got := ask(t); strings.Contains(got, proof) {
-			t.Fatalf("a stopped peer still answered through the forward: %q", got)
-		}
-		start(t, peer)
-		if got := ask(t); !strings.Contains(got, proof) {
-			t.Fatalf("the forward did not follow its peer once it started again; the guest read %q", got)
-		}
-	})
-
-	// A driver that lists AcrossPools creates a VM from a committed VM of
-	// another pool, and forwards a guest's connections to an instance of
-	// another pool, which its owner names and a key it issued, one pool's,
-	// does not; a driver that does not refuses both.
-	t.Run("across-pools", func(t *testing.T) {
-		other := "conformance-" + run
-		if !caps.AcrossPools {
-			if caps.Commit {
-				from := committed
-				from.Pool = other
-				spec := machine.InstanceSpec{Name: fmt.Sprintf("conformance-%s-across", run), From: &from}
-				if inst, err := driver.Create(ctx, spec); !errors.Is(err, machine.ErrUnsupported) {
-					if err == nil {
-						remove(t, driver, inst)
-					}
-					t.Fatalf("a VM from another pool's committed VM, on a driver that does not list AcrossPools: %v, want ErrUnsupported", err)
-				}
-			}
-			spec := copied
-			spec.Name = fmt.Sprintf("conformance-%s-across", run)
-			spec.Forwards = []machine.Forward{{Port: 7402, Pool: other, Instance: "peer", InstancePort: guest.AgentPort}}
-			if inst, err := driver.Create(ctx, spec); !errors.Is(err, machine.ErrUnsupported) {
-				if err == nil {
-					remove(t, driver, inst)
-				}
-				t.Fatalf("a forward to another pool's instance, on a driver that does not list AcrossPools: %v, want ErrUnsupported", err)
-			}
-			t.Skip("the driver reaches no other pool")
-		}
-		if cfg.Pool == nil {
-			t.Fatal("the driver lists AcrossPools, and Config.Pool is nil")
-		}
-		if !caps.Commit {
-			t.Skip("the driver commits nothing to copy across pools")
-		}
-		od := cfg.Pool(other)
-		// The other pool's VM, a copy of this pool's committed VM, with a
-		// proof of its own, committed there: a VM of this pool is created
-		// from it, and forwards to a copy of it that runs.
-		src, err := od.Create(ctx, machine.InstanceSpec{Name: "source", From: &committed, CPUs: cfg.CPUs, Memory: cfg.Memory})
-		if err != nil {
-			t.Fatalf("a VM of pool %s from this pool's committed VM: %v", other, err)
-		}
-		t.Cleanup(func() { remove(t, od, src) })
-		if src.Pool != other || src.From != committed.Name || src.FromPool != committed.Pool {
-			t.Fatalf("a VM of pool %s from %+v is %+v", other, committed, src)
-		}
-		if _, err := driver.Instance(ctx, "source"); !errors.Is(err, machine.ErrNotFound) {
-			t.Fatalf("this pool finds pool %s's VM: %v, want ErrNotFound", other, err)
-		}
-		proof := randomHex(8)
-		bootCtx, cancel := context.WithTimeout(ctx, cfg.Timeout)
-		sm, err := od.Boot(bootCtx, src, machine.BootOptions{})
-		cancel()
-		if err != nil {
-			t.Fatalf("boot %s of pool %s: %v", src.Name, other, err)
-		}
-		t.Cleanup(func() { _ = sm.Kill(context.Background()) })
-		reachable(t, sm)
-		if err := sm.CopyTo(ctx, marker, tarOf(t, "pool.txt", proof)); err != nil {
-			t.Fatal(err)
-		}
-		shutdown(t, sm)
-		from, err := od.Commit(ctx, src)
-		if err != nil {
-			t.Fatalf("commit %s of pool %s: %v", src.Name, other, err)
-		}
-		if from.Pool != other {
-			t.Fatalf("pool %s committed %+v", other, from)
-		}
-		if cfg.Keyed != nil && caps.Keys.Mode == machine.KeysIssue {
-			key, err := driver.IssueKey(ctx, machine.IssueRequest{Name: "conformance-" + run + "-pools", TTL: time.Hour})
-			if err != nil {
-				t.Fatalf("issue: %v", err)
-			}
-			t.Cleanup(func() { revoke(t, driver, key) })
-			keyed := cfg.Keyed(machine.StaticKey(key))
-			spec := machine.InstanceSpec{Name: fmt.Sprintf("conformance-%s-keyed", run), From: &from}
-			if inst, err := keyed.Create(ctx, spec); !errors.Is(err, machine.ErrUnauthorized) {
-				if err == nil {
-					remove(t, driver, inst)
-				}
-				t.Fatalf("a key the driver issued made a VM from pool %s's: %v, want ErrUnauthorized", other, err)
-			}
-			spec = copied
-			spec.Name = fmt.Sprintf("conformance-%s-keyed", run)
-			spec.Forwards = []machine.Forward{{Port: 7402, Pool: other, Instance: "peer", InstancePort: guest.AgentPort}}
-			if inst, err := keyed.Create(ctx, spec); !errors.Is(err, machine.ErrUnauthorized) {
-				if err == nil {
-					remove(t, driver, inst)
-				}
-				t.Fatalf("a key the driver issued forwarded to pool %s: %v, want ErrUnauthorized", other, err)
-			}
-		}
-		spec := machine.InstanceSpec{From: &from}
-		var peer machine.Instance
-		if caps.Ports && cfg.GuestAgent != "" {
-			peer, err = od.Create(ctx, machine.InstanceSpec{Name: "peer", From: &from, CPUs: cfg.CPUs, Memory: cfg.Memory})
-			if err != nil {
-				t.Fatalf("a peer of pool %s: %v", other, err)
-			}
-			t.Cleanup(func() { remove(t, od, peer) })
-			spec.Forwards = []machine.Forward{{Port: 7402, Pool: other, Instance: peer.Name, InstancePort: guest.AgentPort}}
-		}
-		inst := create(t, spec)
-		if inst.From != from.Name || inst.FromPool != other || inst.Pool == other {
-			t.Fatalf("a VM from pool %s's %+v is %+v", other, from, inst)
-		}
-		if found, err := driver.Instance(ctx, inst.Name); err != nil || found.FromPool != other || len(found.Forwards) != len(spec.Forwards) || len(spec.Forwards) == 1 && found.Forwards[0] != spec.Forwards[0] {
-			t.Fatalf("a VM from pool %s's, forwarding %+v, is found %+v: %v", other, spec.Forwards, found, err)
-		}
-		startCtx, cancel := context.WithTimeout(ctx, cfg.Timeout)
-		m, err := driver.Start(startCtx, inst, machine.BootOptions{})
-		cancel()
-		if err != nil {
-			t.Fatalf("start %s: %v", inst.Name, err)
-		}
-		t.Cleanup(func() { _ = m.Kill(context.Background()) })
-		reachable(t, m)
-		if got := readMarker(t, m, marker+"/pool.txt"); got != proof {
-			t.Fatalf("a VM from pool %s's committed VM reads %q, want its proof", other, got)
-		}
-		if len(spec.Forwards) == 0 {
-			t.Skip("the driver reaches no guest port, or no GuestAgent to dial the host from inside the guest")
-		}
-		startCtx, cancel = context.WithTimeout(ctx, cfg.Timeout)
-		pm, err := od.Start(startCtx, peer, machine.BootOptions{})
-		cancel()
-		if err != nil {
-			t.Fatalf("start %s of pool %s: %v", peer.Name, other, err)
-		}
-		t.Cleanup(func() { _ = pm.Kill(context.Background()) })
-		reachable(t, pm)
-		request := "GET /v1/files?path=" + marker + "/pool.txt HTTP/1.0\r\nHost: guest\r\n\r\n"
-		argv := []string{"/bin/sh", "-c", `printf "$1" | "$0" dial-host 7402`, cfg.GuestAgent, strings.ReplaceAll(request, "\r\n", `\r\n`)}
-		if guestOS == machine.Windows {
-			argv = []string{"powershell", "-NoProfile", "-Command", "\"" + strings.ReplaceAll(request, "\r\n", "`r`n") + "\" | & '" + cfg.GuestAgent + "' dial-host 7402"}
-		}
-		var out bytes.Buffer
-		if _, err := machine.Run(ctx, m, machine.ExecRequest{Argv: argv}, nil, &out, &out); err != nil {
-			t.Fatalf("dial-host through the forward: %v\n%s", err, out.String())
-		}
-		if !strings.Contains(out.String(), proof) {
-			t.Fatalf("pool %s's peer did not answer through the forward with its file; the guest read %q", other, out.String())
 		}
 	})
 
@@ -1574,61 +1433,6 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 				wantState(t, driver, inst, machine.StateStopped, "created started, then shut down")
 			})
 		}
-	})
-
-	// A fenced VM created started keeps its fence and root workspace
-	// through a stop and subsequent start.
-	t.Run("created-started-fenced", func(t *testing.T) {
-		spec := machine.InstanceSpec{
-			CPUs: cfg.CPUs, Memory: cfg.Memory, Start: &machine.BootOptions{},
-			Egress: &machine.Egress{Allow: []string{"example.com"}},
-		}
-		switch {
-		case !caps.Fences(spec.Egress):
-			t.Skip("the driver holds no list")
-		}
-		spec.Name = newName()
-		createCtx, cancel := context.WithTimeout(ctx, cfg.Timeout)
-		defer cancel()
-		inst, err := driver.Create(createCtx, spec)
-		if errors.Is(err, machine.ErrUnsupported) {
-			t.Skipf("the driver has no base: %v", err)
-		}
-		if err != nil {
-			t.Fatalf("create %s started, fenced, with a workspace on the root: %v", spec.Name, err)
-		}
-		t.Cleanup(func() {
-			if m, err := driver.Attach(context.Background(), inst); err == nil {
-				_ = m.Kill(context.Background())
-			}
-			remove(t, driver, inst)
-		})
-		fenced := func(when string) {
-			t.Helper()
-			got, err := driver.Instance(ctx, inst.Name)
-			if err != nil || got.Egress == nil || !sameFence(*got.Egress, *spec.Egress) {
-				t.Fatalf("an instance fenced to %q %s reports %+v: %v", spec.Egress.Allow, when, got.Egress, err)
-			}
-		}
-		wantState(t, driver, inst, machine.StateRunning, "created started")
-		fenced("once created started")
-		m, err := driver.Attach(ctx, inst)
-		if err != nil {
-			t.Fatalf("attach to a VM created started: %v", err)
-		}
-		reachable(t, m)
-		dir := marker
-		if err := m.CopyTo(ctx, dir, tarOf(t, "data.txt", "kept")); err != nil {
-			t.Fatalf("write to the workspace of a VM created started: %v", err)
-		}
-		shutdown(t, m)
-		fenced("once it stops")
-		m = boot(t, inst)
-		fenced("booted again")
-		if got := readMarker(t, m, dir+"/data.txt"); got != "kept" {
-			t.Fatalf("the workspace of a VM created started reads %q after a stop and a boot", got)
-		}
-		shutdown(t, m)
 	})
 
 	// A create asked to start whose options its start refuses, a window on
@@ -1882,9 +1686,7 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 		if service.IngressURL != "" {
 			t.Fatalf("an instance whose ingress URL is asked off has service %s, with an ingress URL", redactService(service))
 		}
-		// A driver with networks gives a peer on none no URL but the
-		// ingress one (boxd); any other always giving a pool URL keeps it.
-		if caps.URLs.Pool == machine.URLAlways && !caps.Networks && service.PoolURL == "" {
+		if caps.URLs.Pool == machine.URLAlways && service.PoolURL == "" {
 			t.Fatalf("an instance whose ingress URL is asked off has service %s, with no pool URL, which the driver always gives", redactService(service))
 		}
 	})
@@ -2476,6 +2278,8 @@ func checkServiceURLs(ctx context.Context, t *testing.T, reach machine.URLCapabi
 		t.Fatalf("a running instance asked for the driver's default has no ingress URL: %s", redactService(service))
 	case reach.Pool == machine.URLNever && service.PoolURL != "":
 		t.Fatalf("the driver gives no pool URL, and a running instance has %q", redactURL(service.PoolURL, service.Credential))
+	case reach.Pool == machine.URLAlways && service.PoolURL == "":
+		t.Fatalf("the driver always gives a pool URL, and a running instance has none: %s", redactService(service))
 	case !reach.Credential && service.Credential != nil:
 		t.Fatalf("a driver whose URLs need no credential gave one: %+v", service.Credential)
 	case reach.Credential && service.Credential == nil:
@@ -2495,23 +2299,6 @@ func checkServiceURLs(ctx context.Context, t *testing.T, reach machine.URLCapabi
 	}
 	_ = conn.Close()
 }
-
-// resolveScript looks for a name resolved, or a resolver that answers, from
-// inside a guest whose fence closes DNS, and exits 1 at any. It asks the
-// guest's own resolver for a name, then sends a DNS query for example.com
-// over UDP, and opens TCP, to port 53 of every resolver resolv.conf names and
-// of 8.8.8.8 and 1.1.1.1. It needs bash, timeout, and getent.
-const resolveScript = `
-open=0
-if timeout 10 getent hosts example.com; then echo "example.com resolved"; open=1; fi
-for r in $(awk '$1 == "nameserver" {print $2}' /etc/resolv.conf) 8.8.8.8 1.1.1.1; do
-	if timeout 5 bash -c 'exec 3<>/dev/udp/'"$r"'/53 && printf "\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x07example\x03com\x00\x00\x01\x00\x01" >&3 && head -c 1 <&3 >/dev/null'; then
-		echo "$r answered a query over UDP"; open=1
-	fi
-	if timeout 5 bash -c 'exec 3<>/dev/tcp/'"$r"'/53'; then echo "$r accepted a connection to 53/tcp"; open=1; fi
-done
-exit $open
-`
 
 // removed is c as it judges a URL with its token removed.
 func (c Config) removed() Config {
@@ -2618,10 +2405,4 @@ func checkReport(t *testing.T, driver string, report machine.Report, of string) 
 			t.Fatalf("report of %s: component %s %q of reason %q", of, c.Kind, c.Name, c.Reason)
 		}
 	}
-}
-
-// sameFence is one fence: the same list, and the same CloseDNS where there is
-// a list (an empty list closes DNS either way).
-func sameFence(a, b machine.Egress) bool {
-	return slices.Equal(a.Allow, b.Allow) && (len(a.Allow) == 0 || a.CloseDNS == b.CloseDNS)
 }

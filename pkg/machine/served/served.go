@@ -9,16 +9,15 @@
 // do:
 //
 //   - **The driver's scope.** The served driver is made for one pool, and
-//     every name a call carries is resolved in it by the server. A fence
-//     update also checks an ID against the resolved VM as a precondition.
+//     every name a call carries is resolved in it by the server.
 //   - **An allow-list** of operations (Op) and of the fields a create may
 //     set (Field). Anything not listed is refused (ErrRefused), and so is a
 //     field the protocol does not know. Capabilities are reported narrowed
 //     to what is allowed, so an engine on the client refuses up front what
 //     the server would.
 //   - **A hook on every create** (Options.Create), where the embedder
-//     forces what it must (no network device, a size within its bounds, a
-//     forward of its own) or refuses the spec.
+//     forces what it must (the one instance the VM reaches, a size within
+//     its bounds) or refuses the spec.
 //   - **A version.** Every request carries the client's, and one that is not
 //     the server's is refused with a *VersionError naming both, before
 //     anything else is read.
@@ -40,7 +39,6 @@
 //	POST   /v1/vms/{name}/kill      Machine.Kill
 //	POST   /v1/vms/{name}/pause     Machine.Pause
 //	POST   /v1/vms/{name}/commit    Driver.Commit
-//	PUT    /v1/vms/{name}/egress    Driver.SetEgress with an ID precondition
 //	GET    /v1/vms/{name}/service   Driver.Service
 //	GET    /v1/vms/{name}/guest     101 disco-vm-guest, then the agent's protocol (guest.Relay)
 //	GET    /v1/vms/{name}/dial      ?port=N → 101 disco-vm-dial, then the guest port's stream
@@ -107,8 +105,6 @@ const (
 	// OpCommit commits a stopped VM (Driver.Commit). The client reports
 	// Capabilities.Commit only where FieldFrom is allowed too.
 	OpCommit Op = "commit"
-	// OpSetEgress changes an existing VM's egress fence.
-	OpSetEgress Op = "set-egress"
 	// OpRevokeCredential revokes one credential, by the ID it was minted
 	// with (Driver.RevokeCredential). The driver refuses an ID it did not
 	// mint for the pool; the allow-list that grants OpService is what lets
@@ -119,7 +115,7 @@ const (
 // Ops is every operation, in the order the protocol lists them.
 var Ops = []Op{
 	OpCapabilities, OpCreate, OpGet, OpList, OpRemove, OpStart, OpState, OpStop,
-	OpPause, OpService, OpExec, OpCopy, OpInfo, OpDial, OpCommit, OpSetEgress, OpRevokeCredential,
+	OpPause, OpService, OpExec, OpCopy, OpInfo, OpDial, OpCommit, OpRevokeCredential,
 }
 
 // Field is a field of machine.InstanceSpec a client may set at create
@@ -133,15 +129,12 @@ const (
 	FieldCPUs Field = "cpus"
 	// FieldMemory is InstanceSpec.Memory.
 	FieldMemory Field = "memory"
-	// FieldForwards is InstanceSpec.Forwards.
-	FieldForwards Field = "forwards"
 	// FieldBare is InstanceSpec.Bare. A driver that gives no machine
 	// anything of its account (machine.BareAlways) needs no request, so the
 	// client sends none, and reports it allowed or not.
 	FieldBare Field = "bare"
-	// FieldNetworks is InstanceSpec.Networks.
-	FieldNetworks Field = "networks"
-	// FieldEgress is InstanceSpec.Egress.
+	// FieldEgress is InstanceSpec.Egress, whose target a client names in its
+	// own pool alone. Only Options.Create sets one of another pool.
 	FieldEgress Field = "egress"
 	// FieldURLs is InstanceSpec.URLs, for a URL the driver gives or withholds
 	// as asked (machine.URLOptional). A request of a URL it gives never or
@@ -155,7 +148,7 @@ const (
 
 // Fields is every field a served create can carry.
 var Fields = []Field{
-	FieldFrom, FieldCPUs, FieldMemory, FieldForwards, FieldBare, FieldNetworks, FieldEgress, FieldURLs,
+	FieldFrom, FieldCPUs, FieldMemory, FieldBare, FieldEgress, FieldURLs,
 }
 
 // ErrRefused reports a call, or a field of one, that the embedder's
@@ -202,10 +195,8 @@ type createRequest struct {
 	FromPool string               `json:"fromPool,omitempty"`
 	CPUs     int                  `json:"cpus,omitempty"`
 	Memory   uint64               `json:"memory,omitempty"`
-	Forwards []machine.Forward    `json:"forwards,omitempty"`
 	Bare     bool                 `json:"bare,omitempty"`
-	Networks []string             `json:"networks,omitempty"`
-	Egress   *machine.Egress      `json:"egress,omitempty"`
+	Egress   *machine.EgressTo    `json:"egress,omitempty"`
 	URLs     *machine.URLRequests `json:"urls,omitempty"`
 	// Start asks for the VM running when the create returns
 	// (InstanceSpec.Start), which OpStart allows, as a start does: it is
@@ -224,9 +215,7 @@ func (r createRequest) set() []Field {
 	add(FieldFrom, r.From != "" || r.FromPool != "")
 	add(FieldCPUs, r.CPUs != 0)
 	add(FieldMemory, r.Memory != 0)
-	add(FieldForwards, len(r.Forwards) > 0)
 	add(FieldBare, r.Bare)
-	add(FieldNetworks, len(r.Networks) > 0)
 	add(FieldEgress, r.Egress != nil)
 	add(FieldURLs, r.URLs != nil)
 	return set
@@ -293,10 +282,3 @@ const (
 	// dialUpgrade is the Upgrade token of a connection to a guest port.
 	dialUpgrade = "disco-vm-dial"
 )
-
-// setEgressRequest carries an ID precondition. The server finds the VM by
-// its pool-scoped name before checking that ID.
-type setEgressRequest struct {
-	ID     string          `json:"id"`
-	Egress *machine.Egress `json:"egress"`
-}

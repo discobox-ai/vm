@@ -92,7 +92,7 @@ func TestTokensAfterACommit(t *testing.T) {
 		}
 		deadline := time.Now().Add(2 * time.Minute)
 		for {
-			got := status(svc.PoolURL)
+			got := status(svc.IngressURL)
 			if got == http.StatusOK {
 				return svc
 			}
@@ -114,7 +114,7 @@ func TestTokensAfterACommit(t *testing.T) {
 	// wrong is svc's URL with another token of its length in its token's
 	// place.
 	wrong := func(svc machine.Service) string {
-		return strings.Replace(svc.PoolURL, svc.Credential.Token, strings.Repeat("0", len(svc.Credential.Token)), 1)
+		return strings.Replace(svc.IngressURL, svc.Credential.Token, strings.Repeat("0", len(svc.Credential.Token)), 1)
 	}
 	// refused is every way a URL with no honored token is refused before
 	// the guest, whose server answers / with 200: Daytona answers 404.
@@ -138,22 +138,22 @@ func TestTokensAfterACommit(t *testing.T) {
 	old := serve(inst)
 	t.Logf("%s (%s) serves, its URL until %s", src, inst.ID, old.Credential.Expires)
 	want("a live URL with a wrong token", wrong(old), refused...)
-	want("a live URL as given", old.PoolURL, http.StatusOK)
+	want("a live URL as given", old.IngressURL, http.StatusOK)
 	// A hostname with no token in it names no sandbox: Daytona's proxy
 	// fails to reach it, and the guest's server, which answers 200, never
 	// sees it.
-	want("a live URL with its token removed", strings.Replace(old.PoolURL, old.Credential.Token, "", 1), http.StatusBadGateway)
+	want("a live URL with its token removed", strings.Replace(old.IngressURL, old.Credential.Token, "", 1), http.StatusBadGateway)
 
 	if err := d.stopAndWait(ctx, inst.ID); err != nil {
 		t.Fatal(err)
 	}
-	want("a stopped VM's URL", old.PoolURL, http.StatusConflict)
+	want("a stopped VM's URL", old.IngressURL, http.StatusConflict)
 	stays("after its own URL", inst)
 	stopped, err := d.Service(ctx, inst)
 	if err != nil {
 		t.Fatalf("the service of a stopped VM: %v", err)
 	}
-	want("a stopped VM's URL, made while it is stopped", stopped.PoolURL, http.StatusConflict)
+	want("a stopped VM's URL, made while it is stopped", stopped.IngressURL, http.StatusConflict)
 	stays("after a URL made while stopped", inst)
 
 	committed, err := d.Commit(ctx, inst)
@@ -161,7 +161,7 @@ func TestTokensAfterACommit(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("committed %s: %s, a fork of %s", src, committed.ID, inst.ID)
-	want("the URL from before a commit", old.PoolURL, refused...)
+	want("the URL from before a commit", old.IngressURL, refused...)
 
 	// The committed VM, started: the caller never starts one, so this is the
 	// worst case, a replacement running under the VM's name.
@@ -169,9 +169,9 @@ func TestTokensAfterACommit(t *testing.T) {
 		t.Fatal(err)
 	}
 	repl := serve(committed)
-	want("the URL from before a commit, the committed VM running", old.PoolURL, refused...)
+	want("the URL from before a commit, the committed VM running", old.IngressURL, refused...)
 	want("the committed VM's URL with a wrong token", wrong(repl), refused...)
-	want("the committed VM's fresh URL", repl.PoolURL, http.StatusOK)
+	want("the committed VM's fresh URL", repl.IngressURL, http.StatusOK)
 	if err := d.stopAndWait(ctx, committed.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -184,14 +184,14 @@ func TestTokensAfterACommit(t *testing.T) {
 		t.Fatal(err)
 	}
 	csvc := serve(cinst)
-	want("a VM made from the committed one, at its fresh URL", csvc.PoolURL, http.StatusOK)
-	want("the committed VM's URL, stopped, with a VM made from it running", repl.PoolURL, http.StatusConflict)
+	want("a VM made from the committed one, at its fresh URL", csvc.IngressURL, http.StatusOK)
+	want("the committed VM's URL, stopped, with a VM made from it running", repl.IngressURL, http.StatusConflict)
 	stays("after a VM was made from it", committed)
 
 	if err := d.Destroy(ctx, cinst); err != nil {
 		t.Fatal(err)
 	}
-	want("a destroyed VM's URL", csvc.PoolURL, refused...)
+	want("a destroyed VM's URL", csvc.IngressURL, refused...)
 }
 
 // appendWriter appends to *b.

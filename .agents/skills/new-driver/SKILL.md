@@ -88,8 +88,11 @@ step 2's probes decide what stays in it.
   (`ErrUnsupported` for most), before any call is made.
 - Commit is a fork or snapshot the provider keeps after its source is
   deleted. If it doesn't, there is no `Commit`.
-- A fence is a capability only if the provider enforces it and can read
-  it back. Note what an unfenced VM can reach.
+- `EgressTo` fences an instance to one other instance's service and to nothing
+  else (`machine.EgressTo`). Declare it only if the provider enforces the
+  fence outside the guest, lets the driver read it back, and gives the target
+  a host or a network that lasts as long as the target does. Note what an
+  unfenced VM can reach. A driver without it gives no pool URL.
 - Note how the provider scopes what it holds: labels or tags, whether a
   list filters by them on its side, and which calls take none (a fork, a
   snapshot). That is how the driver keeps to its pool (see "The account is
@@ -111,9 +114,6 @@ step 2's probes decide what stays in it.
 - A provider with one public URL for both scopes (`ingress` and `pool`)
   declares both optional, and refuses a request that has one strictly on
   and the other strictly off.
-- Don't declare half a capability. `AcrossPools` is a copy from another
-  pool and a forward to one; a provider that can do only the copy leaves it
-  out, and `DESIGN.md` says which half is missing.
 - A provider with no stop, only run and pause: look for a pause that drops
   memory (a filesystem-only pause) to be stopped, and tell the two apart on
   a read by ID. The OpenAPI spec is where to find it, not the guides.
@@ -177,7 +177,7 @@ Linux, such as process groups, goes in a `_linux_test.go` file:
 Other `machinetest.Config` hooks skip whole subtests when left nil, without
 failing, so set each one the driver's capabilities call for, in the fake
 run and the live one: `Pause` (the paused-instance subtest),
-`Pool` (`AcrossPools`) and `Keyed` (`Keys` that issue). In the
+`Pool` (`EgressTo`, whose target may be another pool's) and `Keyed` (`Keys` that issue). In the
 live run alone, set `PowerOff` (`systemctl poweroff`, say): it powers the
 guest off from inside, and a fake's guest is this host. A live run with
 neither it nor `SkipPowerOff` fails. Set `SkipPowerOff` only after trying: if
@@ -361,7 +361,7 @@ made from. It is held to the remote drivers' checks (the service file's
 `tcp:0.0.0.0:7302`, an https ingress URL, a pool URL that is the ingress URL
 unless the token is in the URL, and with a lasting URL the same URLs running
 and stopped), but not to a driver's own: give it a case of its own when it
-needs one, such as a provider with a separate URL for peers. A provider
+needs one, such as a provider whose pool URL is not its ingress URL. A provider
 that relays its URL to the guest's loopback has `tcp:127.0.0.1:7302` in its
 service file, which the generic target, wanting `tcp:0.0.0.0:7302`, fails
 until the driver has its own case.
@@ -370,7 +370,7 @@ until the driver has its own case.
 is left, but an interrupted run (Ctrl-C, a timeout) skips that sweep. Its
 VMs are named `conformance-<run>-` and then a number or a word (`-copied`,
 `-across`, `-keyed`, ...) in pool `conformance`, and it also
-makes a pool `conformance-<run>` (across-pools). Take `<run>`, eight hex digits, from a leftover VM's name in
+makes a pool `conformance-<run>` (egress-to). Take `<run>`, eight hex digits, from a leftover VM's name in
 pool `conformance`. The stage's log names it only in a failure about a VM,
 so `grep -o 'conformance-[0-9a-f]\{8\}'` on it is a fallback.
 
@@ -406,7 +406,7 @@ Daytona's image search shows unnamed images only with `anonymous=true`.
 Check it with something you know is there.
 
 Not every method has a shared live test: none runs a command as another user,
-reads `PoolResources`, or calls `SetEgress`. Try each on the provider by
+or reads `PoolResources`. Try each on the provider by
 hand, or in a live test of the driver's own, and say which in `DESIGN.md`.
 
 The harness names a test that took over five minutes as slow. It may have

@@ -48,7 +48,7 @@ machines and snapshots (the root
 - **A NotFound for a machine just made is not a machine gone.** boxd has
   answered one for a machine `CreateVm` had just made, and does not say
   that every call sees a new machine at once, so each step of a create (the
-  fence, the networks, the idle timers, the wait for it to run, the proxies,
+  fence, the idle timers, the wait for it to run, the proxies,
   the power-off) is made again while it answers NotFound, until a minute
   after the create answered. A create that fails destroys its machine, and
   counts it gone only when `DestroyVm` succeeds, or answers NotFound while
@@ -111,13 +111,9 @@ machines and snapshots (the root
   does not answer in its place), removes
   every other proxy (`DeleteProxy`), and reads back the default one alone and
   closed, or destroys the machine and fails; it has no ingress URL
-  (`Capabilities.URLs`: ingress when asked, pool always; ADR 26-11-12-604,
-  ADR 26-11-14-610, ADR 26-11-14-454). A strict pool URL on no networks with
-  ingress off is refused: peers reach such a machine at nothing. An
-  isolated machine has no in-VM CLI to open or add a proxy again. The pool URL of a
-  machine on networks is `http://<machine>.boxd:7302`, its name on boxd's
-  internal DNS, where its peers reach every port directly; on none it is the
-  ingress URL, if it has one (ADR 26-10-29-129).
+  (`Capabilities.URLs`: ingress when asked; ADR 26-11-12-604,
+  ADR 26-11-14-610, ADR 26-11-14-454). An isolated machine has no in-VM CLI to
+  open or add a proxy again.
   boxd answers `SetProxyPort` before `ListProxies` shows the lock (fra,
   2026-11-21), so a lock, pinned or closed, is read back every 500 ms and
   asked again every 5 s while it does not read back locked (seldom, since
@@ -239,21 +235,67 @@ machines and snapshots (the root
 - **A bare machine is boxd's `isolated`** (`Capabilities.Bare`: strip).
   `Bare` is `CreateVm`'s and
   `CreateVmFromSnapshot`'s `isolated`, which a restore inherits from its
-  snapshot; `Networks` is `CreateVm`'s `networks`, or `SetVmNetworks` after a
-  restore, which takes none. A restore given networks must be isolated, so
-  it has no peers until they are set rather than the default network's.
-- **The egress fence is boxd's allowlist** (ADR 26-10-29-129). Neither
-  create takes one, so `SetVmEgressAllow` is the first call once `CreateVm`
-  or `CreateVmFromSnapshot` answers, with `["none"]` for an empty `Allow`
-  (which still admits the hosts of the host-bound secrets the machine holds,
-  as every boxd allowlist does),
-  and `GetVm`'s `egress_allow` is read back; a machine that does not report
-  it as asked is destroyed, and Create fails. A nil `Egress` sets nothing: a
-  machine starts unrestricted, and so does a restore of a snapshot disco-vm
-  made, since only a snapshot of a boxd machine spec carries an allowlist.
-  `Instance.Egress` is `egress_allow`, nil for none. `SetEgress` uses
-  the same write and read-back on the pool's existing machine ID. It
-  changes only the allowlist.
+  snapshot.
+- **A fenced machine is isolated, allowed no host, and on one network**
+  (`fence.go`; ADR 26-12-17-180 §5). The network is named for the target's
+  machine (`targetNetwork`). boxd has an isolated machine peer with exactly
+  the machines on its networks that are not isolated, so two machines fenced
+  to one target do not reach each other, and a target that is isolated is
+  refused (`ErrUnsupported`). The pool URL is `http://<machine>.boxd:7302`,
+  the machine's name on boxd's internal DNS, where every port the guest
+  listens on is reachable.
+  - **The order of the calls.** Neither create takes an allowlist, so
+    `SetVmEgressAllow` with `["none"]` is the first call once `CreateVm` or
+    `CreateVmFromSnapshot` answers. A restore takes no networks, so
+    `SetVmNetworks` follows it. All three are read back from `GetVm`, and a
+    machine that reports anything else is destroyed. Start puts a target made
+    again under its name on the network.
+  - **What boxd was seen to hold** (`TestTheFenceOnBoxd`, 2026-12-22, fra and
+    nyc, before and after a stop and a start). No resolver gives a fenced
+    machine an outside name. boxd's own refuses the query (`REFUSED`) in under
+    a millisecond, for names it cannot have cached, where one it forwards for
+    an open machine takes 10 ms or more, so the name is not sent on. Others
+    time out. No machine outside its network answers it, by name or address.
+    boxd accepts its connections to outside hosts on ports 80 and 443 itself,
+    then answers `403` or closes the TLS handshake, so a TCP connection that
+    opens does not show a leak.
+  - **A copy is on its own fence's network, or none.** boxd restores a
+    snapshot onto the networks of the machine it was taken of, with no
+    allowlist (seen 2026-12-22). Left there, a copy of a target is reached by
+    the VMs fenced to that target, and an open copy of a fenced VM reaches that
+    VM's target. The first call after the restore takes the copy off
+    (`unfence`), or closes its egress, and `fence` then replaces the networks.
+    The machine runs on its snapshot's networks until that call is answered,
+    since boxd's restore takes no networks. The restore is `isolated` as its
+    snapshot is, which no call undoes, so a copy of a fenced VM is bare, and no
+    VM can be fenced to it.
+- **A target leaves its org's default network.** boxd peers the machines that
+  name no network with each other, and takes out one that names any. The first
+  VM fenced to a target puts the target on `targetNetwork`, beside the networks
+  it names already. From then on the target and the org's other unfenced
+  machines do not reach each other at `<machine>.boxd`. The target's internet
+  access and its ingress URL stay as they were. No call puts it back when the
+  fenced VM is removed.
+- **`Instance.Egress` is read from the machine.** One that is exactly what the
+  driver makes names its target. Any other allowlist, such as one an older
+  release wrote, reads as fenced to nothing. A machine with no allowlist reads
+  as open even when it is on a network, because it reaches every host. A target
+  is such a machine.
+- **A create cut short.** A target is on the network its own name gives, and a
+  fenced machine has an allowlist. A machine with no allowlist on another
+  target's network is therefore what an interrupted `Create` leaves: a VM to be
+  fenced, or a copy still on its snapshot's networks. It reads as fenced to
+  nothing, and Start refuses it (`unfenced`, `refuseUnfenced`). A copy of a VM
+  that neither was fenced nor was a target, cut short before its fence, reads
+  as open. A caller that asked for a fence compares `Instance.Egress` with its
+  target, so it refuses both.
+- **An `org` key makes no fenced VM.** `Create` refuses `Egress` with
+  `ErrUnsupported`, and `Capabilities` reports no `EgressTo` and no pool URL
+  once the kind is known. boxd does not let an `org` key list secrets, and a
+  host-bound secret of scope `all` or `shared` opens its hosts to a fenced
+  machine, so the driver could not say that the fence holds. No run of
+  `TestTheFenceOnBoxd` with an `org` key has been made either (ADR 26-12-22-440
+  asks for one before the driver reports the fence).
 - **`Check` reads the org's machine limit, and refuses a `member` key whose
   machines a host-bound secret reaches** (ADR 26-11-15-274). boxd does not
   let an `org` key list secrets, so with one `Check` passes without knowing

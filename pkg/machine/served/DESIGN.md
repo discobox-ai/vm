@@ -22,14 +22,14 @@ embedder authenticates the channel; the handler authenticates no one.
   so an engine on the client refuses up front most of what the server
   would. The client reads it when it is made and again after each `Check`,
   where a driver may learn some of them from its provider (`MaxMachines`, and
-  `InMachine` on boxd). `InMachine` is the driver's, whatever is
-  allowed. `Keys` is always none, because a server issues no keys. A capability that covers two listed things is reported only where
-  the first is allowed, and the server refuses the second: `Ports` is
-  dial and forwards, reported where `OpDial` is, and a forward is refused
-  unless `FieldForwards` is listed too. `Bare` is the driver's where
-  `FieldBare` is listed, `BareAlways` whether or not it is (a driver whose
-  every machine is bare needs no request, so the client sends none), and
-  never otherwise; `Networks` is the driver's where `FieldNetworks` is.
+  `InMachine`, `EgressTo`, and the pool URL on boxd). `InMachine` is the
+  driver's, whatever is allowed. `Keys` is always none, because a server issues
+  no keys. A capability that covers two listed things is reported only where
+  the first is allowed, and the server refuses the second. `Ports` is
+  reported where `OpDial` is listed, and `EgressTo` where `FieldEgress` is.
+  `Bare` is the driver's where `FieldBare` is listed, `BareAlways` whether or
+  not it is (a driver whose every machine is bare needs no request, so the
+  client sends none), and never otherwise.
 - **Where the service listens, and its URLs, are two calls** (ADR
   26-11-17-311 §6). `GET /v1/vms/{name}/listen` (`Driver.Listen`) is
   `OpStart`'s, since a start writes it to the guest, and mints nothing. A
@@ -44,10 +44,6 @@ embedder authenticates the channel; the handler authenticates no one.
   `Driver.RevokeCredential`, ADR 26-12-08-286) revokes one credential by the
   `Credential.ID` `OpService` gave. The driver refuses an ID it did not
   mint for the pool; the allow-list decides who may ask.
-- `OpSetEgress` (`PUT /v1/vms/{name}/egress`) grants in-place fence
-  updates independently of the create field. The server resolves the name
-  in its own pool, then checks the supplied ID as a precondition and hands
-  its own instance to the driver. The response holds the verified fence.
 - **A VM's state is `Driver.State`.** `GET /v1/vms/{name}/state`
   (`OpState`) answers `state`: running, stopped, or paused. The client
   attaches to a running VM, refuses a paused one with `machine.ErrPaused`
@@ -61,14 +57,14 @@ embedder authenticates the channel; the handler authenticates no one.
   machine refuses a pause with `machine.ErrUnsupported` otherwise. A start
   (`OpStart`) resumes it.
 - **What the engine checks, the server's side checks again.** The engine
-  runs on the client, which is the caller's. A forward to a host socket is
-  refused by the server whatever the list says (`ErrRefused`), and so is
-  a forward that names a pool, and a `From` (`fromPool`) of a pool other
-  than the one its name is found in (`ErrUnsupported`: the client never
-  reports `AcrossPools`): only the embedder's hook sets either, as
-  discobox's server sets a sandbox's one forward to its pool machine and a
-  darwin sandbox's base. A malformed peer forward is refused by the driver, as the
-  engine refuses it (`local`'s `checkForwards`).
+  runs on the client, which is the caller's. A client names an egress target
+  of its own pool alone: the server finds the target in its driver's pool, and
+  answers `machine.ErrUnauthorized` for one that names another. It learns its
+  pool's name only from a VM it finds, so a client that spells its own pool out
+  and names a VM that is not there is answered `ErrUnauthorized` too. One that
+  leaves the pool out is answered `ErrNotFound`. It refuses a
+  `From` (`fromPool`) of another pool with `ErrUnsupported`. The driver
+  refuses whatever else is malformed.
 - **URL requests** (`InstanceSpec.URLs`, ADR 26-11-12-604, by scope,
   ingress and pool, ADR 26-11-14-610). The client reports the driver's URL
   reach unnarrowed, since it is what an instance gets, and runs
@@ -84,9 +80,8 @@ embedder authenticates the channel; the handler authenticates no one.
   internet, from a driver whose default gives it) forces the request in `Options.Create`, strictly,
   where the driver's Create holds it.
 - **A hook on every create** (`Options.Create`), after the fields are
-  checked and `From` found, before the driver: the embedder forces a fence,
-  a size, a forward of its own, or a `From` of another pool there, or
-  refuses. Nothing else makes or replaces a VM's root, so there is no
+  checked and `From` found, before the driver: the embedder sets the one
+  instance the VM reaches there, in any pool, or a size, or refuses. Nothing else makes or replaces a VM's root, so there is no
   other hook.
   Create accepts no separate disk settings (ADR 26-12-09-169).
 - **Version.** Every request carries the client's (`Disco-Vm-Version`);

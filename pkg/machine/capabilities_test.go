@@ -7,25 +7,28 @@ import (
 	"github.com/discobox-ai/vm/pkg/machine"
 )
 
-func TestFences(t *testing.T) {
-	none := machine.Capabilities{Egress: []machine.EgressFence{machine.EgressNone}}
-	both := machine.Capabilities{Egress: []machine.EgressFence{machine.EgressNone, machine.EgressAllow}}
-	var neither machine.Capabilities
-	nothing, list := &machine.Egress{}, &machine.Egress{Allow: []string{"example.com"}}
+// An egress names one instance, of the new instance's own pool where it names
+// none, and one that names no instance, or no valid name or pool, is refused.
+func TestEgressToTarget(t *testing.T) {
 	for _, c := range []struct {
-		name string
-		caps machine.Capabilities
-		e    *machine.Egress
-		want bool
+		in   machine.EgressTo
+		want machine.EgressTo
+		text string
+		ok   bool
 	}{
-		{"default on neither", neither, nil, true},
-		{"nothing on neither", neither, nothing, false},
-		{"nothing on none", none, nothing, true},
-		{"a list on none", none, list, false},
-		{"a list on both", both, list, true},
+		{machine.EgressTo{Instance: "peer"}, machine.EgressTo{Pool: "own", Instance: "peer"}, "peer", true},
+		{machine.EgressTo{Pool: "other", Instance: "peer"}, machine.EgressTo{Pool: "other", Instance: "peer"}, "other/peer", true},
+		{in: machine.EgressTo{}, text: "nothing"},
+		{in: machine.EgressTo{Pool: "other"}, text: "nothing"},
+		{in: machine.EgressTo{Instance: "Peer!"}, text: "Peer!"},
+		{in: machine.EgressTo{Pool: "a--b", Instance: "peer"}, text: "a--b/peer"},
 	} {
-		if got := c.caps.Fences(c.e); got != c.want {
-			t.Errorf("%s: Fences = %v, want %v", c.name, got, c.want)
+		got, err := c.in.Target("own")
+		if (err == nil) != c.ok || c.ok && got != c.want {
+			t.Errorf("the target of %+v: %+v, %v; want %+v, refused %t", c.in, got, err, c.want, !c.ok)
+		}
+		if c.in.String() != c.text {
+			t.Errorf("%+v prints %q, want %q", c.in, c.in, c.text)
 		}
 	}
 }

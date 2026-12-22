@@ -115,11 +115,12 @@ a sparse copy of the blocks in use. `Chains` is false.
    temporary one when that path is too long for a Unix socket:
    - `vsock-in-7300.sock` and `vsock-in-7302.sock` are host to guest, and
      libkrun listens on them;
-   - `vsock-out-<port>.sock` is one per forward, guest to host, and the shim
-     listens on them before the VM starts.
+   - `vsock-out-7303.sock` is guest to host, made only for a fenced VM. The
+     shim listens on it before the VM starts, and relays each connection to
+     the target's service.
 
    Nothing else is mapped (ADR 26-11-03-247). libkrun maps a port one way,
-   so a forward of 7300 or 7302 is refused at Create. The vsock device has no
+   so the relay has a port of its own. The vsock device has no
    TSI, so the guest reaches the host only through these ports.
 3. Without a fence, passt starts on one end of a socketpair and the launcher
    gets the other as a virtio-net device. passt serves DHCP and DNS from the
@@ -133,8 +134,7 @@ a sparse copy of the blocks in use. `Chains` is false.
    `--dns-forward` to the host's resolver would keep DNS there, and is not
    used: it is a path to the host's loopback, which that ADR says carries no
    pool. If passt exits while the VM runs, the console (the shim's log) says
-   why. With `Egress{}` there is no device and no passt. A non-empty `Allow`
-   is refused at Create.
+   why. With an `Egress` there is no device and no passt.
 4. `launch.conf` is written (format in `launch.c`), and the launcher starts.
    It is a child of the shim, forked on a locked thread with
    `PR_SET_PDEATHSIG`, so it dies with the shim. The kernel command line is
@@ -162,7 +162,7 @@ never half-closes:
   Through a shim, whose relay cannot tell a caller's half-close from its
   close, a caller that closes first leaves the guest's end, and a goroutine
   of the shim's, open until the guest writes or closes.
-- **A guest's stream out through a forward**: `CloseWrite` closes it. When
+- **A guest's stream out to its target**: `CloseWrite` closes it. When
   the far end has sent all it will, the guest reads EOF. A guest still
   sending then is cut off, as libkrun would cut it.
 

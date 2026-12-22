@@ -2,8 +2,7 @@
 
 - **Resolve instances by name in the server’s pool.** A local driver uses
   the instance's ID as a directory. Always hand the driver the instance
-  returned by `server.find`. A fence update may compare a supplied ID to
-  that instance as a precondition for the write.
+  returned by `server.find`.
 - **A new route or body field is refused until it is listed.** Every route
   goes through `op` or `vm` with an `Op`; every create field is a `Field`
   checked in `createRequest.set`, and the body is decoded with unknown
@@ -20,10 +19,8 @@
 - **Every check the engine makes is made again on the server's side.** The
   engine runs on the client, which is the caller's, so a check that lives
   only in `pkg/engine` is skipped by a client that calls the protocol
-  itself. The served driver refuses it (as `local` refuses a malformed
-  forward), or the server does (a forward to a host socket). A forward to a
-  host socket went to the shim unchecked, which dials it with the server's
-  privileges.
+  itself. The served driver refuses it, or the server does (an egress target of
+  another pool).
 - **Machine sentinel codes are shared with the guest relay.** Add them in
   `machine.ErrorCode` / `ErrorSentinel`, so JSON refusals and guest
   operations preserve the same `errors.Is` identity. Served-only refusals
@@ -31,11 +28,9 @@
   or frames start cannot acquire a response header, and only a process's
   `Wait` error carries its code, in its error frame.
 - **A seam type the protocol decodes whole is a field a pool sends.**
-  `createRequest.Forwards` is `[]machine.Forward`, so a field added to
-  `machine.Forward` reaches the driver unless `create` checks it.
-  `Forward.Pool` reached the owner's driver, which takes another pool,
-  until `create` refused it; the same holds for any type the requests
-  embed.
+  `createRequest.Egress` is a `machine.EgressTo`, so a field added to that
+  type reaches the driver unless `server.target` checks it. The same holds for
+  any type the requests embed.
 - **What must not reach the guest is forced in `Options.Create`, never left
   to the allow-list.** A listed field lets a client ask, in any direction,
   and an unlisted one leaves the driver's default: neither withholds what the

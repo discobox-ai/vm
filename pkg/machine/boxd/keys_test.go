@@ -3,7 +3,6 @@ package boxd
 import (
 	"context"
 	"errors"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -12,8 +11,6 @@ import (
 	"github.com/discobox-ai/vm/pkg/engine"
 	"github.com/discobox-ai/vm/pkg/machine"
 	"github.com/discobox-ai/vm/pkg/machine/boxd/internal/boxdapi"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 )
 
 // TestAnAPIKeyCannotIssue: boxd refuses key management to an API key, which
@@ -116,9 +113,8 @@ func TestTheKeyIsAskedOnEveryCall(t *testing.T) {
 	}
 }
 
-// TestIsolatedInstances: an isolated VM, and one on networks, are made so,
-// fresh and from a committed VM, and a VM created from a committed isolated
-// one stays isolated.
+// TestIsolatedInstances: a bare VM is made isolated, and a VM created from a
+// committed one that was stays isolated, asked bare or not.
 func TestIsolatedInstances(t *testing.T) {
 	d, _ := fakeDriver(t, t.TempDir())
 	ctx := t.Context()
@@ -126,11 +122,11 @@ func TestIsolatedInstances(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	inst, err := e.Create(ctx, engine.CreateOptions{Name: "iso", Bare: true, Networks: []string{"pool"}})
+	inst, err := e.Create(ctx, engine.CreateOptions{Name: "iso", Bare: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !inst.Bare || len(inst.Networks) != 1 || inst.Networks[0] != "pool" {
+	if !inst.Bare {
 		t.Fatalf("created %+v", inst)
 	}
 	img, err := e.Commit(ctx, inst)
@@ -138,85 +134,16 @@ func TestIsolatedInstances(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = d.Destroy(context.Background(), img) })
-	if _, err := e.Create(ctx, engine.CreateOptions{Name: "open", From: img.Name, Networks: []string{"pool"}}); !errors.Is(err, machine.ErrUnsupported) {
-		t.Fatalf("networks on a restore not asked isolated: %v, want ErrUnsupported", err)
-	}
-	clone, err := e.Create(ctx, engine.CreateOptions{Name: "clone", From: img.Name, Bare: true, Networks: []string{"pool", "web"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = d.Destroy(context.Background(), clone) })
-	if got, err := d.Instance(ctx, "clone"); err != nil || !got.Bare || len(got.Networks) != 2 {
-		t.Fatalf("a VM created from a committed isolated one: %+v, %v", got, err)
-	}
-}
-
-// TestFencedInstances: an instance's egress is fenced as its spec asks before
-// anything else is done to its machine, fresh and from a committed VM,
-// whatever the committed VM's machine had; and a machine boxd does not report
-// fenced as asked is destroyed, and Create fails.
-func TestFencedInstances(t *testing.T) {
-	d, fake := fakeDriver(t, t.TempDir())
-	ctx := t.Context()
-	e, err := engine.Open(d, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	egress := func(id string) (now, atSettle []string) {
-		fake.mu.Lock()
-		defer fake.mu.Unlock()
-		v := fake.vms[id]
-		return v.egress, v.egressAtSettle
-	}
-
-	inst, err := e.Create(ctx, engine.CreateOptions{
-		Name: "sealed", Bare: true, Networks: []string{"pool"}, Egress: &machine.Egress{},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if now, atSettle := egress(inst.ID); !slices.Equal(now, []string{"none"}) || !slices.Equal(atSettle, []string{"none"}) {
-		t.Fatalf("a fresh machine fenced to nothing has allowlist %q, and %q when it was settled", now, atSettle)
-	}
-	if inst.Egress == nil || len(inst.Egress.Allow) != 0 {
-		t.Fatalf("a fresh machine fenced to nothing reports %+v", inst.Egress)
-	}
-	img, err := e.Commit(ctx, inst)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = d.Destroy(context.Background(), img) })
-
-	allow := []string{"api.example.com", "*.npmjs.org", "203.0.113.0/24"}
-	open, err := e.Create(ctx, engine.CreateOptions{
-		From: img.Name, Name: "open", Bare: true, Networks: []string{"pool"}, Egress: &machine.Egress{Allow: allow},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = d.Destroy(context.Background(), open) })
-	if now, atSettle := egress(open.ID); !slices.Equal(now, allow) || !slices.Equal(atSettle, allow) {
-		t.Fatalf("a restore fenced to %q has allowlist %q, and %q when it was settled", allow, now, atSettle)
-	}
-	if got, err := d.Instance(ctx, "open"); err != nil || got.Egress == nil || !slices.Equal(got.Egress.Allow, allow) {
-		t.Fatalf("a restore fenced to %q: %+v, %v", allow, got, err)
-	}
-	free, err := e.Create(ctx, engine.CreateOptions{Name: "free", From: img.Name, Bare: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = d.Destroy(context.Background(), free) })
-	if free.Egress != nil {
-		t.Fatalf("a restore of a fenced machine's snapshot asked for no fence reports %+v", free.Egress)
-	}
-
-	fake.egressIgnored.Store(true)
-	for _, ref := range []string{"", img.Name} {
-		if _, err := e.Create(ctx, engine.CreateOptions{Name: "leaky", From: ref, Bare: true, Egress: &machine.Egress{}}); err == nil {
-			t.Fatalf("a machine from %q whose fence boxd does not report was created", ref)
+	for _, bare := range []bool{true, false} {
+		clone, err := e.Create(ctx, engine.CreateOptions{Name: "clone", From: img.Name, Bare: bare})
+		if err != nil {
+			t.Fatal(err)
 		}
-		if _, err := d.Instance(ctx, "leaky"); !errors.Is(err, machine.ErrNotFound) {
-			t.Fatalf("a machine from %q whose fence boxd does not report was left: %v", ref, err)
+		if got, err := d.Instance(ctx, "clone"); err != nil || !got.Bare {
+			t.Errorf("a VM created from a committed isolated one, asked bare %t: %+v, %v", bare, got, err)
+		}
+		if err := d.Destroy(ctx, clone); err != nil {
+			t.Fatal(err)
 		}
 	}
 }
@@ -230,53 +157,5 @@ func TestDebugHidesAKeysSecret(t *testing.T) {
 	}
 	if resp.GetApiKey() != "bxd_very-secret" {
 		t.Fatal("debugText changed the answer")
-	}
-}
-
-func TestSetEgress(t *testing.T) {
-	d, fake := fakeDriver(t, t.TempDir())
-	ctx := t.Context()
-	inst, err := d.Create(ctx, machine.InstanceSpec{
-		Name: "dev", Bare: true, Networks: []string{"pool"},
-		Egress: &machine.Egress{Allow: []string{"old.example.com"}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = d.Destroy(context.Background(), inst) })
-	state, err := d.State(ctx, inst)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := machine.Egress{Allow: []string{"new.example.com"}}
-	fake.egressRefused.Store(true)
-	if _, err := d.SetEgress(ctx, inst, want); status.Code(err) != codes.Unavailable {
-		t.Fatalf("provider error was lost: %v", err)
-	}
-	fake.egressRefused.Store(false)
-	fake.egressIgnored.Store(true)
-	if _, err := d.SetEgress(ctx, inst, want); err == nil {
-		t.Fatal("unchanged provider policy was accepted as a successful update")
-	}
-	fake.egressIgnored.Store(false)
-	closed := machine.Egress{Allow: want.Allow, CloseDNS: true}
-	if _, err := d.SetEgress(ctx, inst, closed); !errors.Is(err, machine.ErrUnsupported) {
-		t.Errorf("allowlist with DNS closed: %v", err)
-	}
-	foreign := inst
-	foreign.Pool = "other"
-	if _, err := d.SetEgress(ctx, foreign, want); !errors.Is(err, machine.ErrNotFound) {
-		t.Errorf("changing a foreign VM: %v", err)
-	}
-	got, err := d.SetEgress(ctx, inst, want)
-	if err != nil || !slices.Equal(got.Allow, want.Allow) || got.CloseDNS {
-		t.Fatalf("fence read back: %+v, %v", got, err)
-	}
-	after, err := d.Instance(ctx, inst.Name)
-	if err != nil || after.ID != inst.ID || after.Bare != inst.Bare || !slices.Equal(after.Networks, inst.Networks) {
-		t.Fatalf("changed machine or networks: %+v, %v", after, err)
-	}
-	if after, err := d.State(ctx, inst); err != nil || after != state {
-		t.Fatalf("changed power state from %s to %s: %v", state, after, err)
 	}
 }

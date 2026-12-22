@@ -66,6 +66,9 @@ func TestConformance(t *testing.T) {
 			return envDriver(t, keys)
 		},
 		// TestConformanceFakeAPI runs it against the fake.
+		Pool: func(pool string) machine.Driver {
+			return envDriverIn(t, pool, machine.KeyFromEnv("boxd"))
+		},
 		SkipMaxMachines: "filling the org's machine limit would refuse every other member's machines while the suite holds it",
 	})
 }
@@ -121,11 +124,17 @@ func (d *Driver) pause(ctx context.Context, inst machine.Instance) error {
 // configuration from the environment, calling boxd with keys.
 func envDriver(t *testing.T, keys machine.KeySource) *Driver {
 	t.Helper()
+	return envDriverIn(t, livePool, keys)
+}
+
+// envDriverIn is envDriver in another pool.
+func envDriverIn(t *testing.T, pool string, keys machine.KeySource) *Driver {
+	t.Helper()
 	config, err := machine.ConfigFromValues("boxd", machine.ConfigFromEnv("boxd"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	d, err := New(machine.Config{Pool: livePool, Keys: keys, DriverConfig: config})
+	d, err := New(machine.Config{Pool: pool, Keys: keys, DriverConfig: config})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,6 +166,9 @@ func TestConformanceFakeAPI(t *testing.T) {
 			if region != "fra" {
 				served = fakeRegion(t, home, dir, region, "enabled")
 				d = fakeIn(t, home, region, machine.DefaultPool, d.api.keys)
+			}
+			inPool := func(pool string, keys machine.KeySource) *Driver {
+				return fakeIn(t, home, region, pool, keys)
 			}
 			// Registered first, so it runs once the suite's own cleanups
 			// have.
@@ -203,11 +215,22 @@ func TestConformanceFakeAPI(t *testing.T) {
 				UnreachedIngress: true,
 				SkipFenceProbe:   "the stand-in's guest is a process on this host, which reaches what the host reaches, fenced or not",
 				Keyed: func(keys machine.KeySource) machine.Driver {
-					return fakeIn(t, home, region, machine.DefaultPool, keys)
+					return inPool(machine.DefaultPool, keys)
 				},
+				Pool: func(pool string) machine.Driver { return inPool(pool, d.api.keys) },
 			})
 		})
 	}
+}
+
+// fencedTarget makes a VM to fence others to.
+func fencedTarget(t *testing.T, d *Driver) machine.Instance {
+	t.Helper()
+	target, err := d.Create(t.Context(), machine.InstanceSpec{Name: "target"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return target
 }
 
 // commitFresh makes the committed VM name, as every boxd one is made: a
@@ -726,7 +749,7 @@ func TestCreateWaitsForAMachineNotYetSeen(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("the fake boxd's guests run on the host, and boxd guests are linux")
 	}
-	for _, egress := range []*machine.Egress{nil, {}} {
+	for _, egress := range []*machine.EgressTo{nil, {Instance: "target"}} {
 		dir, err := os.MkdirTemp("", "boxd")
 		if err != nil {
 			t.Fatal(err)
@@ -734,19 +757,22 @@ func TestCreateWaitsForAMachineNotYetSeen(t *testing.T) {
 		t.Cleanup(func() { _ = os.RemoveAll(dir) })
 		d, fake := fakeDriver(t, dir)
 		ctx := context.Background()
+		if egress != nil {
+			fencedTarget(t, d)
+		}
 		spec := machine.InstanceSpec{Name: "unseen", Bare: true, Egress: egress, URLs: machine.URLRequests{Ingress: machine.URLRequest{Mode: machine.URLOff, Strict: true}}}
 		// The first call on the machine, and the one made again after it.
 		fake.unseen.Store(2)
 		inst, err := d.Create(ctx, spec)
 		if err != nil {
-			t.Fatalf("egress %v: a create whose machine boxd did not find at first: %v", egress, err)
+			t.Fatalf("egress %+v: a create whose machine boxd did not find at first: %v", egress, err)
 		}
 		t.Cleanup(func() { _ = d.Destroy(context.Background(), inst) })
 		fake.mu.Lock()
 		v, err := fake.vm(inst.ID)
 		fake.mu.Unlock()
 		if err != nil || v.status != "stopped" {
-			t.Fatalf("egress %v: the created VM's machine is %+v, %v; want it stopped", egress, v, err)
+			t.Fatalf("egress %+v: the created VM's machine is %+v, %v; want it stopped", egress, v, err)
 		}
 	}
 }
@@ -778,6 +804,7 @@ func TestCreateUndoneSaysWhatItLeft(t *testing.T) {
 		t.Cleanup(func() { _ = os.RemoveAll(dir) })
 		d, fake := fakeDriver(t, dir)
 		ctx := context.Background()
+		target := fencedTarget(t, d)
 		if tc.unseen {
 			fake.unseen.Store(1 << 30)
 		} else {
@@ -787,17 +814,19 @@ func TestCreateUndoneSaysWhatItLeft(t *testing.T) {
 		fake.mu.Lock()
 		fake.destroyErr = tc.destroyErr
 		fake.mu.Unlock()
-		_, err = d.Create(ctx, machine.InstanceSpec{Name: "left", Egress: &machine.Egress{}})
+		_, err = d.Create(ctx, machine.InstanceSpec{Name: "left", Egress: &machine.EgressTo{Instance: target.Name}})
 		fake.unseen.Store(0)
 		fake.mu.Lock()
 		fake.destroyErr = nil
 		var left []string
 		for _, v := range fake.vms {
-			left = append(left, v.id)
+			if v.id != target.ID {
+				left = append(left, v.id)
+			}
 		}
 		fake.mu.Unlock()
 		if len(left) != 1 {
-			t.Fatalf("%s: the fake has machines %v, want the one left", tc.name, left)
+			t.Fatalf("%s: the fake has machines %v beside the target, want the one left", tc.name, left)
 		}
 		if err == nil || !strings.Contains(err.Error(), "undo the create of") || !strings.Contains(err.Error(), "machine "+left[0]+" "+tc.want) {
 			t.Fatalf("%s: a create that left %s failed with %v", tc.name, left[0], err)
@@ -1062,7 +1091,7 @@ func TestARefusedRestoreFails(t *testing.T) {
 	fake.restoreErr = status.Error(codes.InvalidArgument, "the fake refuses this restore")
 	fake.mu.Unlock()
 	fake.takeCalls()
-	_, err = d.Create(ctx, machine.InstanceSpec{Name: "copy", From: &base, Egress: &machine.Egress{Allow: []string{"example.com"}}})
+	_, err = d.Create(ctx, machine.InstanceSpec{Name: "copy", From: &base})
 	if status.Code(err) != codes.InvalidArgument || !strings.Contains(err.Error(), "the fake refuses this restore") {
 		t.Fatalf("a refused restore: %v, want boxd's refusal", err)
 	}

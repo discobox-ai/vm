@@ -101,7 +101,9 @@ func (d *Driver) Capabilities() machine.Capabilities {
 		// out of time returns its own error, naming the status Archil last
 		// reported.
 		KillLimit: waitLimit + killMargin,
-		Egress:    []machine.EgressFence{machine.EgressNone, machine.EgressAllow, machine.EgressCloseDNS},
+		// A sandbox's network policy allows one hostname, its target's
+		// (ADR 26-12-17-180 §5). The driver's key reaches every pool.
+		EgressTo: true,
 		// A committed VM is its stopped sandbox, and a copy a fork of it.
 		Commit: true,
 		// A pause is Archil's caller pause (POST .../pause), which keeps
@@ -235,20 +237,18 @@ func (d *Driver) Create(ctx context.Context, spec machine.InstanceSpec) (machine
 		return machine.Instance{}, err
 	}
 	switch {
-	case len(spec.Forwards) > 0:
-		return machine.Instance{}, fmt.Errorf("archil: forwards: %w", machine.ErrUnsupported)
 	case spec.From != nil && machine.OtherPool(spec.From.Pool, d.pool):
 		return machine.Instance{}, fmt.Errorf("archil: a VM from another pool's (%s): %w", spec.From.Pool, machine.ErrUnsupported)
-	case len(spec.Networks) > 0:
-		return machine.Instance{}, fmt.Errorf("archil: networks: %w", machine.ErrUnsupported)
-	case !d.Capabilities().Fences(spec.Egress):
-		return machine.Instance{}, fmt.Errorf("archil: a fence of %+v: %w", *spec.Egress, machine.ErrUnsupported)
 	}
 	if err := spec.URLs.Check(d.Capabilities().URLs); err != nil {
 		return machine.Instance{}, fmt.Errorf("archil: %w", err)
 	}
-	if err := checkAllow(spec.Egress); err != nil {
-		return machine.Instance{}, err
+	if spec.Egress != nil {
+		target, err := spec.Egress.Target(d.pool)
+		if err != nil {
+			return machine.Instance{}, fmt.Errorf("archil: %w", err)
+		}
+		spec.Egress = &target
 	}
 	if _, err := d.sandboxOf(ctx, machine.Instance{Name: spec.Name}); err == nil {
 		return machine.Instance{}, fmt.Errorf("archil: a VM named %q: %w", spec.Name, machine.ErrExists)
@@ -312,12 +312,20 @@ func (d *Driver) create(ctx context.Context, spec machine.InstanceSpec, made *ma
 		}
 		src = &from
 	}
-	sb, fence, err := d.makeSandbox(ctx, spec, d.sandboxName(spec.Name), d.labels(spec), src, spec.Start != nil, made)
+	var fence *egressPolicy
+	if spec.Egress != nil {
+		host, err := d.target(ctx, *spec.Egress)
+		if err != nil {
+			return machine.Instance{}, err
+		}
+		fence = policy(host)
+	}
+	sb, egress, err := d.makeSandbox(ctx, spec, d.sandboxName(spec.Name), d.labels(spec), src, fence, spec.Start != nil, made)
 	if err != nil {
 		return machine.Instance{}, err
 	}
 	inst := d.instance(spec.Name, sb)
-	inst.Egress = fence
+	inst.Egress = egress
 	if spec.From != nil {
 		inst.From = spec.From.Name
 	}
@@ -347,21 +355,22 @@ func (d *Driver) source(ctx context.Context, from machine.Instance, cpus int, me
 }
 
 // makeSandbox makes the sandbox name, labeled labels, fresh from the base
-// with mounts or a fork of src; and, once it is the VM its labels name and
-// no older one is (ADR 26-11-24-905 §3), sets the spec's size, fence, and
-// ingress (setNetwork), which it reads back, and service ingress off;
-// exposes no port, and revokes any token a fork carried; has systemd run at
-// its every boot (ensureSystemd), under its fence, and waits until it is
+// or a fork of src; and, once it is the VM its labels name and
+// no older one is (ADR 26-11-24-905 §3), sets the spec's size, its fence
+// (nil for an open one) and its ingress (setNetwork), which it reads back, and
+// service ingress off; exposes no port, and revokes any token a fork carried;
+// has systemd run at its every boot (ensureSystemd), under its fence, and waits until it is
 // launched, not until it settles; and leaves it stopped, or running where
 // running asks. It returns the sandbox and the fence Archil holds.
-func (d *Driver) makeSandbox(ctx context.Context, spec machine.InstanceSpec, name string, labels map[string]string, src *sandbox, running bool, made *made) (sandbox, *machine.Egress, error) {
+func (d *Driver) makeSandbox(ctx context.Context, spec machine.InstanceSpec, name string, labels map[string]string, src *sandbox, fence *egressPolicy, running bool, made *made) (sandbox, *machine.EgressTo, error) {
 	var sb sandbox
 	var err error
 	if src == nil {
-		sb, err = d.api.createSandbox(ctx, createSandbox{
+		body := createSandbox{
 			Name: name, BaseImage: d.base, VCPUs: spec.CPUs, MemoryMiB: spec.Memory >> 20,
-			Network: policy(spec.Egress), Labels: labels,
-		})
+			Labels: labels, Network: fence,
+		}
+		sb, err = d.api.createSandbox(ctx, body)
 		if err != nil {
 			return sb, nil, taken(spec.Name, fmt.Errorf("archil: create a sandbox of %s: %w", d.baseName(), err))
 		}
@@ -384,7 +393,7 @@ func (d *Driver) makeSandbox(ctx context.Context, spec machine.InstanceSpec, nam
 	if sb, err = d.api.waitFor(ctx, sb.ID, "running"); err != nil {
 		return sb, nil, err
 	}
-	got, err := d.setNetwork(ctx, sb.ID, spec.Egress, spec.URLs.Ingress.Mode == machine.URLOff)
+	got, err := d.setNetwork(ctx, sb.ID, fence, spec.URLs.Ingress.Mode == machine.URLOff)
 	if err != nil {
 		return sb, nil, fmt.Errorf("archil: fence %s: %w", spec.Name, err)
 	}
@@ -415,7 +424,7 @@ func (d *Driver) makeSandbox(ctx context.Context, spec machine.InstanceSpec, nam
 	if sb, err = d.api.sandbox(ctx, sb.ID); err != nil {
 		return sb, nil, err
 	}
-	return sb, fenceOf(got), nil
+	return sb, egressOf(labels, got), nil
 }
 
 func (d *Driver) baseName() string {
@@ -450,7 +459,7 @@ func (d *Driver) instances(ctx context.Context, name string) ([]machine.Instance
 	for n, sb := range vms {
 		inst := d.instance(n, sb)
 		if p, err := d.api.network(ctx, sb.ID); err == nil {
-			inst.Egress = fenceOf(p)
+			inst.Egress = egressOf(sb.Labels, p)
 		} else if !isNotFound(err) {
 			return nil, err
 		}
@@ -558,14 +567,17 @@ func (d *Driver) Destroy(ctx context.Context, inst machine.Instance) error {
 	return nil
 }
 
-// removeSandbox stops a sandbox, revokes its port tokens, and deletes it.
+// removeSandbox revokes a sandbox's port tokens, stops it, and deletes it.
 // Archil was seen to refuse a deleted sandbox's tokens (2026-11-18), and
 // documents nothing of it, so they are revoked first.
 func (d *Driver) removeSandbox(ctx context.Context, sb sandbox) error {
-	if err := d.stopAndWait(ctx, sb.ID); err != nil {
+	// Before the stop: Archil starts a stopped sandbox at a request with a
+	// port token, and goes on starting it after every stop while the guest
+	// has no server to answer that request.
+	if err := d.revokeTokens(ctx, sb.ID); err != nil {
 		return err
 	}
-	if err := d.revokeTokens(ctx, sb.ID); err != nil {
+	if err := d.stopAndWait(ctx, sb.ID); err != nil {
 		return err
 	}
 	if err := d.api.deleteSandbox(ctx, sb.ID); err != nil {
@@ -592,7 +604,10 @@ func (d *Driver) dataDisk(ctx context.Context, name string) (string, error) {
 }
 
 // Start boots a sandbox, with its data disk mounted if the VM has one, or
-// resumes it from pause. It waits for systemd to launch.
+// resumes it from pause. A fenced VM's target is found again by its name, and
+// its fence set to the target's hostname, or to nothing where the target is
+// gone, once the sandbox runs, since Archil sets a policy on no other. It waits
+// for systemd to launch.
 func (d *Driver) Start(ctx context.Context, inst machine.Instance, opts machine.BootOptions) (machine.Machine, error) {
 	if opts.GUI {
 		return nil, fmt.Errorf("archil: a window on the guest's display: %w", machine.ErrUnsupported)
@@ -607,6 +622,24 @@ func (d *Driver) Start(ctx context.Context, inst machine.Instance, opts machine.
 			return nil, err
 		}
 	}
+	fence, err := d.fenceOf(ctx, sb)
+	if err != nil {
+		return nil, err
+	}
+	if fence != nil && sb.Status != "running" && sb.Status != "pending" {
+		// The labels are written before the policy, so a Create cut short
+		// between them leaves a sandbox that is to be fenced and is open.
+		// Archil sets a policy on a running sandbox alone, so it is never
+		// started: its guest would run open until then.
+		p, err := d.api.network(ctx, sb.ID)
+		if err != nil {
+			return nil, err
+		}
+		if !denies(p) {
+			return nil, fmt.Errorf("archil: %s is to reach %s alone, and its create was cut short before it was fenced: remove it and make it again", inst.Name, sb.Labels[labelEgress])
+		}
+	}
+	started := false
 	switch sb.Status {
 	case "paused":
 		if err := d.api.resume(ctx, sb.ID); err != nil {
@@ -621,9 +654,23 @@ func (d *Driver) Start(ctx context.Context, inst machine.Instance, opts machine.
 		if err := d.api.start(ctx, sb.ID, mounts); err != nil {
 			return nil, fmt.Errorf("archil: start %s: %w", inst.Name, err)
 		}
+		started = true
 	}
 	if _, err := d.api.waitFor(ctx, sb.ID, "running"); err != nil {
 		return nil, err
+	}
+	if fence != nil {
+		if err := d.refence(ctx, sb.ID, fence); err != nil {
+			// One this call resumed, or found running, keeps its processes
+			// and the fence it had. One that had none, or that holds another
+			// than was written, is stopped.
+			if started || errors.Is(err, errNotFenced) {
+				stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
+				defer cancel()
+				_ = d.stopAndWait(stopCtx, sb.ID)
+			}
+			return nil, fmt.Errorf("archil: fence %s to its target: %w", inst.Name, err)
+		}
 	}
 	if opts.Console != nil {
 		fmt.Fprintf(opts.Console, "archil: %s (%s) is running\n", inst.Name, sb.Name)

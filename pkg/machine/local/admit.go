@@ -67,7 +67,7 @@ type admittedMachine struct {
 	done chan struct{}
 }
 
-var _ machine.HostListener = (*admittedMachine)(nil)
+var _ HostListener = (*admittedMachine)(nil)
 
 func admitted(m VM, release func()) *admittedMachine {
 	a := &admittedMachine{VM: m, done: make(chan struct{})}
@@ -98,7 +98,7 @@ func (a *admittedMachine) Kill(ctx context.Context) error {
 // Listen is the machine's own, where it takes a guest's connections to the
 // host.
 func (a *admittedMachine) Listen(port uint32) (net.Listener, error) {
-	hl, ok := a.VM.(machine.HostListener)
+	hl, ok := a.VM.(HostListener)
 	if !ok {
 		return nil, fmt.Errorf("this machine cannot take a guest's connections to the host: %w", machine.ErrUnsupported)
 	}

@@ -105,10 +105,20 @@
 - **Keep port 7302 token-only.** Create sets `enable_service_ingress: false`
   and exposes no port. A request without a token must neither reach the
   guest nor wake it. A change that exposes a port, or mints a token
-  anywhere but `Service`, opens the machine to the internet.
+  anywhere but `Service` and `hostname`, opens the machine to the internet.
+  `hostname` mints one on a fence's target only to learn its hostname. That
+  token is never used or returned, is revoked at once, and lasts a minute
+  (`lookupLife`), so its revoke may fail without failing the call (ADR
+  26-12-17-180 §5).
+- **A labeled sandbox is never booted open.** A fork's labels, which name its
+  fence's target, are written before its policy, so a `Create` cut short
+  between them leaves a sandbox that names a target and reaches everything.
+  Start refuses it while it is stopped or paused. Start fences one that runs,
+  which is what the cut leaves, and stops it if the fence is refused.
+  A check that takes an open policy for "not our fence" starts it open: a
+  review found that.
 - **The driver keeps no token.** A token's secret is returned once; a
-  driver that cached one would keep state (ADR 26-10-23-417), and one that
-  minted at a start would mint for no holder. Every path that deletes,
+  driver that cached one would keep state (ADR 26-10-23-417). Every path that deletes,
   freezes, or forks a sandbox revokes its tokens first, and a revoke that
   fails fails the call.
 - **The fake keeps tokens worse than Archil does, on purpose.** They outlive

@@ -71,10 +71,8 @@ capability. See [docs/drivers/docker.md](../../../docs/drivers/docker.md).
   is a port the daemon publishes on its host's loopback, and none for a
   daemon reached over `tcp://` at a host that is not a loopback one, whose
   loopback this process does not reach (`Daemon.Remote`; ingress then
-  `URLNever`),
-  and its pool URL is the service port at the container's IPv4 address on
-  its network, where another container dials it, and none for a container
-  with no IPv4 address (ADR 26-10-29-129, ADR 26-11-14-610). There is no egress fence.
+  `URLNever`). There is no egress fence, so there is no pool URL (ADR
+  26-12-17-180 §3).
 - **Workspaces live on the container root** (ADR 26-12-09-169). Commit
   captures the root. Boot, Commit and Destroy refuse legacy VM volumes
   or unfinished root replacements until migration. Old containers and

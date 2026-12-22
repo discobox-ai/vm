@@ -2,6 +2,7 @@ package archil
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 	"slices"
@@ -13,12 +14,13 @@ import (
 )
 
 // What the driver holds at Archil's edge, outside the guest (ADR
-// 26-11-17-311): the fence, with DNS closed when asked, whether the VM's
+// 26-11-17-311): the fence to one VM (ADR 26-12-17-180 §5), whether the VM's
 // ingress URL is off, and the port tokens that alone reach its service.
 
 // resolvers are the resolvers an Archil guest's resolv.conf names. An
-// allow-list leaves port 53 open to them, so a fence that closes DNS denies
-// both, and Deny wins over Allow.
+// allow-list leaves port 53 open to them, so a fence denies both, and Deny
+// wins over Allow. Archil connects the guest to its target by the name in the
+// TLS handshake, so the guest needs no resolver to reach it.
 var resolvers = []string{"8.8.8.8", "1.1.1.1"}
 
 // ingressOff is the mark, in a sandbox's network policy, of a VM whose
@@ -31,14 +33,6 @@ var resolvers = []string{"8.8.8.8", "1.1.1.1"}
 // TLS on 443.
 const ingressOff = "192.0.2.86"
 
-// mountHosts are the hosts Archil adds to a fenced sandbox's allow-list for
-// the disks it mounts (seen 2026-11-26: a sandbox made with a mount under a
-// deny-by-default policy held them after the asked list, and a policy set
-// without them read back with them). They are Archil's, never the fence's:
-// a fence is read without them, a policy set keeps them where Archil put
-// them, and a fence that names one is refused.
-var mountHosts = []string{"mount.*.archil.com", "data.*.archil.com"}
-
 // tokenHeader carries a port token.
 const tokenHeader = "X-Archil-Token" //nolint:gosec // G101: a header's name, not a credential
 
@@ -46,91 +40,72 @@ const tokenHeader = "X-Archil-Token" //nolint:gosec // G101: a header's name, no
 // well before it ends, by asking Service again.
 const tokenLife = 24 * time.Hour
 
-// checkAllow refuses a fence that names a host Archil adds for its mounts,
-// which a fence is read without, and one that closes DNS and allows a
-// resolver it denies: the resolver's port 53 would stay closed, and the
-// allow mean nothing.
-func checkAllow(e *machine.Egress) error {
-	if e == nil {
-		return nil
-	}
-	for _, a := range e.Allow {
-		if slices.Contains(mountHosts, a) {
-			return fmt.Errorf("archil: %s is Archil's own, allowed for a VM's data volume, and a fence cannot name it", a)
-		}
-		if e.CloseDNS && slices.Contains(resolvers, a) {
-			return fmt.Errorf("archil: a fence that closes DNS denies %s, and cannot allow it", a)
-		}
-	}
-	return nil
-}
+// lookupLife is how long the token minted only to learn a hostname lasts
+// (hostname), should its revoke fail.
+const lookupLife = time.Minute
 
-// policy is the network policy of an egress fence; nil is none.
-func policy(e *machine.Egress) *egressPolicy {
-	if e == nil {
-		return nil
-	}
-	p := &egressPolicy{Egress: &egressRules{Default: "deny"}}
-	for _, a := range e.Allow {
-		p.Egress.Allow = append(p.Egress.Allow, a)
-	}
-	if e.CloseDNS || len(e.Allow) == 0 {
-		// Nothing beyond the networks closes DNS too: Archil may leave its
-		// resolvers open even under a deny-all default.
-		p.Egress.Deny = slices.Clone(resolvers)
+// policy is the network policy that fences a sandbox to host, its target's port
+// hostname: that name alone, and no resolver. With host "", a target that is
+// gone, it allows nothing.
+func policy(host string) *egressPolicy {
+	p := &egressPolicy{Egress: &egressRules{Default: "deny", Deny: slices.Clone(resolvers)}}
+	if host != "" {
+		p.Egress.Allow = []any{host}
 	}
 	return p
 }
 
-// target is an allow rule's host or network: the rule itself, or its
-// target.
-func target(a any) (string, bool) {
-	switch v := a.(type) {
-	case string:
-		return v, true
-	case map[string]any:
-		t, ok := v["target"].(string)
-		return t, ok
+// rules is a policy's egress as an error names it.
+func (p *egressPolicy) rules() egressRules {
+	if p == nil || p.Egress == nil {
+		return egressRules{Default: "allow"}
 	}
-	return "", false
+	return *p.Egress
 }
 
-// isMountHost reports whether an allow rule is one Archil adds for its
-// mounts.
-func isMountHost(a any) bool {
-	t, ok := target(a)
-	return ok && slices.Contains(mountHosts, t)
+// denies reports whether a policy denies egress by default: some fence, the
+// driver's or not.
+func denies(p egressPolicy) bool { return p.Egress != nil && p.Egress.Default == "deny" }
+
+// fencedHost is the host a policy fences its sandbox to, "" for none, and
+// whether it is exactly what policy writes, but for the ingressOff mark. One
+// that allows more, a wildcard, or a range, or that leaves a resolver open, is
+// not.
+func fencedHost(p egressPolicy) (host string, ok bool) {
+	if !denies(p) || len(p.Egress.Allow) > 1 {
+		return "", false
+	}
+	deny := slices.DeleteFunc(slices.Clone(p.Egress.Deny), func(d string) bool { return d == ingressOff })
+	slices.Sort(deny)
+	if !slices.Equal(deny, slices.Sorted(slices.Values(resolvers))) {
+		return "", false
+	}
+	if len(p.Egress.Allow) == 0 {
+		return "", true
+	}
+	host, ok = p.Egress.Allow[0].(string)
+	if rule, isRule := p.Egress.Allow[0].(map[string]any); isRule && len(rule) == 1 {
+		host, ok = rule["target"].(string)
+	}
+	if !ok || host == "" || strings.ContainsAny(host, "*/") {
+		return "", false
+	}
+	return host, true
 }
 
-// fenceOf is the fence a policy holds, without the hosts Archil adds for its
-// mounts: nil when egress is not denied by default. It closes DNS where it
-// denies every resolver, or allows nothing.
-func fenceOf(p egressPolicy) *machine.Egress {
-	if p.Egress == nil || p.Egress.Default != "deny" {
+// egressOf is the fence of a sandbox labeled labels whose policy is p: nil
+// where p denies nothing by default, and the target its labels name where p is
+// exactly the fence the driver writes. Any other fence, such as an older
+// release's allowlist, which has no label, names nothing and is never read as
+// open (ADR 26-12-17-180 §7).
+func egressOf(labels map[string]string, p egressPolicy) *machine.EgressTo {
+	if !denies(p) {
 		return nil
 	}
-	e := &machine.Egress{}
-	for _, a := range p.Egress.Allow {
-		if t, ok := target(a); ok && !isMountHost(a) {
-			e.Allow = append(e.Allow, t)
-		}
+	if _, ok := fencedHost(p); !ok || labels[labelEgress] == "" || labels[labelEgressPool] == "" {
+		return &machine.EgressTo{}
 	}
-	if len(e.Allow) > 0 {
-		e.CloseDNS = true
-		for _, r := range resolvers {
-			e.CloseDNS = e.CloseDNS && slices.Contains(p.Egress.Deny, r)
-		}
-	}
-	return e
-}
-
-// sameFence reports whether two fences hold the same: an empty Allow closes
-// DNS whatever CloseDNS says.
-func sameFence(a, b *machine.Egress) bool {
-	if a == nil || b == nil {
-		return a == nil && b == nil
-	}
-	return slices.Equal(a.Allow, b.Allow) && (len(a.Allow) == 0 || a.CloseDNS == b.CloseDNS)
+	return &machine.EgressTo{Pool: labels[labelEgressPool], Instance: labels[labelEgress]}
 }
 
 // ingressOf reports whether a policy leaves the VM's ingress URL on: it
@@ -139,24 +114,17 @@ func ingressOf(p egressPolicy) bool {
 	return p.Egress == nil || !slices.Contains(p.Egress.Deny, ingressOff)
 }
 
-// wantPolicy is the policy a sandbox whose policy is had should hold for a
-// fence and ingress: the fence's own, with the hosts Archil added to had for
-// its mounts kept after it, or, with none, had with any fence a fork carried
-// removed and the provider's default kept; marked ingressOff when ingress is
-// off.
-func wantPolicy(had egressPolicy, fence *machine.Egress, off bool) egressPolicy {
+// wantPolicy is the policy a sandbox whose policy is had should hold: the
+// fence given (policy), or, with none, had with any fence a fork carried removed
+// and the provider's default kept; marked ingressOff when ingress is off.
+func wantPolicy(had egressPolicy, fence *egressPolicy, off bool) egressPolicy {
 	var p egressPolicy
 	switch {
 	case fence != nil:
-		p = *policy(fence)
-		if had.Egress != nil {
-			for _, a := range had.Egress.Allow {
-				if isMountHost(a) {
-					p.Egress.Allow = append(p.Egress.Allow, a)
-				}
-			}
-		}
-	case fenceOf(had) == nil && had.Egress != nil:
+		rules := *fence.Egress
+		rules.Deny = slices.Clone(rules.Deny)
+		p.Egress = &rules
+	case !denies(had) && had.Egress != nil:
 		rules := *had.Egress
 		rules.Deny = slices.DeleteFunc(slices.Clone(rules.Deny), func(d string) bool { return d == ingressOff })
 		p.Egress = &rules
@@ -183,76 +151,21 @@ func samePolicy(a, b egressPolicy) bool {
 		slices.EqualFunc(a.Egress.Allow, b.Egress.Allow, reflect.DeepEqual)
 }
 
-// SetEgress replaces a running sandbox's fence while keeping its ingress
-// setting, provider mount rules, and deny rules unrelated to DNS.
-func (d *Driver) SetEgress(ctx context.Context, inst machine.Instance, egress machine.Egress) (machine.Egress, error) {
-	if !d.Capabilities().Fences(&egress) {
-		return machine.Egress{}, fmt.Errorf("archil: fence VM %s: %w", inst.Name, machine.ErrUnsupported)
-	}
-	if err := checkAllow(&egress); err != nil {
-		return machine.Egress{}, err
-	}
-	if inst.Pool != d.pool || machine.ValidateName(inst.Name) != nil {
-		return machine.Egress{}, fmt.Errorf("archil: VM %s: %w", inst.Name, machine.ErrNotFound)
-	}
-	sb, err := d.sandboxOf(ctx, inst)
-	switch {
-	case isNotFound(err) || (err == nil && sb.ID != inst.ID):
-		return machine.Egress{}, fmt.Errorf("archil: VM %s: %w", inst.Name, machine.ErrNotFound)
-	case err != nil:
-		return machine.Egress{}, err
-	case sb.Status == "paused" || sb.Status == "pausing":
-		return machine.Egress{}, fmt.Errorf("archil: VM %s: %w", inst.Name, machine.ErrPaused)
-	case sb.Status != "running":
-		return machine.Egress{}, fmt.Errorf("archil: VM %s: %w", inst.Name, machine.ErrNotRunning)
-	}
-	had, err := d.api.network(ctx, sb.ID)
-	if err != nil {
-		return machine.Egress{}, err
-	}
-	off := !ingressOf(had)
-	want := wantPolicy(had, &egress, off)
-	if had.Egress != nil {
-		for _, rule := range had.Egress.Deny {
-			if rule != ingressOff && !slices.Contains(resolvers, rule) {
-				want.Egress.Deny = append(want.Egress.Deny, rule)
-			}
-		}
-	}
-	got, err := d.applyNetwork(ctx, sb.ID, had, want, &egress, off)
-	if err != nil {
-		return machine.Egress{}, fmt.Errorf("archil: fence VM %s: %w", inst.Name, err)
-	}
-	// Switching a mounted sandbox to deny-by-default may add provider
-	// mount rules. Every other rule must match what was sent.
-	check := *got.Egress
-	if len(sb.Mounts) > 0 {
-		check.Allow = slices.DeleteFunc(slices.Clone(check.Allow), func(rule any) bool {
-			return isMountHost(rule) && !slices.ContainsFunc(want.Egress.Allow, func(expected any) bool {
-				return reflect.DeepEqual(rule, expected)
-			})
-		})
-	}
-	if !samePolicy(egressPolicy{Egress: &check}, want) {
-		return machine.Egress{}, fmt.Errorf("archil: VM %s: network rules differ from the requested update", inst.Name)
-	}
-	return *fenceOf(got), nil
-}
+// errNotFenced is a sandbox that does not hold the fence it is to have: a
+// policy written reads back as another, or one that had no fence refused the
+// write (refence).
+var errNotFenced = errors.New("the sandbox does not hold its fence")
 
-// setNetwork gives a sandbox the policy of a fence and ingress, where it
-// holds another (a fork holds its source's; a fresh sandbox, the fence alone,
-// and the hosts Archil adds for its mounts), and reads it back holding both:
-// the fence as asked, but for those hosts, and nothing else. It returns the policy read back.
-func (d *Driver) setNetwork(ctx context.Context, id string, fence *machine.Egress, off bool) (egressPolicy, error) {
+// setNetwork gives a running sandbox the policy of a fence (policy), or of none
+// with nil, and of its ingress, where it holds another (a fork holds its
+// source's), and reads it back holding both and nothing else, or fails with
+// errNotFenced. It returns the policy read back.
+func (d *Driver) setNetwork(ctx context.Context, id string, fence *egressPolicy, off bool) (egressPolicy, error) {
 	had, err := d.api.network(ctx, id)
 	if err != nil {
 		return had, err
 	}
-	return d.applyNetwork(ctx, id, had, wantPolicy(had, fence, off), fence, off)
-}
-
-func (d *Driver) applyNetwork(ctx context.Context, id string, had, want egressPolicy, fence *machine.Egress, off bool) (egressPolicy, error) {
-	if !samePolicy(had, want) {
+	if want := wantPolicy(had, fence, off); !samePolicy(had, want) {
 		if err := d.api.setNetwork(ctx, id, want); err != nil {
 			return had, err
 		}
@@ -261,13 +174,85 @@ func (d *Driver) applyNetwork(ctx context.Context, id string, had, want egressPo
 	if err != nil {
 		return got, err
 	}
-	if !sameFence(fenceOf(got), fence) {
-		return got, fmt.Errorf("fenced to %v, and Archil holds %v", fence, fenceOf(got))
+	held := !denies(got)
+	if fence != nil {
+		want, _ := fencedHost(*fence)
+		host, ok := fencedHost(got)
+		held = ok && host == want
 	}
-	if ingressOf(got) == off {
-		return got, fmt.Errorf("its ingress URL asked off is %t, and Archil holds it %t", off, !ingressOf(got))
+	if !held || ingressOf(got) == off {
+		return got, fmt.Errorf("%w: asked for %+v with ingress off %t, and it holds %+v", errNotFenced, fence.rules(), off, got.rules())
 	}
 	return got, nil
+}
+
+// target is the VM a fence names, of any pool of the account, which the
+// driver's key reaches, and its port hostname: machine.ErrNotFound where there
+// is none.
+func (d *Driver) target(ctx context.Context, to machine.EgressTo) (host string, err error) {
+	pool := *d
+	pool.pool = to.Pool
+	sb, err := pool.sandboxOf(ctx, machine.Instance{Name: to.Instance})
+	if isNotFound(err) {
+		return "", fmt.Errorf("archil: the VM to reach, %s: %w", to, machine.ErrNotFound)
+	}
+	if err != nil {
+		return "", fmt.Errorf("archil: the VM to reach, %s: %w", to, err)
+	}
+	if host, err = d.hostname(ctx, sb.ID); err != nil {
+		return "", fmt.Errorf("archil: the VM to reach, %s: %w", to, err)
+	}
+	return host, nil
+}
+
+// hostname is the hostname of a sandbox's service port, which lasts as long as
+// the sandbox. Archil gives it only with a port token, so one is minted, never
+// used, and revoked at once. One whose revoke fails expires in lookupLife.
+func (d *Driver) hostname(ctx context.Context, id string) (string, error) {
+	t, err := d.api.mintToken(ctx, id, guest.ServicePort, lookupLife)
+	if err != nil {
+		return "", fmt.Errorf("mint a port token: %w", err)
+	}
+	_ = d.api.revokeToken(context.WithoutCancel(ctx), id, t.ID)
+	if t.Hostname == "" {
+		return "", errors.New("a port token came with no hostname")
+	}
+	return t.Hostname, nil
+}
+
+// fenceOf is the fence a sandbox's labels ask for, to its target's hostname
+// now: one that allows nothing where the target is gone, and nil for a sandbox
+// that names none, which an older release may have fenced and is left as it is.
+func (d *Driver) fenceOf(ctx context.Context, sb sandbox) (*egressPolicy, error) {
+	to := sb.Labels[labelEgress]
+	if to == "" {
+		return nil, nil
+	}
+	host, err := d.target(ctx, machine.EgressTo{Pool: sb.Labels[labelEgressPool], Instance: to})
+	if err != nil && !errors.Is(err, machine.ErrNotFound) {
+		return nil, err
+	}
+	return policy(host), nil
+}
+
+// refence gives a running sandbox the fence its labels ask for (fenceOf),
+// where it holds another: a target made again under its name has a new
+// hostname. One left open, since a write failed on a sandbox no fence held, is
+// errNotFenced.
+func (d *Driver) refence(ctx context.Context, id string, fence *egressPolicy) error {
+	p, err := d.api.network(ctx, id)
+	if err != nil {
+		return err
+	}
+	want, _ := fencedHost(*fence)
+	if had, ok := fencedHost(p); ok && had == want {
+		return nil
+	}
+	_, err = d.setNetwork(ctx, id, fence, !ingressOf(p))
+	if err != nil && !denies(p) && !errors.Is(err, errNotFenced) {
+		return fmt.Errorf("%w, and its egress is open: %w", errNotFenced, err)
+	}
+	return err
 }
 
 // revokeTokens revokes every port token of a sandbox. A revoke that fails
@@ -325,9 +310,9 @@ func (*Driver) Listen(context.Context, machine.Instance) (string, error) {
 // Service mints a port token for guest.ServicePort, which lasts tokenLife,
 // and gives the port's hostname, which Archil gives only with a token and
 // which lasts across stop and start: the ingress URL, unless asked off, and
-// the pool URL either way, since Archil gives sandboxes no path to each
-// other. The token is the credential, never kept and never put in the guest.
-// A request without it is refused before the guest, and does not start a
+// the pool URL either way, which a VM fenced to this one is allowed, and
+// which the VM this one is fenced to reaches it back at. The token is the
+// credential, never kept and never put in the guest. A request without it is refused before the guest, and does not start a
 // stopped one.
 func (d *Driver) Service(ctx context.Context, inst machine.Instance) (machine.Service, error) {
 	sb, err := d.sandboxOf(ctx, inst)

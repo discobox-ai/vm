@@ -71,6 +71,11 @@ const (
 	labelInstance = "ai.discobox.vm.instance"
 	labelFrom     = "ai.discobox.vm.from"
 	labelReplaces = "ai.discobox.vm.replaces"
+	// labelEgress and labelEgressPool name the VM a fenced VM reaches, and
+	// its pool. The sandbox's network policy is the fence; it names a
+	// hostname, which says nothing of whose it is.
+	labelEgress     = "ai.discobox.vm.egress"
+	labelEgressPool = "ai.discobox.vm.egress-pool"
 )
 
 // labels are the labels of the sandbox of a VM spec makes. A pool and a VM
@@ -79,6 +84,9 @@ func (d *Driver) labels(spec machine.InstanceSpec) map[string]string {
 	labels := map[string]string{labelPool: d.pool, labelInstance: spec.Name, labelRootOnly: "true"}
 	if spec.From != nil {
 		labels[labelFrom] = spec.From.Name
+	}
+	if spec.Egress != nil {
+		labels[labelEgress], labels[labelEgressPool] = spec.Egress.Instance, spec.Egress.Pool
 	}
 	return labels
 }

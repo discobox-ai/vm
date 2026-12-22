@@ -23,6 +23,7 @@ var errorCodes = []struct {
 	{"unsupported", ErrUnsupported},
 	{"not-implemented", ErrNotImplemented},
 	{"no-key", ErrNoKey},
+	{"unauthorized", ErrUnauthorized},
 }
 
 // ErrorCode returns the wire code of the first machine sentinel err wraps,

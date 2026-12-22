@@ -14,8 +14,8 @@ each entering the guest's systemd.
    created from it runs.
 
 Status: rewritten on Daytona's v2 platform on Dec 5, 2026, where every Linux
-sandbox is a Firecracker VM: systemd runs as on archil, pause, the egress
-fence, and credentialed URLs are done. The conformance suite and
+sandbox is a Firecracker VM: systemd runs as on archil, and pause and
+credentialed URLs are done. A VM cannot be fenced to another. The conformance suite and
 `internal/e2e` pass against Daytona itself (Dec 5, 2026). See
 [pkg/machine/daytona/DESIGN.md](../../pkg/machine/daytona/DESIGN.md) for what
 it does, what was seen on Daytona, and what is not done, and the root
@@ -35,9 +35,7 @@ embeds the driver passes the same values in `machine.Config` instead (ADR
 | `DAYTONA_BASE_URL` | `--daytona-base-url` | no | Another API in place of Daytona's, for a test. It is sent the key. |
 
 `test:daytona` checks the key, the region, and the base before it runs,
-and `TestConformance` skips unless the key and the region are set. The
-base needs systemd: the suite's VM fenced to nothing can't install it, and
-Daytona's default image has none. A run of the whole suite takes
+and `TestConformance` skips unless the key and the region are set. A run of the whole suite takes
 tens of minutes: every create, commit, and destroy waits for Daytona's
 listing to catch up.
 
@@ -62,10 +60,8 @@ files; the driver calls it with a token minted for that sandbox, never with
 the key.
 
 Daytona pauses a running VM after 24 h, its plan's longest timeout; `start`
-resumes it. A fence is Daytona's network policy, enforced outside the VM:
-`--egress none`, or a list of names, wildcards, and IPv4 ranges. A fence that
-closes DNS is refused: Daytona's resolver answers the names a list allows. A
-VM's service is reached at a signed preview URL, which `url` gives: the URL
+resumes it. `--egress-to` is refused: a VM's URL changes each time it is
+asked for, so Daytona's network policy has no lasting host to allow. A VM's service is reached at a signed preview URL, which `url` gives: the URL
 itself holds the token and is the secret, in its hostname, and lasts an hour.
 No one URL can be revoked.
 

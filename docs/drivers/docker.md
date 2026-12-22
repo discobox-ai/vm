@@ -132,7 +132,7 @@ guests share it.
 | `Create` | create the container, with the settings above, named `dvm-<pool>--<name>`, with the VM's name as its hostname, labeled `ai.discobox.vm.instance` (the name), `.pool`, `.from` (the committed VM it came from, or empty), `.cpus`, and `.memory`, and `.committed` blank over its image's, publishing 7302/tcp on `127.0.0.1` at a port the daemon picks at each start. A name the daemon has is `ErrExists`, and so is one a committed VM took meanwhile, checked once the container is made. Cold only. With `Start` (ADR 26-11-23-458), the container is started as `Start` does, and removed where that fails. |
 | committed VM | a Docker image `disco-vm-vm:<pool>--<name>`, labeled `ai.discobox.vm.committed`, `.instance`, `.pool`, `.from`, `.cpus`, and `.memory` by the commit (`LABEL` changes, which also blank the volume labels the container carried). Its ID is the Docker image's, `sha256:...`, which is how the driver tells it from a container's bare hex ID; the seam reports no committed mark, which is the caller's to record (ADR 26-11-03-606). |
 | VM | `Instances` lists the pool's committed VMs' images and its containers; `Instance` inspects the committed VM's tag, then the container. A container whose name a committed VM holds is what a failed commit left, and is not listed. Containers and images from before ADR 26-11-03-606 are not read: a container whose `ai.discobox.vm.image` label names an image, which since then only a readying container (`base-<6 hex>`) carries, and the `disco-vm-layer:` and `disco-vm/` tags. Remove them with `docker`, a container's readied `disco-vm-layer:<pool>--base-*` image with it. |
-| `Service` | listen on `tcp:0.0.0.0:7302`; the ingress URL is `http://127.0.0.1:<published port>` while the container runs, and the pool URL `http://<the container's address on its network>:7302`, which another container dials. `Egress` is refused. |
+| `Service` | listen on `tcp:0.0.0.0:7302`; the ingress URL is `http://127.0.0.1:<published port>` while the container runs. There is no pool URL, and `Egress` is refused. |
 | `Boot`, `Start`, `Commit` of a committed VM | `ErrCommitted`: an image has no container to run. `Attach` and `Service` answer `ErrNotRunning`. |
 | `Boot`, `Start` | size the container (`docker update`: CPUs, and memory with no swap) and start it, or unpause one someone paused, then wait for the agent; a container that stops meanwhile (inspected every 2s) ends the wait. The daemon owns the container, so `Start` is `Boot`, but for a paused container, which `Start` unpauses and `Boot` refuses with `ErrPaused`. One unpaused whose agent does not answer is killed, as a container started is, and the error says it resumed and was stopped. |
 | `State` | inspect the container: one someone `docker pause`d is paused, one running is running, and stopped, gone, or committed is stopped. Reading it unpauses nothing. |
@@ -268,7 +268,7 @@ or container left behind.
 
 Since ADR 26-11-03-606 (2026-11-03, Docker 29.9.2, containerd snapshotter,
 Linux 7.1): `TestConformance` with `debian:trixie` as the configured base,
-every subtest but the fence's and the ports', which docker refuses (68 s);
+every subtest but the ports', which docker refuses (68 s);
 by hand, a VM created from a committed one booted and read its writes after
 the committed VM was removed, and its own Destroy removed the untagged
 image. Nothing was left on the daemon. ⬜ `internal/e2e`.
@@ -294,7 +294,7 @@ container were refused and its named volume remained attached.
   them to a command.
 - **No shared directories.** A bind mount would show the guest the host's
   owners, which it does not map; it needs an idmapped mount.
-- **No forward** (guest to host), no display.
+- **No path from the guest to the host**, no display.
 - **`/proc` virtualisation and a network namespace of the guest's own**, which
   would make the guest look more like a machine. Both are possible without
   `CAP_SYS_ADMIN`: an lxcfs-style FUSE `/proc`, and a network namespace the

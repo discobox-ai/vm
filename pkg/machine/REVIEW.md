@@ -4,13 +4,14 @@
   vsock stream the host half-closes, before the guest has read what came
   before, so every host-side conn of `pkg/machine/libkrun` overrides
   `CloseWrite`: a no-op on a caller's `Dial` (the guest never reads the
-  caller's EOF), a full close on a guest's forward (the guest reads EOF once
+  caller's EOF), a full close on a fenced guest's relay (the guest reads EOF once
   the far end is done). A new conn type there, or a splice that half-closes
   by another path, gets one of the two, never the default. A review found a
-  forward that kept its half open and hung a guest that read to EOF.
+  relay that kept its half open and hung a guest that read to EOF.
 - **Every guest port a caller reaches is known at boot** (ADR 26-11-03-247):
   `Machine.Dial` takes the agent's port and the service's
-  (`guest.DialablePort`), and a forward's ports are in the record. Widening
+  (`guest.DialablePort`), and a fenced guest's relay is one fixed port
+  (`guest.TargetPort`). Widening
   `DialablePort`, or dialing a booted machine past the seam's checks, passes
   every test on hcs, vz, and fake, whose hypervisors connect to any port at
   any time, and fails only on libkrun, which maps ports before its VM starts
@@ -20,7 +21,7 @@
   holding the machine (the shim, an install), or reaching an install's VM
   by its runtime ID (`gui --install`, which has no shim), dials
   `guest.DisplayPort` itself, and nothing adds it to `DialablePort`, which would hand a Windows
-  desktop and its input to every `disco-vm dial` and peer forward.
+  desktop and its input to every `disco-vm dial`.
 - **A check-then-write against the credential manager is not a claim.**
   CredRead then CredWrite lets two hcs windows take one loopback address,
   and one guest then gets the other's sign-in. A window claims its address
@@ -117,11 +118,10 @@
 - **A URL's reach that depends on the rest of the spec is refused in the
   driver's Create, and documented as conditional.** `Capabilities.URLs` is
   one value a scope, which `URLRequests.Check` reads alone; where a driver can
-  meet a strict request only with some networks or another URL's mode (boxd's
-  pool URL is its ingress one on no networks), its Create refuses the rest,
-  and the capability table and the driver's DESIGN.md say when. Why: the
-  engine passes such a request, so a reach stated as unconditional would
-  promise what the driver then refuses.
+  meet a strict request only with some other part of the spec, or another
+  URL's mode, its Create refuses the rest, and the capability table and the
+  driver's DESIGN.md say when. Why: the engine passes such a request, so a
+  reach stated as unconditional would promise what the driver then refuses.
 - **A URL or name built from a host path is exercised on Windows.** A
   Windows path starts with its drive and holds backslashes, so a
   `url.URL{Path: p}` of it does not parse back (`SocketURL` once made
@@ -170,12 +170,18 @@
   with a certificate the guest trusts, and refuses an address on 443 that its
   policy lets through on every other port (Dec 14, 2026). So `machinetest`'s
   `fenceScript` reads what the fence answers at an unrouted address first,
-  asks 853 and 22 too, and holds a fence only to what an unfenced guest
+  asks 853 and 22 too, and judges a fence only to what an unfenced guest
   reached.
 - **A fence probe's retry may forgive a lost answer, never a reach.** Two
   quiet asks after a reach passed a fence that took effect late, or leaked
   now and then, and a bare handshake under the fence's issuer passed a leak
   behind it (PR #348 review; `TestJudgeFence`).
+- **A fence that isn't exactly the driver's never reads as open, and never
+  names a target** (ADR 26-12-17-180 §7). A caller trusts `Instance.Egress`
+  to decide whether a VM is safe to hand out, so a driver compares the whole
+  of what the provider holds: the rule, the resolvers, the isolation, and the
+  label or network that names the target. A comparison that ignores one of
+  them reports a VM fenced to a target it can reach more than.
 - **A stand-in gets the narrow skip field for the check it can't run, never
   `HostGuest` for one case.** `HostGuest` skips every check a guest of its
   own would show, so setting it on boxd's fake for the fence probe made
