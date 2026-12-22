@@ -642,12 +642,14 @@ tasks:
   # HTTPS_PROXY is set, as in a discobox, every step up to the request sent is
   # the proxy's, and says nothing of Daytona's.
   probe:daytona:
-    desc: Measure whether Daytona's toolbox answers after boots and resumes (needs DAYTONA_API_KEY and DAYTONA_REGION; DISCO_VM_BASE runs systemd too)
+    desc: Measure whether Daytona's toolbox answers after boots and resumes (needs DAYTONA_API_KEY, DAYTONA_REGION, and DAYTONA_PROBE_OUT; DISCO_VM_BASE runs systemd too)
     preconditions:
       - sh: '[ -n "${DAYTONA_API_KEY}" ]'
         msg: set DAYTONA_API_KEY to a key of the Daytona account to run sandboxes in
       - sh: '[ -n "${DAYTONA_REGION}" ]'
         msg: set DAYTONA_REGION to the Daytona region to run sandboxes in, such as us
+      - sh: 'case "${DAYTONA_PROBE_OUT}" in /*|[A-Za-z]:*) ;; *) exit 1 ;; esac'
+        msg: set DAYTONA_PROBE_OUT to the absolute path of a file for the measurements, outside the repository, since it has sandbox IDs
     deps:
       - mod:download
     cmds:

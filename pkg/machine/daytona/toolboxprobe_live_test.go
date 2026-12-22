@@ -10,13 +10,18 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"net/http/httptrace"
 	"os"
+	"os/signal"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -31,17 +36,19 @@ import (
 // so a silent toolbox does not fail it.
 //
 // It needs DAYTONA_API_KEY and DAYTONA_REGION, as TestConformance does, and
-// removes what it makes. These are optional:
+// DAYTONA_PROBE_OUT, the absolute path of a file that every event is appended to
+// as a line of JSON. The file has the sandbox IDs, which a report to Daytona
+// needs, and the test's log leaves them out. The probe removes the sandboxes it
+// makes, after an interrupt too. These are optional:
 //
 //   - DISCO_VM_BASE is the image, which must have systemd. The probe then
 //     runs systemd in each sandbox, as the driver does.
 //   - DAYTONA_PROBE_SANDBOXES (2) sandboxes run at once.
 //   - DAYTONA_PROBE_CYCLES (1) is how many times each is stopped and started
 //     once, then paused and resumed three times.
-//   - DAYTONA_PROBE_LONG_PAUSE (none), such as 1h, pauses a sandbox that was
-//     silent to the end after a resume for that long, and resumes it again.
-//   - DAYTONA_PROBE_OUT is a file that every event is appended to as a line of
-//     JSON, sandbox IDs included. The test's log leaves the IDs out.
+//   - DAYTONA_PROBE_LONG_PAUSE (none), such as 1h, pauses a sandbox whose
+//     toolbox gave no good answer after a resume for that long, and resumes it
+//     again.
 //
 // Where HTTPS_PROXY is set, as in a discobox, the proxy makes the connection to
 // Daytona. Every step up to the request sent is then the proxy's, and says
@@ -61,14 +68,21 @@ func TestToolboxProbe(t *testing.T) {
 	if p.longPause, err = time.ParseDuration(probeEnv("DAYTONA_PROBE_LONG_PAUSE", "0s")); err != nil {
 		t.Fatal(err)
 	}
-	if name := os.Getenv("DAYTONA_PROBE_OUT"); name != "" {
-		f, err := os.OpenFile(name, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600) //nolint:gosec // G304: the file the developer named for this run
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = f.Close() })
-		p.out = f
+	// go test runs in the package's directory, where a relative path would put
+	// sandbox IDs in the repository.
+	name := os.Getenv("DAYTONA_PROBE_OUT")
+	if name == "" {
+		t.Skip("set DAYTONA_PROBE_OUT to the absolute path of a file for the measurements to probe toolboxes on Daytona")
 	}
+	if !filepath.IsAbs(name) {
+		t.Fatalf("set DAYTONA_PROBE_OUT to the absolute path of a file for the measurements, not %q", name)
+	}
+	f, err := os.OpenFile(name, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600) //nolint:gosec // G304: the file the developer named for this run
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = f.Close() })
+	p.out = f
 	sandboxes, err := strconv.Atoi(probeEnv("DAYTONA_PROBE_SANDBOXES", "2"))
 	if err != nil {
 		t.Fatal(err)
@@ -77,7 +91,9 @@ func TestToolboxProbe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p.run(t, sandboxes, cycles)
+	ctx, stop := signal.NotifyContext(t.Context(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	p.run(ctx, t, sandboxes, cycles)
 }
 
 // TestToolboxProbeOnTheFake checks what the probe reports of a toolbox that
@@ -102,10 +118,10 @@ func TestToolboxProbeOnTheFake(t *testing.T) {
 			var out bytes.Buffer
 			p := &toolboxProbe{
 				base: f.srv.URL, key: fakeKey, region: "us-east", out: &out,
-				schedule: []time.Duration{0, 20 * time.Millisecond, 60 * time.Millisecond},
+				schedule: []time.Duration{0, time.Second, time.Second + 50*time.Millisecond},
 				control:  tc.control, tail: tc.tail, poll: 5 * time.Millisecond,
 			}
-			p.run(t, 1, 0)
+			p.run(t.Context(), t, 1, 0)
 			if got := p.counts["boot"][tc.want]; got != 1 {
 				t.Fatalf("counts %v, want one boot counted %q", p.counts, tc.want)
 			}
@@ -151,6 +167,7 @@ func TestToolboxProbeVerdict(t *testing.T) {
 	refused := func(call string, n int) probeTry {
 		return probeTry{Call: call, N: n, Status: http.StatusUnauthorized, Error: "unauthorized"}
 	}
+	late := func(y probeTry) probeTry { y.AfterMS = 1000; return y }
 	for _, tc := range []struct {
 		name  string
 		tries []probeTry
@@ -165,13 +182,143 @@ func TestToolboxProbeVerdict(t *testing.T) {
 		{"no exec answered after the first try's was lost", []probeTry{ok("list", 0, time.Second), silent("exec", 0)}, verdictHalf},
 		{"every list answered and no exec", []probeTry{ok("list", 0, time.Second), silent("exec", 0), ok("list", 1, time.Second), silent("exec", 1)}, verdictHalf},
 		{"error statuses", []probeTry{refused("list", 0), refused("exec", 0)}, verdictRefused},
-		{"a new token alone answered", []probeTry{silent("list", 0), silent("exec", 0), ok("new-token", 3, time.Second)}, verdictRefused},
+		{"a new token alone answered", []probeTry{silent("list", 0), silent("exec", 0), ok("new-token", 3, time.Second)}, verdictToken},
 		{"a body cut short", []probeTry{{Call: "list", Status: http.StatusOK, Error: "unexpected EOF"}}, verdictRefused},
+		{"a first try after the second's time", []probeTry{late(ok("list", 0, time.Second)), late(ok("exec", 0, time.Second))}, verdictDelayed},
+		{"a late first try lost", []probeTry{late(silent("list", 0)), late(silent("exec", 0)), ok("list", 1, time.Second), ok("exec", 1, time.Second)}, verdictLater},
 		{"controls alone answered", []probeTry{silent("list", 0), silent("exec", 0), refused("wrong-token", 3)}, verdictNever},
 	} {
-		if got := verdict(tc.tries); got != tc.want {
+		if got := verdict(tc.tries, time.Second); got != tc.want {
 			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
 		}
+	}
+}
+
+// probeFake is a probe of the fake Daytona with short waits.
+func probeFake(f *fakeAPI) *toolboxProbe {
+	return &toolboxProbe{
+		base: f.srv.URL, key: fakeKey, region: "us-east", out: io.Discard,
+		schedule: []time.Duration{0}, control: time.Minute, tail: 2 * time.Second, poll: 5 * time.Millisecond,
+	}
+}
+
+// noneLeft fails the test for a sandbox the fake still has.
+func noneLeft(t *testing.T, f *fakeAPI) {
+	t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.sandboxes) == 0 {
+		t.Error("no sandbox was made")
+	}
+	for _, s := range f.sandboxes {
+		if s.status != statusDeleted {
+			t.Errorf("sandbox %s (%s) was left behind", s.name, s.status)
+		}
+	}
+}
+
+// TestToolboxProbeCyclesOnTheFake checks the stops, starts, pauses, and resumes,
+// and what follows a toolbox that is silent or refuses after a resume, or goes
+// silent once its tries are done.
+func TestToolboxProbeCyclesOnTheFake(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the fake Daytona's guests run on the host, and Daytona's guests are linux")
+	}
+	boots := map[string]int{verdictFirst: 2}
+	for _, tc := range []struct {
+		name string
+		set  func(*fakeAPI)
+		want map[string]map[string]int
+	}{
+		{"answers", func(*fakeAPI) {}, map[string]map[string]int{"boot": boots, "resume": {verdictFirst: 3}}},
+		{"silent after a resume", func(f *fakeAPI) { f.deafResumes = 1 }, map[string]map[string]int{
+			"boot": boots, "resume": {verdictNever: 1}, "long-pause resume": {verdictFirst: 1},
+		}},
+		{"a gateway's error after a resume", func(f *fakeAPI) { f.deafResumes, f.deafStatus = 1, http.StatusGatewayTimeout }, map[string]map[string]int{
+			"boot": boots, "resume": {verdictRefused: 1}, "long-pause resume": {verdictFirst: 1},
+		}},
+		// The third exec starts the process for the resumes to keep, after one
+		// for each boot.
+		{"silent once the tries are done", func(f *fakeAPI) { f.deafAtExec = 3 }, map[string]map[string]int{
+			"boot": boots, "unanswered at prepare": {verdictNever: 1},
+		}},
+		{"a gateway's error once the tries are done", func(f *fakeAPI) { f.deafAtExec, f.deafStatus = 3, http.StatusGatewayTimeout }, map[string]map[string]int{
+			"boot": boots, "unanswered at prepare": {verdictRefused: 1},
+		}},
+		{"a power call that fails", func(f *fakeAPI) { f.failPower = 3 }, map[string]map[string]int{"boot": boots, "resume": {verdictFirst: 3}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeAPI(t, t.TempDir())
+			tc.set(f)
+			p := probeFake(f)
+			p.longPause, p.callLimit = 10*time.Millisecond, 2*time.Second
+			p.run(t.Context(), t, 1, 1)
+			if !maps.EqualFunc(p.counts, tc.want, maps.Equal) {
+				t.Errorf("counts %v, want %v", p.counts, tc.want)
+			}
+			noneLeft(t, f)
+		})
+	}
+}
+
+// TestToolboxProbeSeesAHungResume checks that a start or a resume Daytona
+// carried out, and never answered, does not hold back the first try.
+func TestToolboxProbeSeesAHungResume(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the fake Daytona's guests run on the host, and Daytona's guests are linux")
+	}
+	f := newFakeAPI(t, t.TempDir())
+	f.hangPower = true
+	p := probeFake(f)
+	p.run(t.Context(), t, 1, 1)
+	if got := p.counts["resume"][verdictFirst]; got != 3 {
+		t.Errorf("counts %v, want three resumes counted %q", p.counts, verdictFirst)
+	}
+	if gap := p.delays["resume"][1]; gap >= readyAttempt.Milliseconds()/2 {
+		t.Errorf("the clock started up to %d ms after a resume", gap)
+	}
+	noneLeft(t, f)
+}
+
+// TestToolboxProbeInterrupted checks that an interrupt leaves no sandbox: one
+// being watched, and one whose create was under way.
+func TestToolboxProbeInterrupted(t *testing.T) {
+	for _, at := range []string{"/processes", "/sandboxes"} {
+		t.Run(at, func(t *testing.T) {
+			f := newFakeAPI(t, t.TempDir())
+			f.deafStarts = 1
+			p := probeFake(f)
+			p.tail = time.Minute
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			f.mu.Lock()
+			f.onRequest = func(r *http.Request) {
+				if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, at) {
+					cancel()
+				}
+			}
+			f.mu.Unlock()
+			p.run(ctx, t, 1, 0)
+			noneLeft(t, f)
+		})
+	}
+}
+
+// TestToolboxProbeFollowsNoRedirect checks that the client records a redirect
+// and sends its token nowhere else.
+func TestToolboxProbeFollowsNoRedirect(t *testing.T) {
+	var followed atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/elsewhere" {
+			followed.Store(true)
+			return
+		}
+		http.Redirect(w, r, "/elsewhere", http.StatusFound)
+	}))
+	defer srv.Close()
+	y := (&toolboxProbe{}).do(t.Context(), "exec", http.MethodPost, srv.URL, "token", struct{}{})
+	if followed.Load() || y.Status != http.StatusFound || y.answered() {
+		t.Errorf("followed %v: %+v", followed.Load(), y)
 	}
 }
 
@@ -191,6 +338,9 @@ type toolboxProbe struct {
 	schedule                 []time.Duration
 	control, tail, longPause time.Duration
 	poll                     time.Duration
+	// callLimit bounds the calls to a toolbox that are not on the schedule.
+	// Zero is callTimeout.
+	callLimit time.Duration
 
 	// refused counts the calls to Daytona's own API answered 401.
 	refused atomic.Int64
@@ -198,8 +348,13 @@ type toolboxProbe struct {
 	mu  sync.Mutex
 	out io.Writer
 	// counts are the transitions, by what they were (boot, resume,
-	// long-pause resume) and by their verdict.
+	// long-pause resume) and by their verdict. A call off the schedule with no
+	// good answer, and the watch after it, count as "unanswered at" its name.
 	counts map[string]map[string]int
+	// delays are, by transition, the longest a first try started after the
+	// sandbox was seen running, and the longest gap_ms. An "unanswered at"
+	// has the time its call was open for the gap_ms (probeRunning).
+	delays map[string][2]int64
 }
 
 // The verdicts on a toolbox after a boot or a resume. A call is answered by a
@@ -218,11 +373,16 @@ const (
 	// silent toolbox (verdictRefused), so a 502 or a 504 there may be a silence
 	// that ended.
 	verdictErrors = "answered after errors"
+	// verdictDelayed: both were answered, but one started no sooner than the
+	// second try was due, so a silence before it would not show.
+	verdictDelayed = "answered a first try that started late"
 	// verdictHalf: the process list was answered and no exec was, or the other
 	// way round.
 	verdictHalf = "answered one kind of call only"
-	// verdictRefused: no call was answered, and something still came back: an
-	// error status, or an answer to a call with a new token. A gateway or a
+	// verdictToken: no call was answered but one with a new token.
+	verdictToken = "answered a new token only"
+	// verdictRefused: no call was answered, one with a new token neither, and
+	// an error status or a cut body came back. A gateway or a
 	// proxy can send an error status (a 502 or a 504) for a silent toolbox, so
 	// read the error's text in the output before calling it answered.
 	verdictRefused = "answered with errors only"
@@ -234,13 +394,14 @@ const (
 )
 
 // verdict judges the calls to one toolbox by their place in the schedule, the
-// process list and the exec each by itself.
-func verdict(tries []probeTry) string {
-	var late, silent, refused, back bool
+// process list and the exec each by itself. second is when the second try was
+// due, and zero where there is none.
+func verdict(tries []probeTry, second time.Duration) string {
+	var late, delayed, silent, refused, back, token bool
 	answered := map[string]bool{}
 	for _, y := range tries {
 		if !y.main() {
-			back = back || y.Call == "new-token" && y.answered()
+			token = token || y.Call == "new-token" && y.answered()
 			continue
 		}
 		back = back || y.Status != 0
@@ -248,6 +409,7 @@ func verdict(tries []probeTry) string {
 		if y.N > 0 {
 			continue
 		}
+		delayed = delayed || second > 0 && y.AfterMS >= second.Milliseconds()
 		switch {
 		case y.answered():
 			late = late || y.EndMS >= readyAttempt.Milliseconds()
@@ -258,6 +420,8 @@ func verdict(tries []probeTry) string {
 		}
 	}
 	switch list, exec := answered["list"], answered["exec"]; {
+	case !list && !exec && token:
+		return verdictToken
 	case !list && !exec && back:
 		return verdictRefused
 	case !list && !exec:
@@ -268,6 +432,8 @@ func verdict(tries []probeTry) string {
 		return verdictLater
 	case refused:
 		return verdictErrors
+	case delayed:
+		return verdictDelayed
 	case late:
 		return verdictLate
 	}
@@ -276,8 +442,12 @@ func verdict(tries []probeTry) string {
 
 // usable reports a verdict on a toolbox that lists processes and runs them.
 func usable(v string) bool {
-	return v == verdictFirst || v == verdictLate || v == verdictLater || v == verdictErrors
+	return v == verdictFirst || v == verdictLate || v == verdictDelayed || v == verdictLater || v == verdictErrors
 }
+
+// maybeDeaf reports a verdict on a toolbox that gave no good answer to any
+// call, so it may be deaf: an error status may be a gateway's.
+func maybeDeaf(v string) bool { return v == verdictNever || v == verdictRefused }
 
 // probeRunning is how the probe learned that a sandbox runs. The clock that
 // tries are timed by starts when the read that said so returned.
@@ -285,7 +455,8 @@ type probeRunning struct {
 	// ReadMS is how long that read took, and GapMS how long before the clock
 	// started the last read that said otherwise had returned. SawOther is
 	// false where no read said otherwise, and GapMS is then from the request
-	// that had the sandbox run.
+	// that had the sandbox run. For an "unanswered at", which nothing
+	// started, it is from the start of the call that got no good answer.
 	ReadMS   int64 `json:"read_ms"`
 	GapMS    int64 `json:"gap_ms"`
 	SawOther bool  `json:"saw_other"`
@@ -459,6 +630,10 @@ func (p *toolboxProbe) do(ctx context.Context, name, method, u, bearer string, i
 	client := &http.Client{Transport: &http.Transport{
 		Proxy: http.ProxyFromEnvironment, DisableKeepAlives: true,
 		TLSNextProto: map[string]func(string, *tls.Conn) http.RoundTripper{},
+	}, CheckRedirect: func(*http.Request, []*http.Request) error {
+		// A redirect is recorded as the status it is. The driver follows none
+		// either (refuseRedirect), so its credentials go nowhere else.
+		return http.ErrUseLastResponse
 	}}
 	resp, err := client.Do(req)
 	var status int
@@ -596,11 +771,13 @@ func (p *toolboxProbe) mintUntil(ctx context.Context, sb *probeSandbox) (string,
 //
 // The token is minted beside the reads that wait for the sandbox to run, so the
 // first try goes out as soon as Daytona reads it running, where Daytona mints
-// one before that. since is when the sandbox was asked to run.
+// one before that. since is when the sandbox was asked to run, or when the call
+// that got no good answer began (ask).
 func (p *toolboxProbe) observe(ctx context.Context, t *testing.T, sb *probeSandbox, transition string, since time.Time) (v string, err error) {
 	t.Helper()
 	sb.n++
 	var tries []probeTry
+	var how probeRunning
 	v = verdictUnseen
 	defer func() {
 		layers := map[string]int{}
@@ -617,6 +794,17 @@ func (p *toolboxProbe) observe(ctx context.Context, t *testing.T, sb *probeSandb
 			p.counts[transition] = map[string]int{}
 		}
 		p.counts[transition][v]++
+		if p.delays == nil {
+			p.delays = map[string][2]int64{}
+		}
+		worst := p.delays[transition]
+		for _, y := range tries {
+			if y.main() && y.N == 0 {
+				worst[0] = max(worst[0], y.AfterMS)
+			}
+		}
+		worst[1] = max(worst[1], how.GapMS)
+		p.delays[transition] = worst
 		p.mu.Unlock()
 		p.event(t, sb, transition, fmt.Sprintf("%s; calls not answered: %v", v, layers), nil)
 	}()
@@ -630,8 +818,7 @@ func (p *toolboxProbe) observe(ctx context.Context, t *testing.T, sb *probeSandb
 		defer close(minted)
 		token, mintErr = p.mintUntil(minting, sb)
 	}()
-	how, err := p.until(ctx, sb, statusRunning, since)
-	if err != nil {
+	if how, err = p.until(ctx, sb, statusRunning, since); err != nil {
 		cancelMint()
 		<-minted
 		return v, err
@@ -743,7 +930,35 @@ func (p *toolboxProbe) observe(ctx context.Context, t *testing.T, sb *probeSandb
 	if err := parent.Err(); err != nil {
 		return v, err // cut short, so it says nothing of the toolbox
 	}
-	return verdict(tries), nil
+	var second time.Duration
+	if len(p.schedule) > 1 {
+		second = p.schedule[1]
+	}
+	return verdict(tries, second), nil
+}
+
+// ask makes a call to the toolbox that is not on the schedule, and records it.
+// One with no good answer is watched on the schedule before anything else
+// changes the sandbox, and counted apart, since even an error status may be a
+// gateway's for a silent toolbox. v is then its verdict.
+func (p *toolboxProbe) ask(ctx context.Context, t *testing.T, sb *probeSandbox, name, method, path string, in any) (y probeTry, v string, err error) {
+	t.Helper()
+	limit := p.callLimit
+	if limit == 0 {
+		limit = callTimeout
+	}
+	call, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	began := time.Now()
+	y = p.do(call, name, method, sb.toolbox+"/"+sb.id+"/processes"+path, sb.token, in)
+	p.event(t, sb, name, "", &y)
+	if ctx.Err() != nil {
+		return y, "", ctx.Err()
+	}
+	if !y.answered() {
+		v, err = p.observe(ctx, t, sb, "unanswered at "+name, began)
+	}
+	return y, v, err
 }
 
 // prepare starts systemd, where the probe was given a base, and a process for
@@ -751,14 +966,15 @@ func (p *toolboxProbe) observe(ctx context.Context, t *testing.T, sb *probeSandb
 func (p *toolboxProbe) prepare(ctx context.Context, t *testing.T, sb *probeSandbox) error {
 	t.Helper()
 	start := func(req startRequest) (string, error) {
-		ctx, cancel := context.WithTimeout(ctx, callTimeout)
-		defer cancel()
-		y := p.do(ctx, "prepare", http.MethodPost, sb.toolbox+"/"+sb.id+"/processes", sb.token, req)
-		var info processInfo
-		if !y.answered() {
-			return "", errors.New(y.Error)
+		y, _, err := p.ask(ctx, t, sb, "prepare", http.MethodPost, "", req)
+		if err != nil {
+			return "", err
 		}
-		err := json.Unmarshal(y.body, &info)
+		if !y.answered() {
+			return "", fmt.Errorf("%w: %s", errNotAnswered, y.Error)
+		}
+		var info processInfo
+		err = json.Unmarshal(y.body, &info)
 		return info.ID, err
 	}
 	if p.image != "" {
@@ -771,22 +987,38 @@ func (p *toolboxProbe) prepare(ctx context.Context, t *testing.T, sb *probeSandb
 	return err
 }
 
-// sleeperNote says whether the process from before a resume still runs.
-func (p *toolboxProbe) sleeperNote(ctx context.Context, t *testing.T, sb *probeSandbox, transition string) {
+// errNotAnswered is a call of prepare's that the toolbox gave no 2xx.
+var errNotAnswered = errors.New("the toolbox did not answer")
+
+// checkSleeper notes whether the process from before a resume still runs. v is
+// the toolbox's verdict where it was silent to that.
+func (p *toolboxProbe) checkSleeper(ctx context.Context, t *testing.T, sb *probeSandbox, transition string) (v string, err error) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(ctx, callTimeout)
-	defer cancel()
-	y := p.do(ctx, "sleeper", http.MethodGet, sb.toolbox+"/"+sb.id+"/processes/"+sb.sleeper, sb.token, nil)
+	y, v, err := p.ask(ctx, t, sb, "sleeper", http.MethodGet, "/"+sb.sleeper, nil)
 	var info processInfo
 	_ = json.Unmarshal(y.body, &info)
 	p.event(t, sb, transition, fmt.Sprintf("the process from before the pause: state %q, HTTP %d", info.State, y.Status), nil)
+	return v, err
+}
+
+// reached reports whether a sandbox of a status is where a power action takes
+// it, or on its way.
+func reached(action, status string) bool {
+	switch action {
+	case "stop":
+		return status == statusStopping || status == statusStopped
+	case "pause":
+		return status == statusPausing || status == statusPaused
+	}
+	return status == statusRunning || starting[status] // start and resume
 }
 
 // move asks Daytona for a change of the sandbox's power, waits for it where
-// status names one to wait for, and says when it asked.
+// status names one to wait for, and says when it first asked. A call that
+// fails is made again unless the sandbox reads as changed all the same.
 func (p *toolboxProbe) move(ctx context.Context, sb *probeSandbox, action, status string) (time.Time, error) {
 	asked := time.Now()
-	if err := p.api(ctx, http.MethodPost, "/sandboxes/"+sb.id+"/"+action, nil, nil); err != nil {
+	if err := p.again(ctx, func(try context.Context) error { return p.power(ctx, try, sb, action) }); err != nil {
 		return asked, err
 	}
 	if status == "" {
@@ -794,6 +1026,38 @@ func (p *toolboxProbe) move(ctx context.Context, sb *probeSandbox, action, statu
 	}
 	_, err := p.until(ctx, sb, status, asked)
 	return asked, err
+}
+
+// power makes one power call, bounded by try. The sandbox is read beside a call
+// that takes long, and once more after one that fails: one carried out and not
+// answered must not hold back the first try.
+func (p *toolboxProbe) power(ctx, try context.Context, sb *probeSandbox, action string) error {
+	call, cancel := context.WithCancel(try)
+	answer := make(chan error, 1)
+	go func() { answer <- p.api(call, http.MethodPost, "/sandboxes/"+sb.id+"/"+action, nil, nil) }()
+	done := func() bool {
+		// A call that failed may have used up try, so the read has its own time.
+		read, cancel := context.WithTimeout(ctx, readyAttempt)
+		defer cancel()
+		var got sandbox
+		return p.api(read, http.MethodGet, "/sandboxes/"+sb.id, nil, &got) == nil && reached(action, got.Status)
+	}
+	for {
+		select {
+		case err := <-answer:
+			cancel()
+			if err == nil || done() {
+				return nil
+			}
+			return err
+		case <-time.After(time.Second):
+			if done() {
+				cancel()
+				<-answer
+				return nil
+			}
+		}
+	}
 }
 
 // pullImage has Daytona pull the base, or replay the driver's pull of it.
@@ -824,9 +1088,10 @@ func (p *toolboxProbe) pullImage(ctx context.Context) (string, error) {
 	}
 }
 
-func (p *toolboxProbe) run(t *testing.T, sandboxes, cycles int) {
+// run probes that many sandboxes at once. An end of ctx, such as an interrupt,
+// cuts it short, and is no failure: it still removes the sandboxes.
+func (p *toolboxProbe) run(ctx context.Context, t *testing.T, sandboxes, cycles int) {
 	t.Helper()
-	ctx := t.Context()
 	if deadline, ok := t.Deadline(); ok {
 		// Time is left to remove the sandboxes in.
 		var cancel context.CancelFunc
@@ -843,7 +1108,11 @@ func (p *toolboxProbe) run(t *testing.T, sandboxes, cycles int) {
 	var wg sync.WaitGroup
 	for i := range sandboxes {
 		wg.Go(func() {
-			if err := p.sandbox(ctx, t, i, imageName, cycles); err != nil {
+			err := p.sandbox(ctx, t, i, imageName, cycles)
+			switch {
+			case err != nil && ctx.Err() != nil:
+				t.Logf("sandbox %d: cut short: %v", i, err)
+			case err != nil:
 				t.Errorf("sandbox %d: %v", i, err)
 			}
 		})
@@ -860,7 +1129,12 @@ func (p *toolboxProbe) run(t *testing.T, sandboxes, cycles int) {
 		for _, n := range c {
 			all += n
 		}
-		t.Logf("%s: %d in all: %v", transition, all, c)
+		worst := p.delays[transition]
+		gap := "the clock started late by at most"
+		if strings.HasPrefix(transition, "unanswered at") {
+			gap = "the call before was open for"
+		}
+		t.Logf("%s: %d in all: %v; the latest first try started %d ms after the clock did, and %s %d ms (gap_ms)", transition, all, c, worst[0], gap, worst[1])
 	}
 }
 
@@ -938,14 +1212,32 @@ func (p *toolboxProbe) sandbox(ctx context.Context, t *testing.T, worker int, im
 	}
 	// A create whose answer is lost may have made the sandbox. Asked again by
 	// its key, Daytona answers the one it made.
-	asked := time.Now()
-	if err := p.again(ctx, func(ctx context.Context) error {
+	asking := false
+	create := func(ctx context.Context) error {
+		if err := ctx.Err(); err != nil {
+			return err // never sent, so there is nothing to remove
+		}
+		asking = true
 		var made createAnswer
 		err := p.api(ctx, http.MethodPost, "/sandboxes", body, &made)
 		sb.id = made.ID
 		return err
-	}); err != nil {
-		return fmt.Errorf("create %s, which may exist all the same: %w", sb.name, err)
+	}
+	asked := time.Now()
+	if err := p.again(ctx, create); err != nil {
+		if ctx.Err() == nil {
+			return fmt.Errorf("create %s, which may exist all the same: %w", sb.name, err)
+		}
+		if !asking {
+			return err
+		}
+		// Cut short, so it is asked once more, only to learn what to remove.
+		last, cancel := context.WithTimeout(context.WithoutCancel(ctx), readyAttempt)
+		defer cancel()
+		if rerr := create(last); rerr != nil {
+			t.Errorf("sandbox %s may be left behind, delete it: %v", sb.name, rerr)
+			return err
+		}
 	}
 	defer func() {
 		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 90*time.Second)
@@ -955,45 +1247,63 @@ func (p *toolboxProbe) sandbox(ctx context.Context, t *testing.T, worker int, im
 		}
 	}()
 	if _, err := p.observe(ctx, t, sb, "boot", asked); err != nil {
-		return err
+		if ctx.Err() != nil {
+			return err
+		}
+		t.Errorf("sandbox %d: the first boot: %v", worker, sb.hidden(err))
 	}
-	for range cycles {
-		if _, err := p.move(ctx, sb, "stop", statusStopped); err != nil {
-			return err
-		}
-		asked, err := p.move(ctx, sb, "start", "")
-		if err != nil {
-			return err
-		}
-		v, err := p.observe(ctx, t, sb, "boot", asked)
-		if err != nil {
-			return err
-		}
-		if !usable(v) {
-			continue // nothing runs in it for a resume to keep
-		}
-		if err := p.prepare(ctx, t, sb); err != nil {
-			return fmt.Errorf("prepare: %w", err)
-		}
-		for range 3 {
-			if v, err = p.resume(ctx, t, sb, "resume", 0); err != nil {
+	for n := range cycles {
+		// A cycle that fails does not end the ones after it.
+		if err := p.cycle(ctx, t, sb); err != nil {
+			if ctx.Err() != nil {
 				return err
 			}
-			if usable(v) {
-				continue
-			}
-			if v == verdictNever && p.longPause > 0 {
-				if _, err := p.resume(ctx, t, sb, "long-pause resume", p.longPause); err != nil {
-					return err
-				}
-			}
-			break
+			t.Errorf("sandbox %d: cycle %d was cut short: %v", worker, n+1, sb.hidden(err))
 		}
 	}
 	return nil
 }
 
-// resume pauses the sandbox, holds it so, resumes it, and watches it.
+// cycle stops and starts the sandbox, then pauses and resumes it three times.
+func (p *toolboxProbe) cycle(ctx context.Context, t *testing.T, sb *probeSandbox) error {
+	t.Helper()
+	if _, err := p.move(ctx, sb, "stop", statusStopped); err != nil {
+		return err
+	}
+	asked, err := p.move(ctx, sb, "start", "")
+	if err != nil {
+		return err
+	}
+	v, err := p.observe(ctx, t, sb, "boot", asked)
+	if err != nil {
+		return err
+	}
+	if !usable(v) {
+		return nil // nothing runs in it for a resume to keep
+	}
+	if err := p.prepare(ctx, t, sb); errors.Is(err, errNotAnswered) {
+		p.event(t, sb, "boot", "no process for a resume to keep: "+err.Error(), nil)
+		return nil
+	} else if err != nil {
+		return fmt.Errorf("prepare: %w", err)
+	}
+	for range 3 {
+		if v, err = p.resume(ctx, t, sb, "resume", 0); err != nil {
+			return err
+		}
+		if usable(v) {
+			continue
+		}
+		if maybeDeaf(v) && p.longPause > 0 {
+			_, err = p.resume(ctx, t, sb, "long-pause resume", p.longPause)
+		}
+		return err
+	}
+	return nil
+}
+
+// resume pauses the sandbox, holds it so, resumes it, and watches it. Its
+// verdict is the last one on the toolbox.
 func (p *toolboxProbe) resume(ctx context.Context, t *testing.T, sb *probeSandbox, transition string, hold time.Duration) (string, error) {
 	t.Helper()
 	if _, err := p.move(ctx, sb, "pause", statusPaused); err != nil {
@@ -1009,8 +1319,12 @@ func (p *toolboxProbe) resume(ctx context.Context, t *testing.T, sb *probeSandbo
 		return verdictUnseen, err
 	}
 	v, err := p.observe(ctx, t, sb, transition, asked)
-	if usable(v) {
-		p.sleeperNote(ctx, t, sb, transition)
+	if err != nil || !usable(v) {
+		return v, err
 	}
-	return v, err
+	// One that goes silent after its tries has the later verdict.
+	if later, err := p.checkSleeper(ctx, t, sb, transition); err != nil || later != "" {
+		return later, err
+	}
+	return v, nil
 }

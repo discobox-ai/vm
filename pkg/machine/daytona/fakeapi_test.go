@@ -16,6 +16,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -69,6 +70,24 @@ type fakeAPI struct {
 	// (a create's run included) hang every call until the sandbox is
 	// restarted, as one started fork in eight was seen to.
 	deafStarts int
+	// deafResumes does the same for that many resumes. A resume after them
+	// answers again, which Daytona was not seen to do (DESIGN.md), so a test
+	// can tell what follows it.
+	// Where deafStatus is set, a deaf toolbox's calls get that status, as
+	// from a gateway, and do not hang.
+	deafResumes int
+	deafStatus  int
+	// deafAtExec makes a toolbox deaf at that start of a process, counted
+	// from 1 across the fake's sandboxes.
+	deafAtExec int
+	// failPower fails that many stops, starts, pauses, and resumes with a
+	// 502, every other one after it was carried out.
+	failPower int
+	// hangPower holds the answer to each start and resume, carried out, until
+	// its client gives it up.
+	hangPower bool
+	// onRequest is told of each request before it is served.
+	onRequest func(*http.Request)
 	// restarts counts the sandbox restarts asked for.
 	restarts int
 	// refuseRenew answers every lifecycle change 503.
@@ -179,8 +198,10 @@ type fakeSandbox struct {
 	// systemd is the sandbox's systemdProcess while it runs.
 	systemd *fakeProc
 	// deaf is set while the sandbox's toolbox hangs every call.
-	deaf      bool
-	lifecycle lifecycle
+	deaf bool
+	// deafResumed is set where a resume made it deaf (deafResumes).
+	deafResumed bool
+	lifecycle   lifecycle
 }
 
 type fakeImage struct{ id, name, ref string }
@@ -305,18 +326,41 @@ func newFakeAPI(t *testing.T, dir string) *fakeAPI {
 	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		f.requests = append(f.requests, fakeRequest{host: r.Host, path: r.URL.Path, auth: r.Header.Get("Authorization")})
+		onRequest, deafStatus := f.onRequest, f.deafStatus
 		f.mu.Unlock()
+		if onRequest != nil {
+			onRequest(r)
+		}
 		if !f.authorized(r) {
 			fail(w, http.StatusUnauthorized, "UNAUTHORIZED", "missing or invalid authentication")
 			return
 		}
 		if f.deafToolbox(r) {
+			if deafStatus != 0 {
+				fail(w, deafStatus, "", "the gateway got no answer")
+				return
+			}
 			// The call hangs until its client gives it up, or the fake
 			// closes.
 			select {
 			case <-r.Context().Done():
 			case <-f.closing:
 			}
+			return
+		}
+		if action := path.Base(r.URL.Path); f.hangPower && (action == "start" || action == "resume") {
+			mux.ServeHTTP(httptest.NewRecorder(), r)
+			select {
+			case <-r.Context().Done():
+			case <-f.closing:
+			}
+			return
+		}
+		if failed, done := f.powerFails(r); failed {
+			if done {
+				mux.ServeHTTP(httptest.NewRecorder(), r)
+			}
+			fail(w, http.StatusBadGateway, "", "the gateway failed")
 			return
 		}
 		mux.ServeHTTP(w, r)
@@ -357,6 +401,22 @@ func (f *fakeAPI) authorized(r *http.Request) bool {
 	})
 }
 
+// powerFails reports whether r is one of the power calls failPower fails, and
+// whether it is carried out all the same.
+func (f *fakeAPI) powerFails(r *http.Request) (failed, done bool) {
+	action := path.Base(r.URL.Path)
+	if r.Method != http.MethodPost || !slices.Contains([]string{"stop", "start", "pause", "resume"}, action) {
+		return false, false
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.failPower <= 0 {
+		return false, false
+	}
+	f.failPower--
+	return true, f.failPower%2 == 1
+}
+
 // deafToolbox reports whether r is a call to a deaf sandbox's toolbox.
 func (f *fakeAPI) deafToolbox(r *http.Request) bool {
 	rest, ok := strings.CutPrefix(r.URL.Path, "/toolbox/")
@@ -368,6 +428,10 @@ func (f *fakeAPI) deafToolbox(r *http.Request) bool {
 	defer f.mu.Unlock()
 	for _, s := range f.sandboxes {
 		if s.id == id {
+			if f.deafAtExec > 0 && r.Method == http.MethodPost && strings.HasSuffix(rest, "/processes") {
+				f.deafAtExec--
+				s.deaf = s.deaf || f.deafAtExec == 0
+			}
 			return s.deaf
 		}
 	}
@@ -740,6 +804,12 @@ func (f *fakeAPI) resumeSandbox(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusConflict, "CONFLICT", "the sandbox is not paused")
 	default:
 		s.status = statusRunning
+		if f.deafResumes > 0 {
+			f.deafResumes--
+			s.deaf, s.deafResumed = true, true
+		} else if s.deafResumed {
+			s.deaf, s.deafResumed = false, false
+		}
 		s.staleNext = f.staleStarts
 		reply(w, http.StatusAccepted, map[string]string{"id": s.id, "status": "assigned"})
 	}
