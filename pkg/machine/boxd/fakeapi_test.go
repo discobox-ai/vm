@@ -389,7 +389,12 @@ type fakeSnapshot struct {
 	networks []string
 	// status is boxd's, "ready" when empty.
 	status string
+	// resaves is how many times it was saved again over itself.
+	resaves uint64
 }
+
+// version is the snapshot's as boxd counts it, from 1.
+func (s *fakeSnapshot) version() uint64 { return s.resaves + 1 }
 
 // state is the snapshot's status as boxd answers it.
 func (s *fakeSnapshot) state() string {
@@ -998,12 +1003,23 @@ func (f *fakeAPI) CreateSnapshot(_ context.Context, req *boxdapi.CreateSnapshotR
 	snap := &fakeSnapshot{
 		id: "snap_" + fsutil.RandomHex(4), name: req.GetName(), vcpu: v.vcpu, memory: v.memory, isolated: v.isolated, networks: slices.Clone(v.networks),
 	}
-	snap.dir = filepath.Join(f.dir, snap.id)
+	// Saved over an existing one, a snapshot keeps its ID and has the next
+	// version (nyc, 2026-12-22).
+	old := f.snapshots[snap.name]
+	if old != nil {
+		snap.id, snap.resaves = old.id, old.resaves+1
+	}
+	snap.dir = filepath.Join(f.dir, fmt.Sprintf("%s-v%d", snap.id, snap.version()))
 	if err := fsutil.CopyTree(f.root(v), snap.dir); err != nil {
 		return nil, err
 	}
 	f.snapshots[snap.name] = snap
-	return &boxdapi.CreateSnapshotResponse{SnapshotId: snap.id, Name: snap.name, Version: 1, Status: "pending"}, nil
+	if old != nil {
+		if err := os.RemoveAll(old.dir); err != nil {
+			return nil, err
+		}
+	}
+	return &boxdapi.CreateSnapshotResponse{SnapshotId: snap.id, Name: snap.name, Version: snap.version(), Status: "pending"}, nil
 }
 
 func (f *fakeAPI) GetSnapshot(_ context.Context, req *boxdapi.GetSnapshotRequest) (*boxdapi.GetSnapshotResponse, error) {
@@ -1024,7 +1040,7 @@ func (f *fakeAPI) GetSnapshot(_ context.Context, req *boxdapi.GetSnapshotRequest
 	}
 	f.snapshotGets.Add(1)
 	return &boxdapi.GetSnapshotResponse{Snapshot: &boxdapi.SnapshotInfo{
-		SnapshotId: snap.id, Name: snap.name, Version: 1, Status: snap.state(), Vcpu: snap.vcpu, MemoryBytes: snap.memory,
+		SnapshotId: snap.id, Name: snap.name, Version: snap.version(), Status: snap.state(), Vcpu: snap.vcpu, MemoryBytes: snap.memory,
 	}}, nil
 }
 
@@ -1035,13 +1051,13 @@ func (f *fakeAPI) ListSnapshots(context.Context, *boxdapi.ListSnapshotsRequest) 
 	out := &boxdapi.ListSnapshotsResponse{}
 	for _, snap := range f.snapshots {
 		out.Snapshots = append(out.Snapshots, &boxdapi.SnapshotInfo{
-			SnapshotId: snap.id, Name: snap.name, Version: 1, Status: snap.state(), Vcpu: snap.vcpu, MemoryBytes: snap.memory,
+			SnapshotId: snap.id, Name: snap.name, Version: snap.version(), Status: snap.state(), Vcpu: snap.vcpu, MemoryBytes: snap.memory,
 		})
 	}
 	if snap := f.deleted; snap != nil && f.deletedLists > 0 {
 		f.deletedLists--
 		out.Snapshots = append(out.Snapshots, &boxdapi.SnapshotInfo{
-			SnapshotId: snap.id, Name: snap.name, Version: 1, Status: snap.state(), Vcpu: snap.vcpu, MemoryBytes: snap.memory,
+			SnapshotId: snap.id, Name: snap.name, Version: snap.version(), Status: snap.state(), Vcpu: snap.vcpu, MemoryBytes: snap.memory,
 		})
 	}
 	return out, nil
