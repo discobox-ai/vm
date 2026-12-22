@@ -20,17 +20,16 @@ against boxd. On 2026-10-15 and 16, with no agent (ADR 0001), the CLI built
 and ran images through `run`, `exec` (`-t` included), `cp`, `stop`, `start`,
 `snapshot`, `rm`, and `rmi`, with nothing left on boxd; images were built
 then with `disco-vm build`, which is gone (ADR 26-10-23-410), and the
-default image ran and was snapshotted with no build. `TestConformance` has
-not been run against boxd since, because a discobox's five-minute credential
-does not outlive it. Since ADR 26-11-03-606 (images, tags, and bases give
-way to committed VMs) the driver has run against the fake API only.
+default image ran and was snapshotted with no build. Since committed VMs
+replaced images (ADR 26-11-03-606), `TestConformance` passed against boxd in
+fra on 2026-12-01, 2026-12-16, and 2026-12-22, the last with an `org` key.
+`internal/e2e` passed in nyc on 2026-12-22 with an `org` key.
 `TestConformance` makes its VMs in pool `conformance`, so it never lists or
 removes one of someone's own, and runs the issued-key case with a key that
 issues (a `boxd login` session's). `internal/e2e` has a layout for
 `DISCO_VM_DRIVER=boxd` (2026-11-12): `e2e-base` is a fresh VM of boxd's
 default image, or the one `DISCO_VM_E2E_IMAGE` names, committed, and the
-suite writes under `/srv`. Neither has run against boxd itself yet.
-`TestConformanceFakeAPI` runs the same suite in CI against an in-process fake
+suite writes under `/srv`. `TestConformanceFakeAPI` runs the same suite in CI against an in-process fake
 of boxd's API (`fakeapi_test.go`), whose "machines" are directory roots: its
 Exec reads back the driver's command lines and runs them on the host.
 
@@ -189,7 +188,8 @@ What it can do, from discobox-ai/discobox#1090's spike on boxd itself
   it but deleting the machine, and root on the machine mints one at will.
 - **A shared machine's token is `org`-scoped**, with no `Whoami`, snapshots
   or egress fence: the driver fails `Check` there, so a pool cannot run on
-  one.
+  one. Every machine an `org` key makes is shared. The `org` key itself is
+  allowed all three.
 - **An isolated machine has no adapter**: with no key, its calls fail with
   "no credentials".
 
@@ -208,9 +208,9 @@ documentation:
 - **`member`** acts as its maker within one org: every machine of theirs
   there, not only this pool's. disco-vm reports it as scope `org`. It is
   the narrowest key that reaches disco-vm's machines.
-- **`org`** is a userless key for the org's shared fleet only, and needs an
-  org admin. disco-vm's machines are private to their maker, so it reaches
-  none of them.
+- **`org`** belongs to no person, and only an org admin can make one. It
+  reaches only the machines shared with the org. disco-vm never issues one,
+  but it can run with one ([With an org key](#with-an-org-key)).
 
 Against boxd (by hand, 2026-10-24, from an API key): `CreateApiKey` and
 `ListApiKeys` answered `PermissionDenied`, "this operation requires an
@@ -229,6 +229,61 @@ host running the pool's machines with the key it issued. Nor whether
 boxd stops honoring the JWT an issued key was exchanged for (an hour's)
 once the key is revoked or expires: until that is shown, a holder who
 exchanged it may keep working for up to that hour, whatever the TTL.
+
+## With an org key
+
+The driver takes a `member` key or an `org` key (ADR 26-12-22-440). An org
+admin makes an `org` key with `boxd auth keys create NAME --kind org`. It keeps
+working after that admin leaves the org.
+
+No setting names the kind. The driver lists the org's secrets, which boxd
+allows a `member` key and refuses an `org` key. Only a refusal that boxd sent
+over gRPC counts. A plain HTTP 403 from a proxy between disco-vm and boxd fails
+the command, because it says nothing about the key. `disco-vm info` shows the
+result: with an `org` key `keys.mode` is `none` and `inMachine` is `false`.
+
+What is different with an `org` key:
+
+- **Every machine is shared with the org.** Every member of the org can open a
+  shell on it, and read any credential in it. Use an org that holds nothing
+  else, and whose members you trust with every VM.
+- **Every committed VM is visible to the org too.** A committed VM is a
+  snapshot of a shared machine. It keeps every credential that was on the
+  machine's disk after the machine is gone. Remove the committed VMs as well
+  as the running ones to end the org's access.
+- **The org must hold no host-bound secret of scope `all` or `shared`.** A
+  machine reaches the hosts of such a secret whatever its egress fence says.
+  `shared` is the scope boxd gives a secret by default. disco-vm cannot check
+  this, because boxd does not let an `org` key list secrets. `Check` passes.
+- **The key issues no keys.** `key issue`, `key ls`, and `key revoke` fail with
+  `ErrCannotIssue`.
+- **A machine it makes cannot run the driver on its own token**
+  ([On a boxd machine](#on-a-boxd-machine)). `Capabilities.InMachine` is false.
+
+**Do not change a pool from one kind of key to the other.** An `org` key does
+not see private machines. A pool switched to one looks empty, while its old
+machines still exist and are still billed. Remove the pool's VMs first, or make
+a new pool. A program that removes VMs it no longer holds must list them with a
+key of the kind that made them.
+
+An `org` key also reaches the shared machines of every other pool in the org.
+Only the pool's name prefix keeps pools apart, as with a `member` key.
+
+Against boxd (2026-12-22, fra and nyc, an `org` API key, `computer:0.1.59`):
+
+| Call | boxd's answer |
+|---|---|
+| `Whoami`, `GetOrgMachineLimit`, `ListVms`, `ListSnapshots`, `GetConfig` | allowed |
+| `ListVars` | `PermissionDenied`, "an org-scoped credential manages the shared fleet only — env/secret operations need a member credential" |
+| `CreateVm` with `shared`, `networks`, and `isolated` | allowed, and `GetVm` reports the machine shared |
+| `CreateVm` without `shared` | allowed, and the machine is shared all the same |
+| `SetVmEgressAllow`, `SetVmNetworks` | allowed, and `GetVm` reports what was set |
+| the idle timers, `ListProxies`, `SetProxyPort`, `SetBotProtection` | allowed |
+| `Exec`, `SuspendVm`, `ResumeVm`, `RebootVm`, `StopVm`, `StartVm`, `ResizeVm`, `DestroyVm` | allowed |
+| `CreateSnapshot`, `GetSnapshot`, `DeleteSnapshot` | allowed |
+| `CreateVmFromSnapshot` | allowed, and `GetVm` reports the machine shared |
+
+The key's token had no `scope_kind` claim.
 
 ## A bare machine, and networks
 
@@ -254,12 +309,13 @@ empty `Allow`, is boxd's `["none"]`, which reaches nothing on the internet
 but the hosts of the host-bound secrets the machine holds: boxd admits those
 on top of any allowlist. A machine holds every secret in its scope: the
 org's `all` secrets, its `shared` ones on a shared machine, and its owner's
-`private` ones on a private machine (disco-vm's are its key's owner's), and
+`private` ones on a private machine (a `member` key's machines are its owner's), and
 `isolated` does not strip them, only keeps them from boot (boxd's
 docs.boxd.sh/guides/env-secrets). A secret is scoped to the org or a person,
 never to a network. disco-vm binds none, so the fence holds only while no
 host-bound secret is in a scope its machines are in, and `Check` refuses
-the key until none is (ADR 26-11-15-274). It lists the secrets with no org
+a `member` key until none is (ADR 26-11-15-274). With an `org` key it cannot
+tell ([With an org key](#with-an-org-key)). It lists the secrets with no org
 (`ListVars`), which boxd resolves as it does a create, which names none
 either: to the org an API key or a machine's token is fenced to ("" resolves
 to it, boxd's credential fence), and for a login to its own scope. It fails
@@ -451,16 +507,11 @@ its listener on it.
 
 ## Not verified yet
 
-- Regions on boxd itself: that `ListRegions` names `nyc`'s endpoint in a
-  form the driver dials (a host and port, or a URL), that a machine made
-  there lists from it and not from `fra`, and that its proxy's domain is in
-  `nyc`'s zone. It passes against the fake only, which serves each region on
-  an endpoint of its own.
-- `ResizeVm` on a stopped machine, which a boot at a size other than the
-  snapshot's uses. It passes against the fake only.
-- Committed VMs (ADR 26-11-03-606) on boxd itself: a snapshot named as its
-  machine is, taken while the machine still exists. It passes against the
-  fake only.
+- `internal/e2e` on boxd itself with a `member` key.
+- Either suite with a `member` key since the driver began reading the key's
+  kind (2026-12-22). Those runs used an `org` key.
+- That a machine made in one region does not list from another. It passes
+  against the fake only, which serves each region on an endpoint of its own.
 - The org's machine limit and its secrets with a machine's token (boxd
   does not document `GetOrgMachineLimit` for one, so a refusal is taken as
   no cap); that `ListVars` with no org lists the fenced org's secrets, and

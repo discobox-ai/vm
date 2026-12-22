@@ -258,11 +258,24 @@ func (c *client) authOptions() []grpc.DialOption {
 	}
 }
 
-// authorize is ctx carrying the bearer of the key's JWT.
+// bearerKey is the context key of withBearer's token.
+type bearerKey struct{}
+
+// withBearer has the calls made with ctx carry bearer, not the token of
+// whatever key the source answers when they are made.
+func withBearer(ctx context.Context, bearer string) context.Context {
+	return context.WithValue(ctx, bearerKey{}, bearer)
+}
+
+// authorize is ctx carrying the bearer of the key's JWT, or withBearer's.
 func (c *client) authorize(ctx context.Context) (context.Context, error) {
-	token, err := c.token(ctx)
-	if err != nil {
-		return nil, err
+	token, ok := ctx.Value(bearerKey{}).(string)
+	if !ok {
+		cred, err := c.credential(ctx)
+		if err != nil {
+			return nil, err
+		}
+		token = cred.bearer
 	}
 	return metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+token), nil
 }
@@ -316,21 +329,39 @@ func (c *client) secret(ctx context.Context) (string, error) {
 	return secret, nil
 }
 
-// token is the bearer for the next call. An API key (bxd_...) is exchanged for
+// credential is what a call is made with.
+type credential struct {
+	// id tells one credential from another: the key's secret, whatever token
+	// it is exchanged for, or an in-machine token itself, since the machine
+	// may have been shared, or made private, since the last was minted.
+	id string
+	// bearer is the token a call carries.
+	bearer string
+}
+
+// credential is the credential for the next call. An API key (bxd_...) is exchanged for
 // a JWT that lives an hour, again whenever the key changes; anything else is
 // taken to be a JWT already. With no key source and inMachine, it is the
 // machine's in-machine token.
-func (c *client) token(ctx context.Context) (string, error) {
+func (c *client) credential(ctx context.Context) (credential, error) {
 	if c.vm != nil {
-		return c.vm.get(ctx)
+		token, err := c.vm.get(ctx)
+		return credential{id: token, bearer: token}, err
 	}
 	secret, err := c.secret(ctx)
 	if err != nil {
-		return "", err
+		return credential{}, err
 	}
 	if !strings.HasPrefix(secret, apiKeyPrefix) {
-		return secret, nil
+		return credential{id: secret, bearer: secret}, nil
 	}
+	token, err := c.exchange(ctx, secret)
+	return credential{id: secret, bearer: token}, err
+}
+
+// exchange is the JWT of an API key: the one kept for it, or a new one when
+// that has under five minutes left.
+func (c *client) exchange(ctx context.Context, secret string) (string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.jwt != "" && c.jwtFor == secret && time.Until(c.expires) > 5*time.Minute {

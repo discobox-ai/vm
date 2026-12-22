@@ -1,5 +1,17 @@
 # pkg/machine/boxd review notes
 
+- **Only boxd's own `PermissionDenied` from `ListVars` means an `org` key.**
+  An outage, a revoked key, or a call boxd does not implement must fail the
+  operation. So must a plain HTTP 403 from a proxy in the path, which gRPC
+  also reports as `PermissionDenied`: `answeredByGRPC` tells them apart.
+  Reading one as a kind would make a private machine shared with every member
+  of the org, or skip the host-bound secret check for a `member` key. The
+  first version of this check took a proxy's 403 for boxd's.
+- **A call that depends on the key's kind is made with the credential the kind
+  was read for** (`withBearer`). The key may be replaced between two calls. A
+  `member` key must not send `CreateVm` with `shared` because an `org` key was
+  in use a moment before.
+
 - **An empty `org` on an API key or a machine's token is the org it is
   fenced to, never the personal scope.** boxd's credential fence resolves
   "" to the fenced org, so a call made with no org to reach "the caller's

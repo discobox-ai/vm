@@ -244,7 +244,9 @@ engine and owns a set of its own (discobox's control plane) reaps against it,
 as its pool agent reaps Docker: list the pool's VMs with a driver configured
 as the one that made them, region included, and in every region it has used,
 remove what it does not hold, treat a failed listing as no answer, and spare
-what is younger than a grace period. A driver's own short-lived resources are listed as
+what is younger than a grace period. List with a key of the kind that made the
+VMs too: a boxd `org` key gets a successful listing without a `member` key's
+private machines, which would then be billed forever (ADR 26-12-22-440 §8). A driver's own short-lived resources are listed as
 VMs while they run (docker's `base-<random>` readying container), and a
 readying takes minutes, so the grace period
 is longer than that.

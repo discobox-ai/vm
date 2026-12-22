@@ -90,6 +90,9 @@ type Driver struct {
 	// maxMachines is the key's org's machine limit, as Check (or a create
 	// refused at it) last read it; zero until then.
 	maxMachines atomic.Int64
+	// kind is the key's kind, once Check or an operation that needs it has
+	// read it.
+	kind kindCache
 }
 
 var _ machine.Driver = (*Driver)(nil)
@@ -124,12 +127,19 @@ func (d *Driver) Capabilities() machine.Capabilities {
 		// and other members' included, and boxd refuses a create past it.
 		maxMachines = map[machine.OS]int{machine.Linux: int(n)}
 	}
+	// Until the kind is known these are a member key's.
+	kind := d.kind.last()
+	keys := keyCapabilities
+	if kind == kindOrg {
+		keys = machine.KeyCapabilities{Mode: machine.KeysNone}
+	}
 	return machine.Capabilities{
 		MaxMachines: maxMachines,
 		GuestOS:     []machine.OS{machine.Linux},
 		Commit:      true,
 		Pause:       true,
-		Keys:        keyCapabilities,
+		Keys:        keys,
+		InMachine:   kind == kindMember,
 		Bare:        machine.BareStrip,
 		Networks:    true,
 		Egress:      []machine.EgressFence{machine.EgressNone, machine.EgressAllow},
@@ -146,10 +156,12 @@ func (d *Driver) Capabilities() machine.Capabilities {
 }
 
 // Check asks boxd who the key is, at the home endpoint, and reads its org's
-// machine limit (Capabilities.MaxMachines). It fails when a host-bound
-// secret of the org or of the key's owner would reach the driver's
-// machines, since boxd lets a machine reach such a secret's hosts whatever
-// its egress allowlist says. It also finds the region's endpoint, which
+// machine limit (Capabilities.MaxMachines) and the key's kind (readKind). With
+// a member key it fails when a host-bound secret of the org or of the key's
+// owner would reach the driver's machines, since boxd lets a machine reach
+// such a secret's hosts whatever its egress allowlist says. boxd does not let
+// an org key see the secrets, so with one it passes without knowing whether
+// any would (ADR 26-12-22-440 §5). It also finds the region's endpoint, which
 // needs the region to be one the key's org has enabled, and lists the
 // machines there, so an endpoint that does not answer, or refuses the key,
 // fails here rather than at the first create.
@@ -167,8 +179,18 @@ func (d *Driver) Check(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := hostBoundSecrets(ctx, account, limit.GetOrgName()); err != nil {
+	cred, err := d.api.credential(ctx)
+	if err != nil {
 		return err
+	}
+	kind, secrets, err := d.readKind(ctx, cred)
+	if err != nil {
+		return err
+	}
+	if kind == kindMember {
+		if err := hostBoundSecrets(secrets, limit.GetOrgName()); err != nil {
+			return err
+		}
 	}
 	api, err := d.api.API(ctx)
 	if err != nil {
@@ -222,7 +244,9 @@ func (d *Driver) baseImage(ctx context.Context, api boxdapi.BoxdApiClient) (stri
 // image is a cold boot already, and a restored one, which resumes its
 // snapshot's memory, is powered off as ever and then started, so it boots
 // cold too (ADR 26-11-23-458 §2, ADR 26-10-15-851); one that does not
-// start is removed.
+// start is removed. With a member key the machine is private to the key's
+// owner; with an org key it is shared with the org, and one boxd does not
+// report shared is removed (ADR 26-12-22-440 §2).
 func (d *Driver) Create(ctx context.Context, spec machine.InstanceSpec) (machine.Instance, error) {
 	if err := machine.ValidateName(spec.Name); err != nil {
 		return machine.Instance{}, err
@@ -257,6 +281,13 @@ func (d *Driver) Create(ctx context.Context, spec machine.InstanceSpec) (machine
 		// machine that is not isolated is on the default network until then.
 		return machine.Instance{}, fmt.Errorf("boxd: networks on a VM created from a committed one need it isolated, or it peers on the default network until they are set: %w", machine.ErrUnsupported)
 	}
+	cred, kind, err := d.keyKind(ctx)
+	if err != nil {
+		return machine.Instance{}, err
+	}
+	// The machine is made with the credential whose kind was read, so a key
+	// replaced meanwhile by one of the other kind does not make it.
+	making := withBearer(ctx, cred.bearer)
 	api, err := d.api.API(ctx)
 	if err != nil {
 		return machine.Instance{}, err
@@ -298,7 +329,7 @@ func (d *Driver) Create(ctx context.Context, spec machine.InstanceSpec) (machine
 		// snapshot's size: boxd refuses a restore asked for another
 		// (InvalidArgument, fra, 2026-12-01), so a size asked is set once
 		// the machine is stopped, below.
-		created, err = api.CreateVmFromSnapshot(ctx, &boxdapi.CreateVmFromSnapshotRequest{
+		created, err = api.CreateVmFromSnapshot(making, &boxdapi.CreateVmFromSnapshotRequest{
 			Snapshot: d.machineName(spec.From.Name), Name: name, Isolated: spec.Bare,
 		})
 		if isNotFound(err) {
@@ -310,9 +341,9 @@ func (d *Driver) Create(ctx context.Context, spec machine.InstanceSpec) (machine
 		if err != nil {
 			return machine.Instance{}, err
 		}
-		created, err = api.CreateVm(ctx, &boxdapi.CreateVmRequest{
+		created, err = api.CreateVm(making, &boxdapi.CreateVmRequest{
 			Name: name, ImageRef: image, RestartPolicy: "never", Config: config,
-			Isolated: spec.Bare, Networks: spec.Networks,
+			Isolated: spec.Bare, Networks: spec.Networks, Shared: kind == kindOrg,
 		})
 	}
 	if err != nil {
@@ -349,6 +380,12 @@ func (d *Driver) Create(ctx context.Context, spec machine.InstanceSpec) (machine
 			return nil
 		})
 	}
+	if err == nil && kind == kindOrg {
+		// boxd shares an org key's machines, restored ones too (fra and nyc,
+		// 2026-12-22), but does not document it of a restore, which takes no
+		// shared field, so both creates are read back.
+		err = fresh.step(ctx, func() error { return checkShared(ctx, api, vm) })
+	}
 	if err == nil {
 		err = fresh.step(ctx, func() error { return d.settle(ctx, api, vm) })
 	}
@@ -383,6 +420,9 @@ func (d *Driver) Create(ctx context.Context, spec machine.InstanceSpec) (machine
 		})
 	}
 	if err != nil {
+		if kind == kindOrg && !fresh.seen && isNotFound(err) {
+			err = fmt.Errorf("%w (an org key finds only the org's shared machines, so boxd may have made this one private to a person)", err)
+		}
 		if undo := d.destroyVM(vm, fresh.seen); undo != nil {
 			err = errors.Join(err, fmt.Errorf("boxd: undo the create of %s: %w", name, undo))
 		}

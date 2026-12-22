@@ -157,6 +157,32 @@ type fakeAPI struct {
 	// limitRefused makes GetOrgMachineLimit refuse the caller, as boxd may
 	// a token minted inside a machine, which it does not document reading.
 	limitRefused atomic.Bool
+	// varsErr, when set, is ListVars' answer to every caller.
+	varsErr error
+	// unshared makes both creates answer an org key with a private machine,
+	// which boxd was not seen to do and does not rule out for a restore.
+	unshared atomic.Bool
+	// privateShown has every call but ListVms serve an org key a private
+	// machine it names (hidden).
+	privateShown atomic.Bool
+	// onVars, when set, is called as ListVars is answered.
+	onVars func()
+}
+
+// callerOf is the ID of the key a call is made with, "" for the session.
+func callerOf(ctx context.Context) string {
+	id, _ := ctx.Value(callerKey{}).(string)
+	return id
+}
+
+// orgKeyed reports whether the call is made with an org-kind key.
+func (f *fakeAPI) orgKeyed(ctx context.Context) bool {
+	id := callerOf(ctx)
+	org := f.org()
+	org.mu.Lock()
+	defer org.mu.Unlock()
+	k := org.keys.byID[id]
+	return k != nil && k.kind == "org"
 }
 
 // org is the home endpoint's API, which holds the org.
@@ -201,9 +227,19 @@ func (f *fakeAPI) GetOrgMachineLimit(context.Context, *boxdapi.GetOrgMachineLimi
 // ListVars lists the org's secrets as boxd does: names, scopes, and hosts,
 // never a value. A fenced credential's empty org resolves to its own, and
 // any other is refused (boxd's credential fence).
-func (f *fakeAPI) ListVars(_ context.Context, req *boxdapi.ListVarsRequest) (*boxdapi.VarListReply, error) {
+func (f *fakeAPI) ListVars(ctx context.Context, req *boxdapi.ListVarsRequest) (*boxdapi.VarListReply, error) {
 	if err := f.accountCall(); err != nil {
 		return nil, err
+	}
+	if f.onVars != nil {
+		f.onVars()
+	}
+	if f.varsErr != nil {
+		return nil, f.varsErr
+	}
+	if f.orgKeyed(ctx) {
+		// As boxd answers an org key (fra and nyc, 2026-12-22).
+		return nil, status.Error(codes.PermissionDenied, "an org-scoped credential manages the shared fleet only — env/secret operations need a member credential")
 	}
 	if req.GetOrg() != "" && req.GetOrg() != f.orgName {
 		return nil, status.Errorf(codes.PermissionDenied, "this credential is fenced to org %s, not %q", f.orgName, req.GetOrg())
@@ -283,6 +319,10 @@ type fakeVM struct {
 	// SetVmNetworks.
 	isolated bool
 	networks []string
+	// shared is whether every member of the org reaches the machine.
+	shared bool
+	// maker is the ID of the key that made the machine, "" for the session.
+	maker string
 	// egressAtSettle is the allowlist when the driver turned off the idle
 	// timers, its first call after the create.
 	egressAtSettle []string
@@ -448,7 +488,10 @@ func (f *fakeAPI) Whoami(context.Context, *boxdapi.WhoamiRequest) (*boxdapi.Whoa
 	return &boxdapi.WhoamiResponse{UserId: "usr_fake"}, nil
 }
 
-func (f *fakeAPI) CreateVm(_ context.Context, req *boxdapi.CreateVmRequest) (*boxdapi.CreateVmResponse, error) {
+func (f *fakeAPI) CreateVm(ctx context.Context, req *boxdapi.CreateVmRequest) (*boxdapi.CreateVmResponse, error) {
+	// An org key's machine is shared whether or not it asks (fra and nyc,
+	// 2026-12-22).
+	shared := (req.GetShared() || f.orgKeyed(ctx)) && !f.unshared.Load()
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.taken(req.GetName()) {
@@ -467,6 +510,7 @@ func (f *fakeAPI) CreateVm(_ context.Context, req *boxdapi.CreateVmRequest) (*bo
 	}
 	v := f.newVM(req.GetName(), req.GetConfig().GetVcpu(), req.GetConfig().GetMemoryBytes())
 	v.isolated, v.networks = req.GetIsolated(), req.GetNetworks()
+	v.shared, v.maker = shared, callerOf(ctx)
 	v.imageRef = req.GetImageRef()
 	if v.imageRef == "" {
 		v.imageRef = f.defaultImage
@@ -477,7 +521,10 @@ func (f *fakeAPI) CreateVm(_ context.Context, req *boxdapi.CreateVmRequest) (*bo
 	return &boxdapi.CreateVmResponse{VmId: v.id, Name: v.name, Status: v.status}, nil
 }
 
-func (f *fakeAPI) CreateVmFromSnapshot(_ context.Context, req *boxdapi.CreateVmFromSnapshotRequest) (*boxdapi.CreateVmResponse, error) {
+func (f *fakeAPI) CreateVmFromSnapshot(ctx context.Context, req *boxdapi.CreateVmFromSnapshotRequest) (*boxdapi.CreateVmResponse, error) {
+	// A member's restore is private to them, and an org key's is shared (fra
+	// and nyc, 2026-12-22).
+	shared := f.orgKeyed(ctx) && !f.unshared.Load()
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	snap, err := f.snapshot(req.GetSnapshot())
@@ -499,7 +546,7 @@ func (f *fakeAPI) CreateVmFromSnapshot(_ context.Context, req *boxdapi.CreateVmF
 		return nil, err
 	}
 	v := f.newVM(req.GetName(), snap.vcpu, snap.memory)
-	v.isolated = snap.isolated || req.GetIsolated()
+	v.isolated, v.shared, v.maker = snap.isolated || req.GetIsolated(), shared, callerOf(ctx)
 	if err := fsutil.CopyTree(snap.dir, f.root(v)); err != nil {
 		return nil, err
 	}
@@ -574,19 +621,27 @@ func (f *fakeAPI) GetVm(_ context.Context, req *boxdapi.GetVmRequest) (*boxdapi.
 
 // info is a machine as GetVm and ListVms report it.
 func (f *fakeAPI) info(v *fakeVM) *boxdapi.GetVmResponse {
+	org := ""
+	if v.shared {
+		org = f.org().orgName
+	}
 	return &boxdapi.GetVmResponse{
-		VmId: v.id, Name: v.name, Status: v.status, Vcpu: v.vcpu, MemoryBytes: v.memory,
+		Org: org, VmId: v.id, Name: v.name, Status: v.status, Vcpu: v.vcpu, MemoryBytes: v.memory,
 		Isolated: v.isolated, Networks: v.networks, EgressAllow: v.egress,
 	}
 }
 
-func (f *fakeAPI) ListVms(context.Context, *boxdapi.ListVmsRequest) (*boxdapi.ListVmsResponse, error) {
+func (f *fakeAPI) ListVms(ctx context.Context, _ *boxdapi.ListVmsRequest) (*boxdapi.ListVmsResponse, error) {
+	sharedOnly := f.orgKeyed(ctx)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.called("ListVms")
 	out := &boxdapi.ListVmsResponse{}
 	for _, v := range f.vms {
-		out.Vms = append(out.Vms, f.info(v))
+		// An org key reaches the org's shared machines alone.
+		if v.shared || !sharedOnly {
+			out.Vms = append(out.Vms, f.info(v))
+		}
 	}
 	return out, nil
 }

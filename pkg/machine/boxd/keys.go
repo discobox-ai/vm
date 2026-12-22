@@ -22,6 +22,19 @@ import (
 // 2026-10-24), which is what keeps an issued key from issuing another.
 var keyCapabilities = machine.KeyCapabilities{Mode: machine.KeysIssue, Scope: machine.ScopeOrg}
 
+// managesKeys is ErrCannotIssue with an org key, which acts for no person and
+// so has no keys of its own to issue, list, or revoke.
+func (d *Driver) managesKeys(ctx context.Context) error {
+	_, kind, err := d.keyKind(ctx)
+	if err != nil {
+		return err
+	}
+	if kind == kindOrg {
+		return fmt.Errorf("boxd: this is an org key, and boxd lets only a person manage keys: %w", machine.ErrCannotIssue)
+	}
+	return nil
+}
+
 // keyName is an issued key's name on boxd, dvm-<pool>--<name>, so the
 // keys of a pool are found by name, as its machines are.
 func (d *Driver) keyName(name string) string { return d.prefix() + name }
@@ -31,10 +44,14 @@ func (d *Driver) keyName(name string) string { return d.prefix() + name }
 // A member key acts as the caller within that one org: it reaches every
 // machine of the caller's there, not only this pool's, which is the
 // narrowest boxd makes. An org-kind key reaches only the org's shared fleet,
-// which disco-vm's private machines are not in, and needs an org admin.
-// Called with an API key, which boxd refuses, it is ErrCannotIssue.
+// which a member key's private machines are not in, and needs an org admin.
+// Called with an API key, which boxd refuses, it is ErrCannotIssue, and with
+// an org key without asking boxd.
 func (d *Driver) IssueKey(ctx context.Context, req machine.IssueRequest) (machine.Key, error) {
 	if err := req.Validate(); err != nil {
+		return machine.Key{}, err
+	}
+	if err := d.managesKeys(ctx); err != nil {
 		return machine.Key{}, err
 	}
 	name := d.keyName(req.Name)
@@ -89,6 +106,9 @@ func (d *Driver) IssueKey(ctx context.Context, req machine.IssueRequest) (machin
 // IssuedKeys lists the caller's keys named for the pool and name, or for
 // the pool under any name.
 func (d *Driver) IssuedKeys(ctx context.Context, name string) ([]machine.Key, error) {
+	if err := d.managesKeys(ctx); err != nil {
+		return nil, err
+	}
 	listed, err := d.listKeys(ctx)
 	if err != nil {
 		return nil, err
@@ -136,6 +156,9 @@ func (d *Driver) listKeys(ctx context.Context) ([]*boxdapi.ApiKeyInfo, error) {
 func (d *Driver) RevokeKey(ctx context.Context, key machine.Key) error {
 	if key.ID == "" {
 		return errors.New("boxd: revoke: the key has no ID")
+	}
+	if err := d.managesKeys(ctx); err != nil {
+		return err
 	}
 	listed, err := d.listKeys(ctx)
 	if err != nil {

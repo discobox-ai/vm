@@ -93,7 +93,33 @@ func (f *fakeAPI) unaryAuth(ctx context.Context, req any, _ *grpc.UnaryServerInf
 	if err != nil {
 		return nil, err
 	}
-	return handler(context.WithValue(ctx, callerKey{}, id), req)
+	ctx = context.WithValue(ctx, callerKey{}, id)
+	if err := f.hidden(ctx, req); err != nil {
+		return nil, err
+	}
+	return handler(ctx, req)
+}
+
+// hidden is NotFound for an org key's call that names a private machine,
+// which it does not reach. No run has seen boxd's own answer: every machine
+// an org key makes is shared.
+func (f *fakeAPI) hidden(ctx context.Context, req any) error {
+	var id string
+	switch r := req.(type) {
+	case interface{ GetVmId() string }:
+		id = r.GetVmId()
+	case interface{ GetVm() string }:
+		id = r.GetVm()
+	}
+	if id == "" || f.privateShown.Load() || !f.orgKeyed(ctx) {
+		return nil
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if v, err := f.vm(id); err == nil && !v.shared {
+		return status.Errorf(codes.NotFound, "vm not found: %s", id)
+	}
+	return nil
 }
 
 func (f *fakeAPI) streamAuth(srv any, ss grpc.ServerStream, _ *grpc.StreamServerInfo, handler grpc.StreamHandler) error {

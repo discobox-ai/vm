@@ -146,6 +146,10 @@ message CreateVmRequest {
   string          restart_policy = 7;  // "always" | "never"
   VmConfig        config         = 8;
   string          org            = 9;
+  // Shares the machine with the whole org, whose every member can then open a
+  // shell on it. False is private to the creator, but an org key's machine is
+  // shared either way (fra and nyc, 2026-12-22).
+  bool            shared         = 10;
   // Network tags: east-west reachability within the org. Empty = the org's
   // implicit default network; naming one opts out of it.
   repeated string networks       = 11;
@@ -205,6 +209,8 @@ message GetVmResponse {
   string image_ref      = 3;
   string status         = 5;
   string restart_policy = 6;
+  // The org the machine is shared with, by name; empty for a private one.
+  string org            = 10;
   uint32 vcpu           = 15;
   uint64 memory_bytes   = 16;
   int64  created_at     = 17;  // epoch seconds
