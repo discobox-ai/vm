@@ -1,6 +1,6 @@
 # 26-12-17-180 — An instance's egress is open or reaches one instance, and allowlists, networks, and forwards leave the seam
 
-- **Status**: Proposed (would supersede, since each has shipped:
+- **Status**: Accepted (supersedes
   26-12-08-374 whole; 26-10-29-129 §2, the egress allowlist, its Deferred
   `SetEgress`, and §1's private URL as a peer's on its networks;
   26-11-14-610 §1's pool audience, §2's pool column, §4, and §6's pool
@@ -10,9 +10,12 @@
   26-11-03-530 §7's `Forwards` and `none` egress rows; 26-11-03-676 §5's
   egress row; 26-12-03-271 §6, the none and allow fence, and §7's pool URL;
   26-12-10-803 §1's pool URL; and 26-10-24-562's item 5, `Networks`.
-  26-12-10-512 is Proposed, and its docker pool URL row would change with
+  26-12-10-512 is Proposed, and its docker pool URL row changes with
   §6 below)
 - **Date**: 2026-12-17
+- **Supersedes**: 26-12-08-374
+
+Accepted by merging #376, 2026-12-22.
 
 ## Context
 

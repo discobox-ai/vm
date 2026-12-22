@@ -1,7 +1,10 @@
 # 26-12-10-803 — daytona's service URLs are signed preview URLs that last an hour
 
 - **Status**: Accepted (supersedes in part 26-12-03-271: its §7, the private
-  preview URL with a 24 h token in a header)
+  preview URL with a 24 h token in a header;
+  §1's pool URL,
+  superseded by
+  [26-12-17-180](26-12-17-180-an-instances-egress-is-open-or-reaches-one-instance-and-allowlists-networks-and-forwards-leave-the-seam.md))
 - **Date**: 2026-12-10
 - Accepted with #313; the owner chose signed preview URLs on vm#300
 

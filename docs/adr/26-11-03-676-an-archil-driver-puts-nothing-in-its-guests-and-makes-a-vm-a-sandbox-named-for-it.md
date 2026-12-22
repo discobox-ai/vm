@@ -11,7 +11,10 @@
   its copies as tar over a process the driver runs superseded by
   [26-12-10-283](26-12-10-283-copy-is-a-capability-and-the-core-copies-over-exec-for-a-driver-without-it.md);
   §3a's upgrade superseded by
-  [26-12-17-654](26-12-17-654-upgrade-is-removed-and-an-archil-vm-with-a-data-disk-keeps-it-until-it-is-destroyed.md))
+  [26-12-17-654](26-12-17-654-upgrade-is-removed-and-an-archil-vm-with-a-data-disk-keeps-it-until-it-is-destroyed.md);
+  §5's egress row,
+  superseded by
+  [26-12-17-180](26-12-17-180-an-instances-egress-is-open-or-reaches-one-instance-and-allowlists-networks-and-forwards-leave-the-seam.md))
 - **Date**: 2026-11-03
 
 Accepted by the owner by merging #51, 2026-11-03.

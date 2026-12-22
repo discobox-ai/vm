@@ -7,7 +7,9 @@
   [26-11-14-610](26-11-14-610-a-services-urls-are-named-by-who-reaches-them-ingress-and-pool-and-a-caller-asks-for-the-one-it-means.md)
   §2's docker row and §4's pool-network promise for docker, both for a
   local daemon (§2) — a remote daemon's row becomes `URLNever` for both
-  scopes, where only ingress was before)
+  scopes, where only ingress was before;
+  its docker pool URL is superseded before it lands, since docker gives none, by
+  [26-12-17-180](26-12-17-180-an-instances-egress-is-open-or-reaches-one-instance-and-allowlists-networks-and-forwards-leave-the-seam.md))
 - **Date**: 2026-12-10
 - **Issue**: #45
 - **Relates to**: [26-11-17-311](26-11-17-311-a-driver-can-fence-a-machine-at-its-providers-edge-and-its-urls-answer-only-a-credential-it-mints-for-its-caller.md)

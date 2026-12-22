@@ -3,7 +3,9 @@
 - **Status**: Proposed (superseded in part by
   [26-12-22-440](26-12-22-440-the-boxd-driver-takes-an-org-key-and-makes-its-machines-the-orgs-shared-ones.md):
   §3, boxd always reporting that it issues `member` keys, and the rejection
-  of an `org` key)
+  of an `org` key; and by
+  [26-12-17-180](26-12-17-180-an-instances-egress-is-open-or-reaches-one-instance-and-allowlists-networks-and-forwards-leave-the-seam.md):
+  item 5, `Networks`)
 - **Date**: 2026-10-24
 
 ## Context

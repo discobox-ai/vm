@@ -1,6 +1,7 @@
 # 26-11-03-247 — A caller reaches a guest at its agent's and its service's ports alone
 
-- **Status**: Proposed
+- **Status**: Proposed (§2 and §3's forwards superseded by
+  [26-12-17-180](26-12-17-180-an-instances-egress-is-open-or-reaches-one-instance-and-allowlists-networks-and-forwards-leave-the-seam.md))
 - **Date**: 2026-11-03
 
 ## Context

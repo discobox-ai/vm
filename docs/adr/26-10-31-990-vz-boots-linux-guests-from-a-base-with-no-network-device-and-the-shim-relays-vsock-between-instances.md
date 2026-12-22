@@ -5,7 +5,10 @@
   as a bool; §4's `Dial` of any guest port superseded by
   [26-11-03-247](26-11-03-247-a-caller-reaches-a-guest-at-its-agent-and-service-ports-alone.md);
   §2's agent `$DISCO_VM_AGENT` read by the driver superseded by
-  [26-11-11-215](26-11-11-215-a-driver-declares-and-validates-its-own-configuration-and-reads-no-environment-for-it.md))
+  [26-11-11-215](26-11-11-215-a-driver-declares-and-validates-its-own-configuration-and-reads-no-environment-for-it.md);
+  §4's forwards from a guest to a host socket and to a peer, and §5's `Egress{}`,
+  superseded by
+  [26-12-17-180](26-12-17-180-an-instances-egress-is-open-or-reaches-one-instance-and-allowlists-networks-and-forwards-leave-the-seam.md))
 - **Date**: 2026-10-31
 
 ## Context

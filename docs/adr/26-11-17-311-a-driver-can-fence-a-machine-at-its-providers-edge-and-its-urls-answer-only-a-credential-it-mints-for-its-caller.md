@@ -4,7 +4,10 @@
   always in a header superseded by
   [26-12-04-945](26-12-04-945-a-credential-with-no-header-is-a-token-in-the-url-itself.md);
   §4's revoke by `Upgrade` superseded by
-  [26-12-17-654](26-12-17-654-upgrade-is-removed-and-an-archil-vm-with-a-data-disk-keeps-it-until-it-is-destroyed.md))
+  [26-12-17-654](26-12-17-654-upgrade-is-removed-and-an-archil-vm-with-a-data-disk-keeps-it-until-it-is-destroyed.md);
+  §1's `Networks`, §2, and §5's close-dns case,
+  superseded by
+  [26-12-17-180](26-12-17-180-an-instances-egress-is-open-or-reaches-one-instance-and-allowlists-networks-and-forwards-leave-the-seam.md))
 - **Date**: 2026-11-17
 - **Issue**: #186 (for discobox-ai/discobox's ADR 26-11-16-619 §§1–2)
 - **Supersedes in part** (both shipped, so superseded, not amended):
