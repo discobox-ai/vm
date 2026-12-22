@@ -25,11 +25,23 @@
 - **A change to the fence needs a run on boxd.** Run `TestTheFenceOnBoxd` on
   boxd itself in every region the driver is used in, after any change to
   `fence.go` or to what Create sends for a fenced VM. That test makes
-  fresh VMs only, so for a change to a restore also run `TestConformance` on
-  boxd. The fake API passes whatever boxd does (ADR 26-12-17-180 §5).
+  fresh VMs only, so for a change to a restore or to Commit also run
+  `TestConformance` and `TestACopyCutShortOnBoxd` on boxd. The fake API passes whatever boxd does (ADR 26-12-17-180 §5).
 - **A restored machine starts on its snapshot's networks.** Every create from
   a committed VM must set or clear them. The fake once gave a restore none,
   so the leak showed only in the conformance suite's run on boxd.
+- **A create can end after any of its calls, and what it leaves is never read
+  as open or as fenced to a VM.** Check a change to Create, Commit, or a
+  machine's networks by cutting the create after each call. Commit marks every
+  copy (`markCopies`) for this. A mark once shared the name of a target's
+  network, so a copy cut short after its allowlist read as fenced to the VM it
+  was copied from. Every path that boots a machine, Commit's own included,
+  first refuses one that was cut short (`cutShort`).
+- **One read does not say what a write did.** boxd's `GetVm` can answer with
+  what a machine had before a write that boxd already answered. Read back
+  through `readBack`, and never skip a write that a fence needs because a read
+  says it is not needed. A Commit that read back once failed in the
+  conformance suite's run on boxd.
 - **An `org` key makes no fenced VM.** Before lifting that, run
   `TestTheFenceOnBoxd` with an `org` key, and find a way to tell whether the
   org holds a host-bound secret that reaches shared machines.

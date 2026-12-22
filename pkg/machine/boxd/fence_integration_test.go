@@ -11,6 +11,7 @@ import (
 
 	"github.com/discobox-ai/vm/pkg/guest"
 	"github.com/discobox-ai/vm/pkg/machine"
+	"github.com/discobox-ai/vm/pkg/machine/boxd/internal/boxdapi"
 )
 
 // probeScript answers, as one JSON object, what a guest reaches, of the
@@ -274,5 +275,88 @@ sudo systemd-run python3 -m http.server %d --directory /srv/fence`, label, strin
 			}
 			delete(running, label)
 		}
+	}
+}
+
+// TestACopyCutShortOnBoxd checks on boxd itself that a restore starts on the
+// network Commit put its snapshot's machine on, so that a create from a
+// committed VM that ends there is known for one, and is not started. A copy
+// made whole is open, and starts. It makes three billable machines.
+func TestACopyCutShortOnBoxd(t *testing.T) {
+	if os.Getenv(IntegrationEnv) != "1" || !live() {
+		t.Skipf("set %s=1, %s and %s to check a copy cut short on boxd, which bills the account", IntegrationEnv, APIKeyEnv, RegionEnv)
+	}
+	d := envDriver(t, machine.KeyFromEnv("boxd"))
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Minute)
+	defer cancel()
+	api, err := d.api.API(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	suffix := randomID()[:8]
+	remove := func(inst machine.Instance) {
+		t.Cleanup(func() {
+			if err := d.Destroy(context.Background(), inst); err != nil {
+				t.Errorf("destroy %s: %v", inst.Name, err)
+			}
+		})
+	}
+	source, err := d.Create(ctx, machine.InstanceSpec{Name: "cut-source-" + suffix})
+	if err != nil {
+		t.Fatal(err)
+	}
+	committed, err := d.Commit(ctx, source)
+	if err != nil {
+		remove(source)
+		t.Fatal(err)
+	}
+	remove(committed)
+
+	name := "cut-short-" + suffix
+	made, err := api.CreateVmFromSnapshot(ctx, &boxdapi.CreateVmFromSnapshotRequest{Snapshot: d.machineName(committed.Name), Name: d.machineName(name)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	remove(machine.Instance{ID: made.GetVmId(), Name: name})
+	if _, err := waitVM(ctx, api, made.GetVmId(), "running"); err != nil {
+		t.Fatal(err)
+	}
+	if err := powerOff(ctx, api, made.GetVmId()); err != nil {
+		t.Fatal(err)
+	}
+	vm, err := api.GetVm(ctx, &boxdapi.GetVmRequest{VmId: made.GetVmId()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("the restore is on networks %q, with egress %q, isolated %t", vm.GetNetworks(), vm.GetEgressAllow(), vm.GetIsolated())
+	cut, err := d.Instance(ctx, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cut.Egress == nil || *cut.Egress != (machine.EgressTo{}) {
+		t.Errorf("a copy cut short reads as fenced to %+v, want nothing", cut.Egress)
+	}
+	if _, err := d.Start(ctx, cut, machine.BootOptions{}); err == nil || !strings.Contains(err.Error(), "cut short") {
+		t.Errorf("start of a copy cut short: %v", err)
+	}
+
+	// One call later its allowlist is set, and it is fenced to no VM.
+	if _, err := api.SetVmEgressAllow(ctx, &boxdapi.SetVmEgressAllowRequest{Vm: made.GetVmId(), Entries: nothingAllowed}); err != nil {
+		t.Fatal(err)
+	}
+	if cut, err = d.Instance(ctx, name); err != nil || cut.Egress == nil || *cut.Egress != (machine.EgressTo{}) {
+		t.Errorf("a copy cut short after its allowlist reads as fenced to %+v, %v, want nothing", cut.Egress, err)
+	}
+
+	whole, err := d.Create(ctx, machine.InstanceSpec{Name: "cut-whole-" + suffix, From: &committed})
+	if err != nil {
+		t.Fatal(err)
+	}
+	remove(whole)
+	if whole.Egress != nil {
+		t.Errorf("a copy made whole is fenced to %+v", whole.Egress)
+	}
+	if _, err := d.Start(ctx, whole, machine.BootOptions{}); err != nil {
+		t.Errorf("start of a copy made whole: %v", err)
 	}
 }

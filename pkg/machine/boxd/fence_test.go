@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -32,6 +33,11 @@ func TestEgressOf(t *testing.T) {
 		{"bare, on a network of someone's own", &boxdapi.GetVmResponse{Isolated: true, Networks: []string{"pool"}}, nil},
 		{"the driver's, cut short before its allowlist", &boxdapi.GetVmResponse{Isolated: true, Networks: []string{network}}, nothing},
 		{"the driver's", &boxdapi.GetVmResponse{Isolated: true, Networks: []string{network}, EgressAllow: none}, target},
+		{"the driver's, left by a commit that failed on its copies' network too", &boxdapi.GetVmResponse{Name: "dvm-default--box", Isolated: true, Networks: []string{network, "cpy-default--box"}, EgressAllow: none}, target},
+		{"open, left by a commit that failed", &boxdapi.GetVmResponse{Name: "dvm-default--box", Networks: []string{"cpy-default--box"}}, nil},
+		{"a copy, cut short before its allowlist", &boxdapi.GetVmResponse{Name: "dvm-default--copy", Networks: []string{"cpy-default--box"}}, nothing},
+		{"a copy, cut short after its allowlist", &boxdapi.GetVmResponse{Name: "dvm-default--copy", Isolated: true, Networks: []string{"cpy-default--box"}, EgressAllow: none}, nothing},
+		{"a copy of a fenced VM, cut short after its allowlist", &boxdapi.GetVmResponse{Name: "dvm-default--copy", Isolated: true, Networks: []string{network, "cpy-default--box"}, EgressAllow: none}, nothing},
 		{"not isolated", &boxdapi.GetVmResponse{Networks: []string{network}, EgressAllow: none}, nothing},
 		{"on no network", &boxdapi.GetVmResponse{Isolated: true, EgressAllow: none}, nothing},
 		{"on two networks", &boxdapi.GetVmResponse{Isolated: true, Networks: []string{network, "dvm-provider--other"}, EgressAllow: none}, nothing},
@@ -78,6 +84,8 @@ func (f *fakeAPI) machineOf(t *testing.T, inst machine.Instance) fakeVM {
 // network beside its own. A machine boxd does not report fenced as asked is
 // destroyed, and Create fails with boxd's error where it gave one.
 func TestFencedInstances(t *testing.T) {
+	defer func(limit time.Duration) { writeShows = limit }(writeShows)
+	writeShows = time.Second
 	d, fake := fakeDriver(t, t.TempDir())
 	ctx := t.Context()
 	theirs := fakeKeyed(t, fake, "provider", d.api.keys)
@@ -214,6 +222,187 @@ func TestAStartRefusesAVMCutShortOfItsFence(t *testing.T) {
 	}
 	if err := start([]string{"example.com"}); err != nil {
 		t.Errorf("start of a VM with an older release's allowlist: %v", err)
+	}
+}
+
+// TestACopyCutShortNeverBootsOpen: a create from a committed VM that ends once
+// boxd restores the snapshot leaves a machine with no allowlist, whatever the
+// VM committed was: open, bare, a target, or fenced to a VM of the copy's own
+// name. Each reads as fenced to nothing, and neither Start nor Commit runs it,
+// and no VM is fenced to one. One that ends a call later, with its allowlist
+// set, reads as fenced to nothing too, and not to a VM it was not fenced to.
+func TestACopyCutShortNeverBootsOpen(t *testing.T) {
+	d, _ := fakeDriver(t, t.TempDir())
+	ctx := t.Context()
+	api, err := d.api.API(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	create := func(spec machine.InstanceSpec) machine.Instance {
+		t.Helper()
+		inst, err := d.Create(ctx, spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return inst
+	}
+	target := create(machine.InstanceSpec{Name: "target"})
+	other := create(machine.InstanceSpec{Name: "other"})
+	sources := []machine.Instance{
+		create(machine.InstanceSpec{Name: "plain"}),
+		create(machine.InstanceSpec{Name: "bare", Bare: true}),
+		create(machine.InstanceSpec{Name: "fenced", Egress: &machine.EgressTo{Instance: "target"}}),
+		other,
+		target,
+	}
+	create(machine.InstanceSpec{Name: "to-other", Egress: &machine.EgressTo{Instance: "other"}})
+	for _, source := range sources {
+		if _, err := d.Commit(ctx, source); err != nil {
+			t.Fatal(err)
+		}
+	}
+	committed, err := d.Instance(ctx, "target")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Destroy(ctx, committed); err != nil {
+		t.Fatal(err)
+	}
+	copies := map[string]string{"plain": "copy-plain", "bare": "copy-bare", "fenced": "target", "other": "copy-other"}
+	for source, name := range copies {
+		made, err := api.CreateVmFromSnapshot(ctx, &boxdapi.CreateVmFromSnapshotRequest{Snapshot: d.machineName(source), Name: d.machineName(name)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := powerOff(ctx, api, made.GetVmId()); err != nil {
+			t.Fatal(err)
+		}
+		inst, err := d.Instance(ctx, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if inst.Egress == nil || *inst.Egress != (machine.EgressTo{}) {
+			t.Errorf("a cut-short copy of %s reads as fenced to %+v, want nothing", source, inst.Egress)
+		}
+		if _, err := d.Start(ctx, inst, machine.BootOptions{}); err == nil || !strings.Contains(err.Error(), "cut short") {
+			t.Errorf("start of a cut-short copy of %s: %v", source, err)
+		}
+		if _, err := d.Commit(ctx, inst); err == nil || !strings.Contains(err.Error(), "cut short") {
+			t.Errorf("commit of a cut-short copy of %s: %v", source, err)
+		}
+		if _, err := d.Create(ctx, machine.InstanceSpec{Name: "near", Egress: &machine.EgressTo{Instance: name}}); err == nil {
+			t.Errorf("a VM was fenced to a cut-short copy of %s", source)
+		} else if source != "bare" && source != "fenced" && !errors.Is(err, errUnfinished) {
+			t.Errorf("fenced to a cut-short copy of %s: %v", source, err)
+		}
+		if state, err := d.State(ctx, inst); err != nil || state != machine.StateStopped {
+			t.Errorf("the refused copy of %s is %v, %v, want stopped", source, state, err)
+		}
+	}
+	for source := range copies {
+		name := "late-" + source
+		made, err := api.CreateVmFromSnapshot(ctx, &boxdapi.CreateVmFromSnapshotRequest{Snapshot: d.machineName(source), Name: d.machineName(name), Isolated: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := api.SetVmEgressAllow(ctx, &boxdapi.SetVmEgressAllowRequest{Vm: made.GetVmId(), Entries: nothingAllowed}); err != nil {
+			t.Fatal(err)
+		}
+		if inst, err := d.Instance(ctx, name); err != nil || inst.Egress == nil || *inst.Egress != (machine.EgressTo{}) {
+			t.Errorf("a copy of %s cut short after its allowlist reads as fenced to %+v, %v, want nothing", source, inst.Egress, err)
+		}
+	}
+	plain, err := d.Instance(ctx, "plain")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if inst := create(machine.InstanceSpec{Name: "whole", From: &plain}); inst.Egress != nil {
+		t.Errorf("a copy that was made whole is fenced to %+v", inst.Egress)
+	}
+}
+
+// TestACommitKeepsItsCopiesMarked: a create fenced to a VM while that VM is
+// committed writes its networks from what they were before, and the snapshot
+// still marks its copies.
+func TestACommitKeepsItsCopiesMarked(t *testing.T) {
+	d, fake := fakeDriver(t, t.TempDir())
+	ctx := t.Context()
+	base, err := d.Create(ctx, machine.InstanceSpec{Name: "base"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	own := targetNetwork(machine.EgressTo{Pool: base.Pool, Instance: base.Name})
+	fake.mu.Lock()
+	fake.onStart = func(v *fakeVM) { v.networks = []string{own} }
+	fake.mu.Unlock()
+	if _, err := d.Commit(ctx, base); err != nil {
+		t.Fatal(err)
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if got := fake.snapshots[d.machineName("base")].networks; !slices.Contains(got, copyNetwork(d.machineName("base"))) {
+		t.Errorf("the snapshot's machine was on networks %q, which mark no copy", got)
+	}
+}
+
+// TestAReadBehindAWriteIsNotTakenForIt: boxd answers a read with what a machine
+// had before the last write, for a moment. A commit, an open copy, a copy
+// fenced, and a fresh fenced VM are all made, and hold what was written.
+func TestAReadBehindAWriteIsNotTakenForIt(t *testing.T) {
+	d, fake := fakeDriver(t, t.TempDir())
+	ctx := t.Context()
+	target := fencedTarget(t, d)
+	fake.staleReads.Store(2)
+	base, err := commitFresh(ctx, d, "base")
+	if err != nil {
+		t.Fatal(err)
+	}
+	to := &machine.EgressTo{Pool: target.Pool, Instance: target.Name}
+	for name, spec := range map[string]machine.InstanceSpec{
+		"open":   {From: &base},
+		"copy":   {From: &base, Egress: to},
+		"fenced": {Egress: to},
+	} {
+		spec.Name = name
+		inst, err := d.Create(ctx, spec)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		v := fake.machineOf(t, inst)
+		if spec.Egress == nil {
+			if inst.Egress != nil || len(v.networks) != 0 || len(v.egress) != 0 {
+				t.Errorf("%s is fenced to %+v, on networks %q, with allowlist %q", name, inst.Egress, v.networks, v.egress)
+			}
+		} else if inst.Egress == nil || *inst.Egress != *to || !slices.Equal(v.networks, []string{targetNetwork(*to)}) || !slices.Equal(v.egress, nothingAllowed) {
+			t.Errorf("%s is fenced to %+v, on networks %q, with allowlist %q", name, inst.Egress, v.networks, v.egress)
+		}
+	}
+}
+
+// TestAStartLeavesATargetBeingMade: a fenced VM starts while its target, made
+// again under its name, is still on its snapshot's networks, and they are left
+// for the target's own create to replace.
+func TestAStartLeavesATargetBeingMade(t *testing.T) {
+	d, fake := fakeDriver(t, t.TempDir())
+	ctx := t.Context()
+	target := fencedTarget(t, d)
+	box, err := d.Create(ctx, machine.InstanceSpec{Name: "box", Egress: &machine.EgressTo{Instance: target.Name}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake.mu.Lock()
+	unfinished := []string{"cpy-default--base"}
+	fake.vms[target.ID].networks = unfinished
+	fake.mu.Unlock()
+	m, err := d.Start(ctx, box, machine.BootOptions{})
+	if err != nil {
+		t.Fatalf("start of a VM whose target is being made: %v", err)
+	}
+	if err := m.Kill(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if v := fake.machineOf(t, target); !slices.Equal(v.networks, unfinished) {
+		t.Errorf("the start left the target on networks %q, want %q", v.networks, unfinished)
 	}
 }
 

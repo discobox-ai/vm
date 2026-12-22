@@ -124,7 +124,12 @@ type fakeAPI struct {
 	egressIgnored atomic.Bool
 	// networksIgnored has SetVmNetworks answer and change nothing.
 	networksIgnored atomic.Bool
-	egressRefused   atomic.Bool
+	// staleReads is how many reads of a machine answer, after each write of
+	// its networks or allowlist, with what it had before, as boxd was seen to.
+	staleReads atomic.Int32
+	// onStart is called with a machine StartVm boots, under the lock.
+	onStart       func(*fakeVM)
+	egressRefused atomic.Bool
 	// unseen makes the next lookups of a new machine by ID or name answer
 	// NotFound, as boxd's SetAutoSuspendTimeout did for a machine CreateVm
 	// had just made (region fra, 2026-11-15). ListVms still lists it.
@@ -341,6 +346,10 @@ type fakeVM struct {
 	// a restore too: only a snapshot of a machine spec, which the driver
 	// never makes, carries one.
 	egress []string
+	// stale is how many reads still answer staleNetworks and staleEgress
+	// (fakeAPI.staleReads).
+	stale                      int
+	staleNetworks, staleEgress []string
 }
 
 type fakeSnapshot struct {
@@ -578,6 +587,7 @@ func (f *fakeAPI) SetVmNetworks(_ context.Context, req *boxdapi.SetVmNetworksReq
 	if err != nil {
 		return nil, err
 	}
+	v.outdate(int(f.staleReads.Load()))
 	if !f.networksIgnored.Load() {
 		v.networks = req.GetNetworks()
 	}
@@ -600,6 +610,7 @@ func (f *fakeAPI) SetVmEgressAllow(_ context.Context, req *boxdapi.SetVmEgressAl
 	if len(entries) > 1 {
 		entries = slices.DeleteFunc(slices.Clone(entries), func(e string) bool { return e == "none" })
 	}
+	v.outdate(int(f.staleReads.Load()))
 	if !f.egressIgnored.Load() {
 		v.egress = entries
 	}
@@ -628,6 +639,10 @@ func (f *fakeAPI) GetVm(_ context.Context, req *boxdapi.GetVmRequest) (*boxdapi.
 		f.onGetVM()
 	}
 	info := f.info(v)
+	if v.stale > 0 {
+		v.stale--
+		info.Networks, info.EgressAllow = v.staleNetworks, v.staleEgress
+	}
 	if v.lagging > 0 {
 		v.lagging--
 		info.Status = "running"
@@ -639,6 +654,15 @@ func (f *fakeAPI) GetVm(_ context.Context, req *boxdapi.GetVmRequest) (*boxdapi.
 		info.Status = "starting"
 	}
 	return info, nil
+}
+
+// outdate has the next reads of the machine answer with the networks and
+// allowlist it has now, whatever is written next.
+func (v *fakeVM) outdate(reads int) {
+	if v.stale == 0 {
+		v.staleNetworks, v.staleEgress = v.networks, v.egress
+	}
+	v.stale = reads
 }
 
 // info is a machine as GetVm and ListVms report it.
@@ -713,6 +737,9 @@ func (f *fakeAPI) StartVm(_ context.Context, req *boxdapi.StartVmRequest) (*boxd
 	case "stopped":
 		f.boot(v)
 		v.starting = max(f.startingReads, 1)
+		if f.onStart != nil {
+			f.onStart(v)
+		}
 	case "starting", "running":
 	case "suspended", "standby":
 		v.status = "running"

@@ -92,7 +92,9 @@ type BoxdApiClient interface {
 	// SetAutoSuspendTimeout). A machine's name finds it as its id does (nyc,
 	// 2026-11-16). Its status can lag a move boxd has begun: a suspended
 	// machine StartVm resumed still read suspended (fra, 2026-11-22, vm#214),
-	// for how long is not known, though it ran a second later.
+	// for how long is not known, though it ran a second later. Its networks can
+	// lag a write too: the GetVm after SetVmNetworks was answered, with one
+	// network, read none (nyc, 2026-12-22, once in dozens of commits).
 	GetVm(ctx context.Context, in *GetVmRequest, opts ...grpc.CallOption) (*GetVmResponse, error)
 	// Every machine in the caller's context, with no paging.
 	ListVms(ctx context.Context, in *ListVmsRequest, opts ...grpc.CallOption) (*ListVmsResponse, error)
@@ -137,6 +139,11 @@ type BoxdApiClient interface {
 	// vm#247). The restored machine stopped, ResizeVm to 4 vCPU and 16 GiB
 	// answered that size with rebooted unset, GetVm read it so and stopped,
 	// and its guest booted with 4 CPUs and 16 GiB (fra, 2026-12-01).
+	// The restore starts on the networks its snapshot's machine was on when the
+	// snapshot was taken, and with no egress allowlist, though that machine had
+	// one of `none` (nyc, 2026-12-22). The request takes neither, so
+	// SetVmEgressAllow and SetVmNetworks follow it. It inherits `isolated` too
+	// (see CreateVmFromSnapshotRequest).
 	CreateVmFromSnapshot(ctx context.Context, in *CreateVmFromSnapshotRequest, opts ...grpc.CallOption) (*CreateVmResponse, error)
 	ResizeVm(ctx context.Context, in *ResizeVmRequest, opts ...grpc.CallOption) (*ResizeVmResponse, error)
 	// Every machine has a default proxy at <machine>.<zone>: an HTTPS domain
@@ -548,7 +555,9 @@ type BoxdApiServer interface {
 	// SetAutoSuspendTimeout). A machine's name finds it as its id does (nyc,
 	// 2026-11-16). Its status can lag a move boxd has begun: a suspended
 	// machine StartVm resumed still read suspended (fra, 2026-11-22, vm#214),
-	// for how long is not known, though it ran a second later.
+	// for how long is not known, though it ran a second later. Its networks can
+	// lag a write too: the GetVm after SetVmNetworks was answered, with one
+	// network, read none (nyc, 2026-12-22, once in dozens of commits).
 	GetVm(context.Context, *GetVmRequest) (*GetVmResponse, error)
 	// Every machine in the caller's context, with no paging.
 	ListVms(context.Context, *ListVmsRequest) (*ListVmsResponse, error)
@@ -593,6 +602,11 @@ type BoxdApiServer interface {
 	// vm#247). The restored machine stopped, ResizeVm to 4 vCPU and 16 GiB
 	// answered that size with rebooted unset, GetVm read it so and stopped,
 	// and its guest booted with 4 CPUs and 16 GiB (fra, 2026-12-01).
+	// The restore starts on the networks its snapshot's machine was on when the
+	// snapshot was taken, and with no egress allowlist, though that machine had
+	// one of `none` (nyc, 2026-12-22). The request takes neither, so
+	// SetVmEgressAllow and SetVmNetworks follow it. It inherits `isolated` too
+	// (see CreateVmFromSnapshotRequest).
 	CreateVmFromSnapshot(context.Context, *CreateVmFromSnapshotRequest) (*CreateVmResponse, error)
 	ResizeVm(context.Context, *ResizeVmRequest) (*ResizeVmResponse, error)
 	// Every machine has a default proxy at <machine>.<zone>: an HTTPS domain

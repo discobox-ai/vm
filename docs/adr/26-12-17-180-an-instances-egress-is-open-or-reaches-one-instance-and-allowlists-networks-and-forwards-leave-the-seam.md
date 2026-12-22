@@ -319,13 +319,44 @@ these rules replace it:
 - A machine with no allowlist reads back as open, even when it is on a
   network, because it reaches every host. A target is one. So is a machine
   that an older release put on a network without an allowlist.
-- The exception is a machine with no allowlist on the network of a target
-  other than itself. A create that stopped partway leaves such a machine. It
-  reads back as fenced to nothing, and Start refuses it.
+- The exception is a machine that a create left when it stopped partway: one
+  with no allowlist on another target's network, or on the network that a
+  commit gives its copies. It reads back as fenced to nothing, and neither
+  Start nor Commit boots it.
 
-A caller that asked for a fence compares what it reads back with its target,
-so it refuses a machine that reads back as open. The rule for an archil
-sandbox with a policy does not change.
+A copy that stopped partway needs one more step to fall under that exception.
+boxd restores a snapshot onto the networks of the machine it was taken of,
+and with no allowlist. Commit therefore puts a machine on a network kept for
+its copies before it takes the snapshot, so every copy starts on that network.
+Create takes the copy off it. The network's name cannot be a target's,
+so a copy that stopped after its allowlist was set reads back as fenced to
+nothing, and never as fenced to the machine it was copied from.
+
+**Copies of a snapshot that an older release committed are not marked.** If a
+create from such a snapshot stops between the restore and the fence, the
+machine it leaves reads back as open, and Start boots it with full internet
+access. boxd reports nothing that tells it from an open machine. Only the
+caller can catch it. A caller that asked for a fence must compare what it
+reads back with its target, and make the machine again where they differ.
+
+**A driver's "fenced to nothing" does not say that a machine is closed.** A
+local record that reads back so boots with no network device. A machine at a
+provider keeps the fence the provider holds, so an older release's allowlist
+still lets it reach the hosts on that list. A create that stopped partway can
+leave a machine that is running with open egress. The value means that the
+driver did not write the fence or did not finish it, and that a caller makes
+the machine again.
+
+**Fencing an instance changes its target's networks for good.** boxd takes a
+machine that names a network out of its org's default network. The first
+create fenced to a target puts the target on the network of §5, and does so
+before it makes the fenced machine. From then on the target and the org's
+other unfenced machines do not reach each other at `<machine>.boxd`, even if
+boxd then refuses the create, and after the fenced machine is removed. The
+target's internet access and ingress URL do not change. A commit that fails
+also takes the machine it was committing out of the default network.
+
+The rule for an archil sandbox with a policy does not change.
 
 ### 8. Left to implementation, not decided here
 

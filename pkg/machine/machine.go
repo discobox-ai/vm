@@ -678,11 +678,11 @@ type EgressTo struct {
 	// Pool is the target's pool. Empty in an InstanceSpec is the new
 	// instance's own. In an Instance it is always set where Instance is.
 	Pool string `json:"pool,omitempty"`
-	// Instance is the target's name. It is empty only in an Instance that is
-	// fenced to nothing: one whose fence is not one the driver writes, such as
-	// one an older disco-vm wrote (ADR 26-12-17-180 §7). It is never read as
-	// open, and a caller makes the VM again. An InstanceSpec's is refused
-	// without it.
+	// Instance is the target's name. It is empty only in an Instance whose
+	// fence is not one the driver writes, such as one an older disco-vm wrote,
+	// or whose create was cut short (ADR 26-12-17-180 §7). That does not say
+	// the VM is closed: it may still reach what its provider lets it. A caller
+	// makes the VM again. An InstanceSpec's is refused without it.
 	Instance string `json:"instance,omitempty"`
 }
 
@@ -736,7 +736,9 @@ type Instance struct {
 	// BareAlways driver's every VM.
 	Bare bool `json:"bare,omitempty"`
 	// Egress is the instance's fence, as the driver reads it back from what
-	// holds it: nil is open, and one that names no instance reaches nothing
+	// holds it. Nil is open. One that names no instance is a fence the driver
+	// did not write or did not finish, so the VM may still reach what its
+	// provider lets it, every host included, and the caller makes the VM again
 	// (EgressTo.Instance).
 	Egress *EgressTo `json:"egress,omitempty"`
 	// Release is the guest OS release an install resolved its media to,
