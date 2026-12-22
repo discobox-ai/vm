@@ -131,3 +131,9 @@ version's.
   `fakeProc.kill` closes the pipe to end it. A test that ends a fake process waits until the command
   has started (it prints), so the end can't get in before the stdin copy
   exists (`TestAProcessTheFakeEndsWithItsStdinOpenEnds`).
+- **A measurement of silence counts only calls to which nothing came back.**
+  An error status is counted apart, because it does not show whether the
+  toolbox is deaf: a gateway or a proxy in front can send a 401, a 502, or a
+  504 for one that is. Only a 2xx, with the held token or a new one, shows
+  that it is not. `TestToolboxProbe` keeps these apart (`verdict`), because a
+  deaf toolbox and a stale token need different repairs.
