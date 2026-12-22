@@ -69,19 +69,18 @@ func (*Hypervisor) Name() string { return "libkrun" }
 
 // Capabilities: Linux guests from the base, with no install, no cap on how
 // many run, commits and copies of them, virtiofs shares, the agent handed in
-// at every boot, the agent's and the service's guest ports and forwards out,
-// and no network device as the empty fence. No keys, no bare machine or
-// networks.
+// at every boot, the agent's and the service's guest ports, and a guest with no
+// network device and a relay to one instance as the fence. No keys, and no
+// bare machine.
 func (*Hypervisor) Capabilities() machine.Capabilities {
 	return machine.Capabilities{
 		GuestOS:           []machine.OS{machine.Linux},
 		Commit:            true,
 		SharedDirectories: true,
 		Ports:             true,
-		AcrossPools:       true,
 		Agent:             true,
 		Keys:              machine.KeyCapabilities{Mode: machine.KeysNone},
-		Egress:            []machine.EgressFence{machine.EgressNone},
+		EgressTo:          true,
 	}
 }
 

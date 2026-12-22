@@ -21,7 +21,8 @@
 // A Virtualization.framework machine dies with the process that booted it,
 // and an HCS machine belongs to vmcompute, so Start runs each instance under
 // a shim process of its own (ShimMain), which boots it, holds it, and serves
-// its guest operations, its agent's and service's ports, and its forwards
+// its guest operations, its agent's and service's ports, and, for a
+// fenced instance, the relay to its target (EgressTo),
 // on an owner-only Unix socket, and its URL on the host's loopback. Any process of the owner's
 // attaches to it there (Attach).
 package local
@@ -67,15 +68,19 @@ type InstanceSpec struct {
 	// Prepare may fill from its base (vz pulls a Linux guest image there).
 	// It may not exist yet.
 	CacheDir string
-	// Egress is the fence the instance was created with, which its record
-	// keeps: nil is none. A hypervisor holds it at every boot (vz: an empty
-	// Allow is no network device).
-	Egress *machine.Egress
-	// Forwards are the instance's forwards, which its record keeps. A
-	// hypervisor that must map a guest port to the host before its VM starts
-	// (libkrun) maps each one's Port at every boot (ADR 26-11-03-247).
-	Forwards []machine.Forward
+	// Egress is the instance's fence, which its record keeps: nil is open.
+	// Set, the hypervisor boots the guest with no network device, at every
+	// boot, and, where it names a target (Relays), lets the guest reach the
+	// host on guest.TargetPort alone (HostListener).
+	Egress *machine.EgressTo
 }
+
+// Fenced reports that the instance boots with no network device.
+func (s InstanceSpec) Fenced() bool { return s.Egress != nil }
+
+// Relays reports that the instance's shim relays guest.TargetPort to a
+// target: it is fenced to one, not to nothing.
+func (s InstanceSpec) Relays() bool { return s.Egress != nil && s.Egress.Instance != "" }
 
 // Parent is the committed VM the instance is a copy of. A fresh VM has
 // none.
@@ -165,6 +170,16 @@ type Hypervisor interface {
 	// an owner-only local socket instead (Driver.Capabilities). The driver
 	// reports the URLs, whatever the hypervisor's Capabilities say.
 	SharesLoopback() bool
+}
+
+// HostListener is a running machine whose guest processes can connect out to
+// the host. A hypervisor that reports Capabilities.EgressTo boots machines
+// that implement it.
+type HostListener interface {
+	// Listen accepts the connections guest processes open to the host on a
+	// port: AF_VSOCK to the host (CID 2) on vz and libkrun. A guest dials it
+	// with guest.DialHost. It lasts until it is closed or the machine stops.
+	Listen(port uint32) (net.Listener, error)
 }
 
 // VM is a machine a Hypervisor booted, as the process that booted it (the

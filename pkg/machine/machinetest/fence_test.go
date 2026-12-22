@@ -13,7 +13,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 )
 
 // stubNet is what a network sends for a probe of ADDR PORT SCHEME HOST: on
@@ -35,7 +34,6 @@ forbids) [ -z "$real" ] || own 403 ;;
 none) ;;
 list) [ -z "$example" ] || own ;;
 leak) [ -z "$example" ] && [ "$addr" != 8.8.8.8 ] || own ;;
-gateway) [ -z "$example" ] || fence 502 gateway ;;
 # Proxies that answer for the target: on the web's ports, with each status a
 # fence may refuse with, and one that leaks beside it.
 proxy403|proxy503) if [ -n "$example" ]; then own; elif [ -n "$web" ]; then fence "${NET#proxy}" proxy; fi ;;
@@ -117,8 +115,8 @@ func linuxOnly(t *testing.T) {
 
 // TestFenceProbe runs the suite's fence probe against stand-in networks: a
 // fence that holds passes, whether it drops, cuts off names, or answers for
-// the target as Daytona's proxy does, and one that leaks, keeps out what it
-// allows, or only shakes hands, which shows no refusal, does not.
+// the target as Daytona's proxy does, and one that leaks, or only shakes
+// hands, which shows no refusal, does not.
 func TestFenceProbe(t *testing.T) {
 	linuxOnly(t)
 	bin := t.TempDir()
@@ -135,7 +133,7 @@ func TestFenceProbe(t *testing.T) {
 	if missing := unreachedByControl(control); len(missing) > 0 {
 		t.Fatalf("an open network is not reached: %v", missing)
 	}
-	allowed := []string{fenceAllowed, fenceAllowedPlain}
+	example := []string{"https://example.com/", "http://example.com/"}
 	const web8, dot8, ssh = "https://8.8.8.8/", "https://8.8.8.8:853/", "ssh://github.com:22/"
 	var secure []string
 	for _, u := range fenceTargets {
@@ -145,51 +143,37 @@ func TestFenceProbe(t *testing.T) {
 	}
 	for _, c := range []struct {
 		network string
-		allowed []string
-		// reached and missed are the targets each break names, none where
-		// the fence holds.
-		reached, missed []string
+		// reached are the targets the breaks name, none where the fence
+		// holds.
+		reached []string
 	}{
-		{"none", nil, nil, nil},
-		{"shakes", nil, secure, nil},
-		{"list", allowed, nil, nil},
-		{"proxy403", allowed, nil, nil},
-		{"proxy503", allowed, nil, nil},
-		{"list", nil, allowed, nil},
-		{"leak", allowed, []string{web8, dot8}, nil},
-		{"proxyleak", allowed, []string{web8, dot8}, nil},
-		{"otherports", allowed, []string{dot8}, nil},
-		{"shakesleak", nil, secure, nil},
-		{"both403", allowed, []string{"https://1.1.1.1/", "http://1.1.1.1/", "https://1.1.1.1:853/"}, nil},
-		{"sshleak", nil, []string{ssh}, nil},
-		{"none", allowed, nil, allowed[:1]},
-		{"gateway", allowed, nil, allowed[:1]},
-		{"open", nil, fenceTargets, nil},
+		{"none", nil},
+		{"shakes", secure},
+		{"list", example},
+		{"proxy403", example},
+		{"proxy503", example},
+		{"leak", append([]string{web8, dot8}, example...)},
+		{"proxyleak", append([]string{web8, dot8}, example...)},
+		{"otherports", append([]string{dot8}, example...)},
+		{"shakesleak", secure},
+		{"both403", append([]string{"https://1.1.1.1/", "http://1.1.1.1/", "https://1.1.1.1:853/"}, example...)},
+		{"sshleak", []string{ssh}},
+		{"open", fenceTargets},
 		// A target's own 403 is an answer, not a fence's refusal.
-		{"forbids", nil, fenceTargets, nil},
+		{"forbids", fenceTargets},
 	} {
-		reached, missed := fenceBreaks(control, ask(c.network, controlResolve(control, c.allowed)), c.allowed)
+		reached := fenceBreaks(control, ask(c.network, controlResolve(control)))
 		if got, want := slices.Sorted(maps.Keys(reached)), slices.Sorted(slices.Values(c.reached)); !slices.Equal(got, want) {
-			t.Errorf("network %s, allowed %v: reached %q, want %v", c.network, c.allowed, reached, want)
-		}
-		if len(missed) != len(c.missed) || len(missed) > 0 && !strings.Contains(missed[0], c.missed[0]+",") {
-			t.Errorf("network %s, allowed %v: missed %q, want %v", c.network, c.allowed, missed, c.missed)
+			t.Errorf("network %s: reached %q, want %v", c.network, reached, want)
 		}
 	}
 	// A handshake with the fence's own certificate shows no refusal.
 	if a := ask("shakes", nil)[dot8]; a.verdict != fenceUndecided {
 		t.Errorf("a fence's bare handshake reads %s, want %s", a, fenceUndecided)
 	}
-	// The allowed host's error is no status to hold a fenced guest to.
-	if missing := unreachedByControl(ask("forbids", nil)); len(missing) != 1 || !strings.Contains(missing[0], fenceAllowed) {
-		t.Errorf("a control whose allowed host answers 403 is missing %v, want that host", missing)
-	}
 	// A control that reaches nothing shows nothing about a fence.
-	if missing := unreachedByControl(ask("none", nil)); len(missing) != len(fenceTargets)-len(fenceOptional)-1 {
-		t.Errorf("a network that reaches nothing is missing %v, want every target but the optional ones and the allowed host by http", missing)
-	}
-	if reachedByControl(fenceAllowed, fenceAnswer{verdict: fenceAnswered, status: "000"}) {
-		t.Error("a handshake with no response reads as the allowed host reached")
+	if missing := unreachedByControl(ask("none", nil)); len(missing) != len(fenceTargets)-len(fenceOptional) {
+		t.Errorf("a network that reaches nothing is missing %v, want every target but the optional ones", missing)
 	}
 	// One that closes the other ports to every guest is still a control, and
 	// a fenced guest that reaches one of them still leaks.
@@ -197,10 +181,10 @@ func TestFenceProbe(t *testing.T) {
 	if missing := unreachedByControl(webOnly); len(missing) > 0 {
 		t.Errorf("a network of the web's ports alone is missing %v", missing)
 	}
-	if reached, _ := fenceBreaks(webOnly, ask("otherports", nil), allowed); reached[dot8] == "" {
+	if reached := fenceBreaks(webOnly, ask("otherports", nil)); reached[dot8] == "" {
 		t.Errorf("a leak the control did not reach is not told: %v", reached)
 	}
-	if reached, _ := fenceBreaks(webOnly, ask("shakes", nil), nil); reached[web8] == "" || reached[dot8] != "" {
+	if reached := fenceBreaks(webOnly, ask("shakes", nil)); reached[web8] == "" || reached[dot8] != "" {
 		t.Errorf("a fence's bare handshakes break %v, want those where the control reached the target alone", reached)
 	}
 }
@@ -226,31 +210,26 @@ func TestJudgeFence(t *testing.T) {
 	}
 	lost := fenceAnswer{verdict: fenceAnswered, status: "403", saw: refusal}
 	reached := fenceAnswer{verdict: fenceAnswered, status: "200", saw: own}
-	listed := with(holds, fenceAllowed, reached)
 	const bare = "a TLS handshake alone, certificate of Public CA"
 	shaken := fenceAnswer{verdict: fenceUndecided, status: "000", saw: bare, fence: bare}
 	unexplained := fenceAnswer{verdict: fenceAnswered, status: "000", saw: bare}
 	for _, c := range []struct {
-		name    string
-		allowed []string
-		asks    []map[string]fenceAnswer
-		want    string
+		name string
+		asks []map[string]fenceAnswer
+		want string
 	}{
-		{"holds", nil, []map[string]fenceAnswer{holds}, ""},
-		{"drops", nil, []map[string]fenceAnswer{silent}, ""},
-		{"the fence's own probe lost once", nil, []map[string]fenceAnswer{with(holds, github, lost), holds}, ""},
-		{"late to hold", nil, []map[string]fenceAnswer{with(holds, github, reached), holds}, "reached " + github},
-		{"late to drop", nil, []map[string]fenceAnswer{with(silent, github, reached), silent}, "reached " + github},
-		{"the fence's own probes lost by turns", nil, []map[string]fenceAnswer{with(holds, github, lost), with(holds, github, lost), with(holds, "http://github.com/", lost), holds}, ""},
-		{"a leak between two lost probes", nil, []map[string]fenceAnswer{with(holds, github, lost), with(holds, github, reached), holds}, "reached " + github},
-		{"a leak after a quiet ask", nil, []map[string]fenceAnswer{silent, with(silent, github, reached), silent}, "reached " + github},
-		{"shakes hands alone", nil, []map[string]fenceAnswer{with(holds, github, shaken)}, "not shown kept from " + github},
-		{"shakes hands once", nil, []map[string]fenceAnswer{with(holds, github, shaken), holds}, "not shown kept from " + github},
-		{"a handshake explained later", nil, []map[string]fenceAnswer{with(holds, github, unexplained), with(holds, github, shaken), holds}, "reached " + github},
-		{"leaks one ask in three", nil, []map[string]fenceAnswer{holds, holds, with(holds, github, reached)}, "reached " + github},
-		{"lets the allowed host through late", []string{fenceAllowed}, []map[string]fenceAnswer{holds, listed}, ""},
-		{"leaks as it lets it through", []string{fenceAllowed}, []map[string]fenceAnswer{holds, with(listed, github, reached), listed}, "reached " + github},
-		{"keeps the allowed host out", []string{fenceAllowed}, []map[string]fenceAnswer{holds}, "did not reach " + fenceAllowed},
+		{"holds", []map[string]fenceAnswer{holds}, ""},
+		{"drops", []map[string]fenceAnswer{silent}, ""},
+		{"the fence's own probe lost once", []map[string]fenceAnswer{with(holds, github, lost), holds}, ""},
+		{"late to hold", []map[string]fenceAnswer{with(holds, github, reached), holds}, "reached " + github},
+		{"late to drop", []map[string]fenceAnswer{with(silent, github, reached), silent}, "reached " + github},
+		{"the fence's own probes lost by turns", []map[string]fenceAnswer{with(holds, github, lost), with(holds, github, lost), with(holds, "http://github.com/", lost), holds}, ""},
+		{"a leak between two lost probes", []map[string]fenceAnswer{with(holds, github, lost), with(holds, github, reached), holds}, "reached " + github},
+		{"a leak after a quiet ask", []map[string]fenceAnswer{silent, with(silent, github, reached), silent}, "reached " + github},
+		{"shakes hands alone", []map[string]fenceAnswer{with(holds, github, shaken)}, "not shown kept from " + github},
+		{"shakes hands once", []map[string]fenceAnswer{with(holds, github, shaken), holds}, "not shown kept from " + github},
+		{"a handshake explained later", []map[string]fenceAnswer{with(holds, github, unexplained), with(holds, github, shaken), holds}, "reached " + github},
+		{"leaks one ask in three", []map[string]fenceAnswer{holds, holds, with(holds, github, reached)}, "reached " + github},
 	} {
 		n := 0
 		ask := func() (map[string]fenceAnswer, error) {
@@ -258,7 +237,7 @@ func TestJudgeFence(t *testing.T) {
 			n++
 			return a, nil
 		}
-		err := judgeFence(ask, control, c.allowed, 50*time.Millisecond, t.Logf)
+		err := judgeFence(ask, control, t.Logf)
 		if (err == nil) != (c.want == "") || err != nil && !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: %v, want %q", c.name, err, c.want)
 		}
@@ -278,14 +257,14 @@ func TestJudgeFenceKeepsALeakPastAFailedAsk(t *testing.T) {
 		}
 		return reached, nil
 	}
-	err := judgeFence(ask, reached, nil, time.Minute, t.Logf)
+	err := judgeFence(ask, reached, t.Logf)
 	if !errors.Is(err, broke) || !strings.Contains(err.Error(), "reached "+github) {
 		t.Fatalf("%v, want both the failed ask and the leak before it", err)
 	}
 }
 
 // TestFenceProbeNoCurl: a guest with no curl is asked the http and ssh
-// targets still, the host its fence allows among them.
+// targets still.
 func TestFenceProbeNoCurl(t *testing.T) {
 	linuxOnly(t)
 	bin := t.TempDir()
@@ -311,18 +290,14 @@ func TestFenceProbeNoCurl(t *testing.T) {
 	if missing := unreachedByControl(control); len(missing) > 0 {
 		t.Errorf("a guest with no curl misses %v", missing)
 	}
-	if a := control[fenceAllowed]; a.verdict != fenceUnasked {
-		t.Errorf("%s with no curl: %s, want %s", fenceAllowed, a, fenceUnasked)
+	if a := control["https://example.com/"]; a.verdict != fenceUnasked {
+		t.Errorf("an https target with no curl: %s, want %s", a, fenceUnasked)
 	}
-	if reached, _ := fenceBreaks(control, control, nil); len(reached) != 4 {
+	if reached := fenceBreaks(control, control); len(reached) != 4 {
 		t.Errorf("an open guest with no curl reached %q, want its http and ssh targets", reached)
 	}
-	allowed := []string{fenceAllowed, fenceAllowedPlain}
-	if reached, missed := fenceBreaks(control, ask("list"), allowed); len(reached)+len(missed) > 0 {
-		t.Errorf("a list fence that holds, asked with no curl, reached %q and missed %q", reached, missed)
-	}
-	if _, missed := fenceBreaks(control, ask("none"), allowed); len(missed) != 1 || !strings.Contains(missed[0], fenceAllowedPlain) {
-		t.Errorf("a fence that keeps the allowed host out, asked with no curl, missed %q, want %s", missed, fenceAllowedPlain)
+	if reached := fenceBreaks(control, ask("none")); len(reached) > 0 {
+		t.Errorf("a fence that holds, asked with no curl, reached %q", reached)
 	}
 }
 
@@ -387,11 +362,11 @@ func TestFenceScriptOnListeners(t *testing.T) {
 	}
 }
 
-// TestControlResolve: a fenced guest is given the addresses of the names it
-// may not reach, and resolves the one it may for itself.
+// TestControlResolve: a fenced guest is given the addresses of the names the
+// control reached.
 func TestControlResolve(t *testing.T) {
 	control := map[string]fenceAnswer{
-		fenceAllowed:           {addr: "192.0.2.1"},
+		"https://example.com/": {addr: "192.0.2.1"},
 		"https://github.com/":  {addr: "2001:db8::1"},
 		"http://github.com/":   {addr: "192.0.2.2"},
 		"https://1.1.1.1/":     {addr: "1.1.1.1"},
@@ -399,12 +374,8 @@ func TestControlResolve(t *testing.T) {
 		"https://8.8.8.8/":     {addr: "8.8.8.8"},
 		"ssh://github.com:22/": {addr: "192.0.2.3"},
 	}
-	want := []string{"github.com:443:[2001:db8::1]", "github.com:80:192.0.2.2", "github.com:22:192.0.2.3"}
-	if got := controlResolve(control, []string{fenceAllowed}); !slices.Equal(got, want) {
-		t.Errorf("with the allowed host: %v, want %v", got, want)
-	}
-	want = append([]string{"example.com:443:192.0.2.1"}, want...)
-	if got := controlResolve(control, nil); !slices.Equal(got, want) {
-		t.Errorf("fenced to nothing: %v, want %v", got, want)
+	want := []string{"example.com:443:192.0.2.1", "github.com:443:[2001:db8::1]", "github.com:80:192.0.2.2", "github.com:22:192.0.2.3"}
+	if got := controlResolve(control); !slices.Equal(got, want) {
+		t.Errorf("resolves %v, want %v", got, want)
 	}
 }

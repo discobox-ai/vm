@@ -112,14 +112,18 @@ func (*Hypervisor) Name() string { return "fake" }
 
 func (d *Hypervisor) Capabilities() machine.Capabilities {
 	caps := machine.Capabilities{
-		GuestOS:     []machine.OS{machine.OS(runtime.GOOS)},
-		Ports:       true,
-		AcrossPools: true,
-		Agent:       true,
-		Install:     []machine.OS{machine.OS(runtime.GOOS)},
-		Commit:      true,
-		Pause:       !d.NoPause,
-		Keys:        machine.KeyCapabilities{Mode: machine.KeysIssue, Scope: machine.ScopePool},
+		GuestOS: []machine.OS{machine.OS(runtime.GOOS)},
+		Ports:   true,
+		// A fake guest is a host process, which nothing keeps from the
+		// host's network. It has the relay to its target, and refuses what
+		// a driver that holds the fence refuses, so the engine, machinetest,
+		// and the CLI's fence run on every OS (ADR 26-12-17-180 §8).
+		EgressTo: true,
+		Agent:    true,
+		Install:  []machine.OS{machine.OS(runtime.GOOS)},
+		Commit:   true,
+		Pause:    !d.NoPause,
+		Keys:     machine.KeyCapabilities{Mode: machine.KeysIssue, Scope: machine.ScopePool},
 
 		MaxRunning: d.MaxRunning,
 		// URLs are local's, from SharesLoopback.
@@ -378,12 +382,12 @@ func (m *proc) Dial(ctx context.Context, port uint32) (net.Conn, error) {
 	return d.DialContext(ctx, "tcp", addr)
 }
 
-var _ machine.HostListener = (*proc)(nil)
+var _ local.HostListener = (*proc)(nil)
 
 // Listen listens on loopback and publishes the address where the fake guest,
 // a host process, finds it (guest.DialHost).
 func (m *proc) Listen(port uint32) (net.Listener, error) {
-	// machine.HostListener.Listen takes no context; a loopback listen does not
+	// local.HostListener.Listen takes no context; a loopback listen does not
 	// block.
 	l, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
 	if err != nil {

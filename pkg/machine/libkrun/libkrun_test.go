@@ -419,11 +419,6 @@ func TestPrepareCommitBoot(t *testing.T) {
 	h := newHypervisor(machine.Config{Base: guestDir(t)}, Config{Runtime: rt, Agent: self})
 	root := t.TempDir()
 	fresh := local.InstanceSpec{ID: "a", Dir: filepath.Join(root, "a"), GuestOS: machine.Linux, CacheDir: filepath.Join(root, "cache")}
-	agentForward := fresh
-	agentForward.Forwards = []machine.Forward{{Port: guest.AgentPort, Socket: "/s"}}
-	if err := h.Prepare(ctx, agentForward); !errors.Is(err, machine.ErrUnsupported) {
-		t.Fatalf("a forward of the agent's port: %v, want ErrUnsupported", err)
-	}
 	if err := h.Prepare(ctx, fresh); err != nil {
 		t.Fatal(err)
 	}
@@ -451,8 +446,7 @@ func TestPrepareCommitBoot(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	copied.Egress = &machine.Egress{}
-	copied.Forwards = []machine.Forward{{Port: 7402, Socket: "/nowhere"}}
+	copied.Egress = &machine.EgressTo{Pool: "p", Instance: "target"}
 	var console bytes.Buffer
 	_, err = h.Boot(ctx, copied, local.BootOptions{Console: &console})
 	if err == nil || !strings.Contains(err.Error(), "krun_start_enter: Operation not permitted") {
@@ -462,7 +456,7 @@ func TestPrepareCommitBoot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"vsock-in 7300 ", "vsock-in 7302 ", "vsock-out 7402 ", "disco-vm.nic=0", "reboot=k"} {
+	for _, want := range []string{"vsock-in 7300 ", "vsock-in 7302 ", "vsock-out 7303 ", "disco-vm.nic=0", "reboot=k"} {
 		if !strings.Contains(string(conf), want) {
 			t.Errorf("launch.conf lacks %q:\n%s", want, conf)
 		}
@@ -470,7 +464,7 @@ func TestPrepareCommitBoot(t *testing.T) {
 	if strings.Contains(string(conf), "\nnet ") {
 		t.Errorf("a fenced VM has a network device:\n%s", conf)
 	}
-	for _, sock := range []string{"vsock-in-7300.sock", "vsock-out-7402.sock"} {
+	for _, sock := range []string{"vsock-in-7300.sock", "vsock-out-7303.sock"} {
 		if _, err := os.Stat(filepath.Join(copied.Dir, sock)); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("%s outlived a failed boot: %v", sock, err)
 		}

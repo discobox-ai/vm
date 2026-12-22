@@ -100,8 +100,8 @@ func TestAKeyIsItsPools(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := keyed.Create(ctx, machine.InstanceSpec{Name: "stolen", From: &installed}); !errors.Is(err, machine.ErrUnauthorized) {
-		t.Fatalf("a VM created from another pool's committed VM: %v, want ErrUnauthorized", err)
+	if _, err := keyed.Create(ctx, machine.InstanceSpec{Name: "stolen", From: &installed}); !errors.Is(err, machine.ErrUnsupported) {
+		t.Fatalf("a VM created from another pool's committed VM: %v, want ErrUnsupported", err)
 	}
 	// Its ID, said to be the key's pool's, is no VM of it.
 	forged := installed
@@ -109,8 +109,21 @@ func TestAKeyIsItsPools(t *testing.T) {
 	if _, err := keyed.Create(ctx, machine.InstanceSpec{Name: "stolen", From: &forged}); !errors.Is(err, machine.ErrNotFound) {
 		t.Fatalf("a VM created from another pool's committed VM, its pool not named: %v, want ErrNotFound", err)
 	}
-	if _, err := keyed.Create(ctx, machine.InstanceSpec{Name: "stolen", Forwards: []machine.Forward{{Port: 7402, Pool: "other", Instance: "theirs", InstancePort: 7300}}}); !errors.Is(err, machine.ErrUnauthorized) {
-		t.Fatalf("a forward to another pool's instance: %v, want ErrUnauthorized", err)
+	toTheirs := &machine.EgressTo{Pool: "other", Instance: "theirs"}
+	if _, err := keyed.Create(ctx, machine.InstanceSpec{Name: "stolen", Egress: toTheirs}); !errors.Is(err, machine.ErrUnauthorized) {
+		t.Fatalf("fenced to another pool's instance: %v, want ErrUnauthorized", err)
+	}
+	// Nor does the key tell whether another pool has an instance.
+	if _, err := keyed.Create(ctx, machine.InstanceSpec{Name: "stolen", Egress: &machine.EgressTo{Pool: "other", Instance: "missing"}}); !errors.Is(err, machine.ErrUnauthorized) {
+		t.Fatalf("fenced to an instance another pool does not have: %v, want ErrUnauthorized", err)
+	}
+	made, err := owner.Create(ctx, machine.InstanceSpec{Name: "fenced", Egress: toTheirs})
+	if err != nil || made.Egress == nil || *made.Egress != *toTheirs {
+		t.Fatalf("the owner's instance fenced to another pool's: %+v, %v", made.Egress, err)
+	}
+	mine, err := keyed.Create(ctx, machine.InstanceSpec{Name: "mine", Egress: &machine.EgressTo{Pool: machine.DefaultPool, Instance: "fenced"}})
+	if err != nil || mine.Egress == nil || mine.Egress.Instance != "fenced" {
+		t.Fatalf("fenced to an instance of the key's own pool, named: %+v, %v", mine.Egress, err)
 	}
 
 	// An unreadable record authorizes nothing and breaks nothing.

@@ -113,8 +113,7 @@ func (d *Driver) Create(ctx context.Context, spec machine.InstanceSpec) (machine
 		return machine.Instance{}, fmt.Errorf("served: %w", err)
 	}
 	req := createRequest{
-		Name: spec.Name, CPUs: spec.CPUs, Memory: spec.Memory, Forwards: spec.Forwards,
-		Networks: spec.Networks, Egress: spec.Egress,
+		Name: spec.Name, CPUs: spec.CPUs, Memory: spec.Memory, Egress: spec.Egress,
 		// A driver whose every machine is bare needs no request of it.
 		Bare:  spec.Bare && d.Capabilities().Bare != machine.BareAlways,
 		Start: spec.Start != nil,
@@ -243,13 +242,6 @@ func (d *Driver) Listen(ctx context.Context, inst machine.Instance) (string, err
 func (d *Driver) Service(ctx context.Context, inst machine.Instance) (machine.Service, error) {
 	var service machine.Service
 	return service, d.call(ctx, http.MethodGet, vmPath(inst.Name, "/service"), nil, &service)
-}
-
-// SetEgress changes a VM's fence where the server grants OpSetEgress.
-func (d *Driver) SetEgress(ctx context.Context, inst machine.Instance, egress machine.Egress) (machine.Egress, error) {
-	var got machine.Egress
-	err := d.call(ctx, http.MethodPut, vmPath(inst.Name, "/egress"), setEgressRequest{ID: inst.ID, Egress: &egress}, &got)
-	return got, err
 }
 
 // RevokeCredential is the served driver's (OpRevokeCredential), where the

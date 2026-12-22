@@ -3,7 +3,6 @@ package daytona
 import (
 	"context"
 	"fmt"
-	"net/netip"
 	"net/url"
 	"slices"
 	"strings"
@@ -13,124 +12,80 @@ import (
 	"github.com/discobox-ai/vm/pkg/machine"
 )
 
-// What the driver holds at Daytona's edge, outside the guest (ADR
-// 26-11-17-311): the fence, Daytona's network policy, which the guest's
-// root cannot loosen, and the tokens that alone reach the VM's service.
+// What the driver keeps with Daytona outside the guest (ADR 26-11-17-311):
+// the tokens that alone reach the VM's service, and the network policy of a
+// VM that an earlier release fenced. The driver fences no VM now (ADR
+// 26-12-17-180): Daytona gives sandboxes no path to each other, so a VM has
+// no instance to be fenced to.
 
-// maxAllow is the most hosts and ranges Daytona's policy takes.
-const maxAllow = 128
+// open reports whether a policy's rules restrict nothing. Rules that allow
+// something without blocking the rest are not ones this driver wrote, so
+// they are not taken for open.
+func (r *networkRules) open() bool {
+	return r == nil || !r.BlockAll && len(r.AllowDomains) == 0 && len(r.AllowCIDRs) == 0
+}
 
-// rulesOf is the network policy of an egress fence; nil is none. Daytona
-// keeps names and ranges apart: a hostname or wildcard is an allowed
-// domain, and an IPv4 address or range an allowed CIDR. Allowed CIDRs need
-// a policy that blocks the rest, which every fence is.
-func rulesOf(e *machine.Egress) *networkRules {
-	if e == nil {
+// egressOf is how a VM whose policy has these rules is reported: open, or
+// fenced to nothing. An earlier release's allowlist is no fence to one
+// instance, so it reads as nothing too.
+func egressOf(r *networkRules) *machine.EgressTo {
+	if r.open() {
 		return nil
 	}
-	r := &networkRules{BlockAll: true}
-	for _, a := range e.Allow {
-		if isAddress(a) {
-			r.AllowCIDRs = append(r.AllowCIDRs, a)
-		} else {
-			r.AllowDomains = append(r.AllowDomains, strings.ToLower(strings.TrimSuffix(a, ".")))
-		}
-	}
-	return r
+	return &machine.EgressTo{}
 }
 
-// isAddress reports whether an allowed host is an IPv4 address or range.
-func isAddress(a string) bool {
-	if p, err := netip.ParsePrefix(a); err == nil {
-		return p.Addr().Is4()
-	}
-	ip, err := netip.ParseAddr(a)
-	return err == nil && ip.Is4()
-}
-
-// checkFence refuses a fence Daytona's policy can't hold: an IPv6 address
-// or range (allow_cidrs is IPv4 alone), more than maxAllow entries, or a
-// range with host bits set, which Daytona refuses.
-func checkFence(e *machine.Egress) error {
-	if e == nil {
-		return nil
-	}
-	if len(e.Allow) > maxAllow {
-		return fmt.Errorf("daytona: a fence of %d hosts: Daytona's policy takes at most %d: %w", len(e.Allow), maxAllow, machine.ErrUnsupported)
-	}
-	for _, a := range e.Allow {
-		if p, err := netip.ParsePrefix(a); err == nil {
-			if !p.Addr().Is4() {
-				return fmt.Errorf("daytona: a fence that allows %s: Daytona's policy allows IPv4 ranges alone: %w", a, machine.ErrUnsupported)
-			}
-			if p.Masked() != p {
-				return fmt.Errorf("daytona: a fence that allows %s: a range has no host bits set (%s)", a, p.Masked())
-			}
-		} else if ip, err := netip.ParseAddr(a); err == nil && !ip.Is4() {
-			return fmt.Errorf("daytona: a fence that allows %s: Daytona's policy allows IPv4 addresses alone: %w", a, machine.ErrUnsupported)
-		}
-	}
-	return nil
-}
-
-// fenceOf is the fence a policy's rules hold: nil where they block nothing.
-// Its hosts are the allowed domains and then the allowed ranges, since
-// Daytona keeps them apart: a fence that mixed them reads back grouped.
-func fenceOf(r *networkRules) *machine.Egress {
-	if r == nil || !r.BlockAll {
-		return nil
-	}
-	e := &machine.Egress{}
-	e.Allow = append(e.Allow, r.AllowDomains...)
-	e.Allow = append(e.Allow, r.AllowCIDRs...)
-	return e
-}
-
-// sameRules reports whether two policies' rules hold the same fence.
+// sameRules reports whether two policies' rules restrict the same.
 func sameRules(a, b *networkRules) bool {
-	fa, fb := fenceOf(a), fenceOf(b)
-	if fa == nil || fb == nil {
-		return fa == nil && fb == nil
+	if a.open() || b.open() {
+		return a.open() && b.open()
 	}
-	return slices.Equal(fa.Allow, fb.Allow)
+	return a.BlockAll == b.BlockAll && slices.Equal(a.AllowDomains, b.AllowDomains) && slices.Equal(a.AllowCIDRs, b.AllowCIDRs)
+}
+
+// String is the rules as an error names them.
+func (r *networkRules) String() string {
+	if r.open() {
+		return "open"
+	}
+	return fmt.Sprintf("block_all %t, allow %v", r.BlockAll, slices.Concat(r.AllowDomains, r.AllowCIDRs))
 }
 
 // fenceLimit bounds the wait for Daytona to apply a fence: it read pending
 // for a couple of seconds after a change (Dec 5, 2026).
 const fenceLimit = 2 * time.Minute
 
-// setFence gives a sandbox the policy of a fence where it holds another (a
-// fork holds its source's), and waits until Daytona says it is applied
-// and holds it: the fence as asked, and nothing else. It returns the
-// fence held.
-func (d *Driver) setFence(ctx context.Context, id string, fence *machine.Egress) (*machine.Egress, error) {
+// setFence gives a sandbox the policy of the rules want where it holds
+// another, and waits until Daytona says it holds them and nothing else. A
+// fork holds its source's policy: a VM made from a committed one is given
+// none, and a commit's fork the rules of the VM it commits.
+func (d *Driver) setFence(ctx context.Context, id string, want *networkRules) error {
 	p, err := d.api.network(ctx, id)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	want := rulesOf(fence)
 	if !sameRules(p.Desired, want) {
 		rules := networkRules{}
-		if want != nil {
+		if !want.open() {
 			rules = *want
 		}
 		if err := d.api.setNetwork(ctx, id, p.etag, rules); err != nil {
-			return nil, err
+			return err
 		}
 	}
-	return d.waitFence(ctx, id, fence, false)
+	return d.waitFence(ctx, id, want, false)
 }
 
 // waitFence waits until the sandbox's policy is applied, and checks it
-// holds fence. With booted, the caller has the sandbox running and the
-// fence must be applied to it: no read of it as stopped stands in.
-func (d *Driver) waitFence(ctx context.Context, id string, fence *machine.Egress, booted bool) (*machine.Egress, error) {
+// holds the rules want. With booted, the caller has the sandbox running and
+// the policy must be applied to it: no read of it as stopped stands in.
+func (d *Driver) waitFence(ctx context.Context, id string, want *networkRules, booted bool) error {
 	ctx, cancel := context.WithTimeout(ctx, fenceLimit)
 	defer cancel()
 	for {
 		p, err := d.api.network(ctx, id)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		// A pending policy's error is a note of what it waits for, not a
 		// failure: a sandbox just made, which the API already reads
@@ -140,27 +95,25 @@ func (d *Driver) waitFence(ctx context.Context, id string, fence *machine.Egress
 		failed := p.Status == "error"
 		switch {
 		case failed && (booted || !stopped(ctx, d.api, id)):
-			return nil, fmt.Errorf("daytona: the fence was not applied: %s", p.Error)
+			return fmt.Errorf("daytona: the network policy was not applied: %s", p.Error)
 		case !booted && (failed || p.Status != "applied" && stopped(ctx, d.api, id)):
 			// Daytona applies a policy only to a running sandbox, and to a
 			// stopped one at its next start ("waiting for running state
 			// (current status stopped)", Dec 5, 2026), which Start waits
 			// for (booted). Until then the policy asked for is what it holds.
-			got := fenceOf(p.Desired)
-			if !sameRules(p.Desired, rulesOf(fence)) {
-				return got, fmt.Errorf("daytona: fenced to %v, and Daytona was asked for %v", fence, got)
+			if !sameRules(p.Desired, want) {
+				return fmt.Errorf("daytona: the network policy is to be %s, and Daytona was asked for %s", want, p.Desired)
 			}
-			return got, nil
+			return nil
 		case p.applied():
-			got := fenceOf(p.Applied)
-			if !sameRules(p.Applied, rulesOf(fence)) {
-				return got, fmt.Errorf("daytona: fenced to %v, and Daytona holds %v", fence, got)
+			if !sameRules(p.Applied, want) {
+				return fmt.Errorf("daytona: the network policy is to be %s, and Daytona holds %s", want, p.Applied)
 			}
-			return got, nil
+			return nil
 		}
 		select {
 		case <-ctx.Done():
-			return nil, fmt.Errorf("daytona: the fence is still %q, not applied: %w", p.Status, ctx.Err())
+			return fmt.Errorf("daytona: the network policy is still %q, not applied: %w", p.Status, ctx.Err())
 		case <-time.After(d.poll):
 		}
 	}
@@ -183,14 +136,14 @@ func (p networkPolicy) applied() bool {
 	return p.Desired == nil && p.Applied == nil && p.DesiredRevision == 0
 }
 
-// fence is the fence a sandbox holds now, as asked: Daytona's desired
-// rules, which it applies at every start.
-func (d *Driver) fence(ctx context.Context, id string) (*machine.Egress, error) {
+// fence is the network rules a sandbox holds now, as asked: Daytona's
+// desired rules, which it applies at every start.
+func (d *Driver) fence(ctx context.Context, id string) (*networkRules, error) {
 	p, err := d.api.network(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-	return fenceOf(p.Desired), nil
+	return p.Desired, nil
 }
 
 // Listen is guest.ServicePort on every address of the guest's.
@@ -205,14 +158,18 @@ func (*Driver) Listen(context.Context, machine.Instance) (string, error) {
 const urlLife = time.Hour
 
 // Service gives a signed preview URL of guest.ServicePort, whose token is
-// in its hostname, so its credential has no header: the ingress URL, unless
-// asked off, and the pool URL either way, since Daytona gives sandboxes no
-// path to each other. The URL is for that port alone, lasts urlLife, is new
-// at each call, never kept and never put in the guest.
+// in its hostname, so its credential has no header, as the ingress URL. A VM
+// whose ingress URL is asked off has none, and no token is made for it.
+// There is no pool URL: Daytona gives sandboxes no path to each other. The
+// URL is for that port alone, lasts urlLife, is new at each call, never kept
+// and never put in the guest.
 func (d *Driver) Service(ctx context.Context, inst machine.Instance) (machine.Service, error) {
 	sb, err := d.sandboxOf(ctx, inst)
 	if err != nil {
 		return machine.Service{}, fmt.Errorf("daytona: %s's service: %w", inst.Name, err)
+	}
+	if sb.Labels[labelIngress] == "off" {
+		return machine.Service{}, nil
 	}
 	pv, err := d.api.signedPreviewURL(ctx, sb.ID, guest.ServicePort, urlLife)
 	if err != nil {
@@ -226,14 +183,11 @@ func (d *Driver) Service(ctx context.Context, inst machine.Instance) (machine.Se
 		return machine.Service{}, fmt.Errorf("daytona: %s's service: a preview URL came with no expiry", inst.Name)
 	}
 	service := machine.Service{
-		PoolURL:    strings.TrimRight(pv.URL, "/"),
+		IngressURL: strings.TrimRight(pv.URL, "/"),
 		Credential: &machine.Credential{Token: pv.Token, Expires: pv.Expires},
 	}
-	if err := service.Credential.Check(service.PoolURL); err != nil {
+	if err := service.Credential.Check(service.IngressURL); err != nil {
 		return machine.Service{}, fmt.Errorf("daytona: %s's service: %w", inst.Name, err)
-	}
-	if sb.Labels[labelIngress] != "off" {
-		service.IngressURL = service.PoolURL
 	}
 	return service, nil
 }
@@ -244,108 +198,4 @@ func (d *Driver) Service(ctx context.Context, inst machine.Instance) (machine.Se
 // honored: a URL names its sandbox, which goes.
 func (d *Driver) RevokeCredential(context.Context, string) error {
 	return fmt.Errorf("daytona: Daytona revokes no single signed URL, so a credential only expires: %w", machine.ErrUnsupported)
-}
-
-// SetEgress replaces a running VM's fence in place (ADR 26-12-08-374): its
-// network policy is written (PUT .../network-policy, by its revision), and
-// the fence Daytona reports applied is returned once it is the one asked
-// for. The policy is the whole of a sandbox's network settings Daytona
-// keeps, so nothing else changes, and the sandbox, its disk and its power
-// are as they were. An empty Allow blocks all egress. A fence Daytona can't
-// hold (close-dns, IPv6, too many hosts) is ErrUnsupported.
-//
-// The VM must be running: Daytona applies a policy to a stopped sandbox
-// only at its next start, so a read-back then would be the policy asked
-// for, not one applied. A paused VM is ErrPaused, a stopped one
-// ErrNotRunning, and the policy is left as it was. The VM is resolved as
-// every call resolves it (sandboxOf), so a stale ID, of a fork that is no
-// longer the VM, is ErrNotFound, and a VM whose commit was interrupted
-// reports ErrCommitInterrupted.
-func (d *Driver) SetEgress(ctx context.Context, inst machine.Instance, egress machine.Egress) (machine.Egress, error) {
-	if !d.Capabilities().Fences(&egress) {
-		return machine.Egress{}, fmt.Errorf("daytona: fence VM %s: %w", inst.Name, machine.ErrUnsupported)
-	}
-	if err := checkFence(&egress); err != nil {
-		return machine.Egress{}, err
-	}
-	if inst.Pool != d.pool || machine.ValidateName(inst.Name) != nil {
-		return machine.Egress{}, fmt.Errorf("daytona: VM %s: %w", inst.Name, machine.ErrNotFound)
-	}
-	sb, err := d.sandboxOf(ctx, inst)
-	if err == nil {
-		// One read as starting just after a start is running.
-		sb, err = d.settled(ctx, sb)
-	}
-	switch {
-	case err != nil:
-		return machine.Egress{}, err
-	case sb.ID != inst.ID:
-		return machine.Egress{}, fmt.Errorf("daytona: VM %s is no longer sandbox %s: %w", inst.Name, inst.ID, machine.ErrNotFound)
-	case sb.Status == statusPaused || sb.Status == statusPausing:
-		return machine.Egress{}, fmt.Errorf("daytona: VM %s: %w", inst.Name, machine.ErrPaused)
-	case sb.Status != statusRunning:
-		return machine.Egress{}, fmt.Errorf("daytona: VM %s: %w", inst.Name, machine.ErrNotRunning)
-	}
-	want := rulesOf(&egress)
-	p, err := d.api.network(ctx, sb.ID)
-	if err != nil {
-		return machine.Egress{}, fmt.Errorf("daytona: fence VM %s: %w", inst.Name, err)
-	}
-	// The policy is written unless Daytona already holds it: asked for and
-	// not failed, as a policy an earlier write failed to apply is written
-	// again.
-	if !sameRules(p.Desired, want) || p.Status == "error" {
-		if err := d.api.setNetwork(ctx, sb.ID, p.etag, *want); err != nil {
-			return machine.Egress{}, fmt.Errorf("daytona: fence VM %s: %w", inst.Name, err)
-		}
-	}
-	got, err := d.awaitApplied(ctx, sb.ID, want)
-	if err != nil {
-		return machine.Egress{}, fmt.Errorf("daytona: fence VM %s: %w", inst.Name, err)
-	}
-	return *got, nil
-}
-
-// awaitApplied waits until Daytona reports the sandbox's desired revision
-// applied, and returns the applied rules once they are the ones asked for.
-// An applied status for an earlier revision, or with none, is still
-// pending. Unlike waitFence it never takes the policy asked for as what
-// holds: a sandbox that stops first is ErrNotRunning, and paused ErrPaused.
-func (d *Driver) awaitApplied(ctx context.Context, id string, want *networkRules) (*machine.Egress, error) {
-	ctx, cancel := context.WithTimeout(ctx, fenceLimit)
-	defer cancel()
-	for {
-		sb, err := d.api.sandbox(ctx, id)
-		if err != nil {
-			return nil, err
-		}
-		switch {
-		case sb.runs():
-		case sb.Status == statusPaused || sb.Status == statusPausing:
-			return nil, fmt.Errorf("the sandbox paused before Daytona applied the fence: %w", machine.ErrPaused)
-		default:
-			return nil, fmt.Errorf("the sandbox is %s, and Daytona applied no fence: %w", sb.Status, machine.ErrNotRunning)
-		}
-		p, err := d.api.network(ctx, id)
-		if err != nil {
-			return nil, err
-		}
-		switch {
-		case !sameRules(p.Desired, want):
-			return nil, fmt.Errorf("another write asked Daytona for %v", fenceOf(p.Desired))
-		case p.Status == "error":
-			return nil, fmt.Errorf("the fence was not applied: %s", p.Error)
-		case p.Status == "applied" && p.AppliedRevision != nil && *p.AppliedRevision >= p.DesiredRevision:
-			got := fenceOf(p.Applied)
-			if got == nil || !sameRules(p.Applied, want) {
-				return nil, fmt.Errorf("the fence applied at revision %d is %v, and Daytona was asked for %v", *p.AppliedRevision, got, fenceOf(want))
-			}
-			return got, nil
-		}
-		select {
-		case <-ctx.Done():
-			return nil, fmt.Errorf("the fence is still %q at revision %d, not applied: %w", p.Status, p.DesiredRevision, ctx.Err())
-		case <-time.After(d.poll):
-		}
-	}
 }

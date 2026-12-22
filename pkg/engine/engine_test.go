@@ -73,21 +73,39 @@ func TestOpenRefusesABadPool(t *testing.T) {
 	}
 }
 
-// A fence is refused at once by an engine whose driver cannot fence, and
-// nothing is made.
-func TestEgressNeedsADriverThatFences(t *testing.T) {
+// noEgressTo is a driver that fences no instance, over one that would, so a
+// refusal proves the engine never asked it.
+type noEgressTo struct{ machine.Driver }
+
+func (n noEgressTo) Capabilities() machine.Capabilities {
+	caps := n.Driver.Capabilities()
+	caps.EgressTo = false
+	return caps
+}
+
+// A fence is refused at once by an engine whose driver cannot fence, and by
+// any engine where it names no instance, and nothing is made.
+func TestEgressIsRefusedBeforeTheDriver(t *testing.T) {
 	ctx := context.Background()
-	e, err := engine.Open(fakeDriver(t, t.TempDir(), ""), "")
+	root := t.TempDir()
+	able, err := engine.Open(fakeDriver(t, root, ""), "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.Install(ctx, "base", engine.InstallOptions{}); err != nil {
+	if _, err := able.Install(ctx, "base", engine.InstallOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.Create(ctx, engine.CreateOptions{From: "base", Name: "fenced", Egress: &machine.Egress{}}); !errors.Is(err, machine.ErrUnsupported) {
-		t.Fatalf("a fence on the fake driver: %v, want ErrUnsupported", err)
+	unable, err := engine.Open(noEgressTo{fakeDriver(t, root, "")}, "")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if list, err := e.List(ctx); err != nil || len(list) != 1 {
+	if _, err := unable.Create(ctx, engine.CreateOptions{From: "base", Name: "fenced", Egress: &machine.EgressTo{Instance: "base"}}); !errors.Is(err, machine.ErrUnsupported) {
+		t.Fatalf("a fence on a driver without EgressTo: %v, want ErrUnsupported", err)
+	}
+	if _, err := able.Create(ctx, engine.CreateOptions{From: "base", Name: "fenced", Egress: &machine.EgressTo{Pool: "other"}}); err == nil {
+		t.Fatal("a fence that names no instance was taken")
+	}
+	if list, err := able.List(ctx); err != nil || len(list) != 1 {
 		t.Fatalf("VMs after a refused fence, the installed one alone: %+v, %v", list, err)
 	}
 }

@@ -313,8 +313,6 @@ type createSandbox struct {
 	// Lifecycle is always sent: with none, Daytona deletes a sandbox 300 s
 	// after it is made (seen Dec 5, 2026).
 	Lifecycle lifecycle `json:"lifecycle_policy"`
-	// Network is the fence, nil for none.
-	Network *networkRules `json:"network_policy,omitempty"`
 	// WaitSeconds is 0: the driver waits itself.
 	WaitSeconds int `json:"wait_seconds"`
 	// IdempotencyKey is new for each create: Daytona refuses a create
@@ -465,8 +463,8 @@ func (a *api) setLabels(ctx context.Context, id string, labels map[string]string
 	return a.call(ctx, http.MethodPut, "/sandboxes/"+url.PathEscape(id)+"/labels", nil, map[string]any{"labels": labels}, nil)
 }
 
-// networkRules is a fence as Daytona takes it (SetSandboxNetworkPolicyRequest)
-// and reports it (NetworkPolicyRules).
+// networkRules is a policy as Daytona takes it
+// (SetSandboxNetworkPolicyRequest) and reports it (NetworkPolicyRules).
 type networkRules struct {
 	BlockAll     bool     `json:"block_all"`
 	AllowDomains []string `json:"allow_domains,omitempty"`

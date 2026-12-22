@@ -120,7 +120,7 @@ func TestCreateAndStartWaitOnlyForSystemdToLaunch(t *testing.T) {
 // operations run, systemctl reaches it, a unit sees a file copied under /run,
 // the data volume, and a mount made after systemd started; systemd runs
 // again after a stop and a start, and in a VM made from a committed one;
-// and a VM fenced to nothing can't install it, so its Create fails.
+// and a fenced VM can't install it, so its Create fails.
 func TestSystemdInAContainer(t *testing.T) {
 	image := os.Getenv(ContainerImageEnv)
 	if image == "" {
@@ -323,16 +323,15 @@ func TestSystemdInAContainer(t *testing.T) {
 		t.Fatal(err)
 	}
 	refused(t, true)
+	// Fenced to one VM, a base without systemd can't install it.
+	_, err = d.Create(ctx, machine.InstanceSpec{Name: "fenced", Egress: &machine.EgressTo{Instance: copied.Name}})
+	if err == nil || !strings.Contains(err.Error(), "/lib/systemd/systemd") {
+		t.Errorf("Create of a fenced VM of a base without systemd: %v, want an error naming /lib/systemd/systemd", err)
+	}
 	for _, i := range []machine.Instance{copied, committed} {
 		if err := d.Destroy(ctx, i); err != nil {
 			t.Fatal(err)
 		}
-	}
-
-	// Fenced to nothing, a base without systemd can't install it.
-	_, err = d.Create(ctx, machine.InstanceSpec{Name: "fenced", Egress: &machine.Egress{}})
-	if err == nil || !strings.Contains(err.Error(), "/lib/systemd/systemd") {
-		t.Errorf("Create fenced to nothing of a base without systemd: %v, want an error naming /lib/systemd/systemd", err)
 	}
 }
 

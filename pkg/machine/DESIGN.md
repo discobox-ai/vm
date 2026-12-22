@@ -67,7 +67,7 @@ a `Capabilities` field, never a faked method:
 | shared dirs | (Plan9, later) | virtiofs | no | no (needs an idmapped mount) | virtiofs | no | no | no |
 | display | the guest's Remote Desktop in mstsc, or the agent's stream on 7301 in a window (ADR 26-11-02-274) | framework view in a native window, at boot only | no | no | no | no | no | no |
 | view (`View`: a window from any process, on a running VM or an install) | yes (ADR 26-11-11-746) | no | no | no | no | no | no | no |
-| ports (`Ports`: `Machine.Dial`, `Forwards` to a socket or a peer) | hvsocket, through the shim | vsock, through the shim | no | no | vsock, through the shim: the agent's and service's ports, and the forwards, mapped at boot; the host's half-close is not passed on | loopback, through the shim | no | no |
+| ports (`Ports`: `Machine.Dial`) | hvsocket, through the shim | vsock, through the shim | no | no | vsock, through the shim: the agent's and service's ports, mapped at boot; the host's half-close is not passed on | loopback, through the shim | no | no |
 | agent (`disco-vm guest` in the guest) | yes, from Install | yes: handed it at every boot, macOS on a read-only drive its launch daemon copies it off (the configured `macosAgent`, the CLI's own executable), Linux in the initrd (the configured `agent`, the linux disco-vm the CLI carries) | **no**: boxd's Exec | yes, from Create of a base | yes: the configured `agent`, the CLI's own executable (or `$DISCO_VM_AGENT`), handed it in the initrd at every boot | yes | **no**: Archil's process API | **no**: Daytona's toolbox processes, each entering the guest's systemd, which the driver runs (ADR 26-12-03-271) |
 | install (`Install`: the OSes made from media) | windows: a retail ISO | darwin: an IPSW, or `latest` | **none** | **none** | **none** | the host's | **none** | **none** |
 | base (`Config.Base`: what a fresh VM starts from) | **none** | Linux: a guest image, `DefaultLinuxBase` by default | an image, boxd's default by default | an image; **none** unless configured | Linux: a guest image's libkrun kernel and root, `DefaultBase` by default | a name, `scratch` by default | an OCI image; Archil's default by default | an OCI image, pulled into the project once; Daytona's default image unless configured |
@@ -78,12 +78,11 @@ a `Capabilities` field, never a faked method:
 | keys (`Capabilities.Keys`) | none (`ErrNoKey`) | none (`ErrNoKey`) | **issue**, scope `org`, from a `boxd login` session only; `ErrCannotIssue` from an API key; none (`ErrCannotIssue`) once the key is known to be an org key | none (`ErrNoKey`) | none (`ErrNoKey`) | issue, scope `pool` | none (`ErrCannotIssue`: an Archil token never expires) | none (`ErrCannotIssue`): v2 makes a key only for a signed-in person's session |
 | in-machine (`InMachine`: a machine the driver makes can run the driver on its own token) | no | no | with a member key; not with an org key, whose machines are shared | no | no | no | no | no |
 | bare (`Bare`: a machine holding nothing of the account) | never | never | **strip**: boxd's `isolated` | never | never | never | **always**: nothing of the account is in a sandbox | never, not yet |
-| networks (`Networks`) | no | no | yes: `networks` | no | no | no | no | no |
-| egress (`Egress`: the fences held) | none | `none`: no network device | `none` and `allow`: the egress allowlist | none | `none`: no network device (else a NIC on passt) | none | `none`, `allow`, and `close-dns`: `network.egress`, default `deny`, denying 8.8.8.8 and 1.1.1.1 to close DNS | `none` and `allow`: Daytona's network policy (`block_all`, allowed domains and IPv4 ranges); not `close-dns`, since Daytona resolves allowed names |
+| egress to one instance (`EgressTo`: `InstanceSpec.Egress`) | no | yes: no network device, and the shim relays 7303 to the target's service | yes: `isolated`, no host allowed, on a network of the target's, which takes the target off the org's default network ([boxd](boxd/DESIGN.md)) | no | yes: as vz (else a NIC on passt) | yes: the shim's relay alone, since its guests share the host's network | yes: `network.egress` denies by default, allows the target's port hostname, and denies 8.8.8.8 and 1.1.1.1 | no: Daytona gives a VM no host that lasts as long as it does |
 | ingress URL (`Service.IngressURL`) | the shim's owner-only named pipe, `npipe:////./pipe/disco-vm-…` | the shim's owner-only `unix:///…/service.sock` | the default proxy, `https://<machine>.<zone>`, the domain `ListProxies` reports (the zone is the region's: `boxd.sh` in fra, `nyc.boxd.sh` in nyc) | the port the daemon publishes, `http://127.0.0.1:N`; none for a daemon on another host | the shim's owner-only `unix:///…/service.sock` | the shim's loopback port, `http://127.0.0.1:N` (with `noLoopback`, its `service.sock`) | 7302's hostname, `https://…archil.app`, unexposed, with a port token (`Service.Credential`) | a signed preview URL of 7302, `https://7302-<token>.<domain>`, new at each call, unless asked off |
 | credential (`URLs.Credential`: a URL answers only one the driver mints) | no | no | no | no | no | no | **yes**: a port token per `Service`, a day long, in `X-Archil-Token` | **yes**: a signed preview URL of 7302 per `Service`, an hour long, its token in the hostname |
-| pool URL (`Service.PoolURL`) | the ingress URL | the ingress URL | `http://<machine>.boxd:7302` on networks, else the ingress URL | the container's address on its network | the ingress URL | the ingress URL (a shared loopback) | the ingress URL | the ingress URL |
-| URLs (`URLs`: given never, when asked, or always) | ingress when asked (its default), pool always | ingress when asked (its default), pool always | ingress when asked (the default proxy, its default); pool always on networks (direct), on none the ingress one, so none with that off | both always (ingress never for a daemon on another host) | ingress when asked (its default), pool always | both always (with `noLoopback`, as vz) | ingress when asked (its default), pool always | ingress when asked (its default), pool always |
+| pool URL (`Service.PoolURL`) | none | the ingress URL's socket | `http://<machine>.boxd:7302` | none | the ingress URL's socket | the ingress URL (a shared loopback) | the ingress URL | none |
+| URLs (`URLs`: given never, when asked, or always) | ingress when asked (its default), pool never | ingress when asked (its default), pool always | ingress when asked (the default proxy, its default), pool always | ingress always (never for a daemon on another host), pool never | ingress when asked (its default), pool always | both always (with `noLoopback`, as vz) | ingress when asked (its default), pool always | ingress when asked (its default), pool never |
 | paused (`State`: `paused`, which Start resumes) | by `Pause` | by `Pause` | `suspended`, `standby`, or `hibernated`, by `Pause` or someone else's `SuspendVm` (the driver turns boxd's idle timers off) | a container `Pause` or someone `docker pause`d | never | by `Pause`, or at its test hook, `fake.Pause` | at a sandbox's 24-hour session limit, or at Archil's pause, `Pause`'s too (`paused`, `pausing`) | `paused` or `pausing`, by `Pause` or Daytona's own at the 24 h lifecycle timeout, which Start resumes |
 | pause (`Capabilities.Pause`: `Machine.Pause`, which Start resumes) | yes: `HcsPauseComputeSystem`, through the shim; the clock stepped at resume | yes: the framework's pause, through the shim; the clock stepped at resume | yes: `SuspendVm`, waited out to `suspended` | yes: `docker pause` | no: libkrun has no pause | yes: a mark its guest runs on under (unless `noPause`) | yes: Archil's caller pause, waited out to `paused` | yes: Daytona's pause, which keeps memory and processes; the clock within a second at resume |
 | kill limit (`KillLimit`: how long the engine waits for `Machine.Kill`) | the engine's minute | the engine's minute | 6 min: `Kill` asks boxd's `StopVm` and waits for it within `killLimit` (5 min), and the engine waits a minute longer | the engine's minute | the engine's minute | the engine's minute | 11 min: `Kill` asks Archil's stop and waits for it within `waitLimit` (10 min), and the engine waits a minute longer (vm#385) | 11 min, as archil |
@@ -347,35 +346,46 @@ its one HTTP call; boxd's gRPC calls say so in their own code, `Unavailable`,
 which its guest also answers while it is not reachable yet).
 
 `Bare` at create asks for a machine that holds nothing of the provider's
-account, and `Networks` places it on the caller's networks (ADR
-26-11-17-311 §1). `Capabilities.Bare` says whether a driver strips one when
-asked (`BareStrip`, boxd), gives none anything (`BareAlways`, archil, which
-takes the request as met), or neither (`BareNever`, which refuses it), and
-`Capabilities.Networks` whether it places one on networks. They are two
-facts, not one: a driver is bare without networks (archil).
+account (ADR 26-11-17-311 §1). `Capabilities.Bare` says whether a driver
+strips one when asked (`BareStrip`, boxd), gives none anything
+(`BareAlways`, archil, which takes the request as met), or neither
+(`BareNever`, which refuses it).
 
-`Egress` at create fences what an instance reaches beyond its networks, where
-its root cannot loosen it (ADR 26-10-29-129). It is in place before Create
-returns and read back from the provider, so an instance the provider does not
-report fenced as asked is destroyed and Create fails; it holds across stop
-and start, and is the spec's, never a committed VM's. An empty `Allow` is
-nothing beyond the networks; nil is the provider's default.
-`Capabilities.Egress` lists the fences a driver holds (`Capabilities.Fences`):
-`none`, an empty `Allow`, and `allow`, a list (ADR 26-10-31-990), and
-`close-dns`, `CloseDNS` with a list: no resolver answers beyond the
-networks, while the listed hosts are still reached by name (ADR
-26-11-17-311 §2). `none` closes DNS already. A driver refuses a fence it
-does not hold. vz holds `none` alone, as an instance with
-no network device, whose only reach is the vsock its spec forwards; its
-read-back is the instance's record, which Boot reads to attach no NIC.
-`Instance.Egress` is the fence the provider reports. `Driver.SetEgress` takes
-an explicit fence, replaces the instance's in place, and returns the verified
-read-back (ADR 26-12-08-374); it can fail after the write applied. Archil, boxd
-and daytona implement it; others return `ErrUnsupported` and change nothing, and
-one holding fences says why in `machinetest.Config.SkipSetEgress` (vz, libkrun).
+`Egress` at create says what an instance reaches (ADR 26-12-17-180). Unset,
+the instance is open: it reaches what the provider lets it. Set, it names one
+instance (`EgressTo`, a pool and a name), and the instance reaches that
+target's service and nothing else: no other instance, no host, and no
+resolver that answers an outside name. There is no list of hosts, and nothing
+changes an instance's egress after Create.
+
+- **The fence is held outside the guest**, where the guest's root cannot
+  loosen it. It is in place before Create returns and lasts across stop and
+  start. A driver whose provider holds the fence reads it back, and a VM that
+  is not fenced as asked is removed and its Create fails. The fence is the
+  spec's, never a committed VM's.
+- **The target is found by name**: at Create, where a missing one is
+  `ErrNotFound` and nothing is made; at every Start; and on vz, libkrun, and
+  fake at every connection. A target that is stopped or gone leaves the
+  instance reaching nothing. One made again under its name is reached from the
+  next of those moments.
+- **The target may be another pool's**, where the caller's credential reaches
+  that pool. A driver called with a key issued for one pool (`ScopePool`)
+  refuses a target of another with `ErrUnauthorized`. This is the only thing
+  of another pool an instance can name: a `From` of one is `ErrUnsupported`.
+- **The target reaches the instance back**, at the instance's pool URL. A
+  driver therefore gives a pool URL exactly where it reports
+  `Capabilities.EgressTo`.
+- **`Instance.Egress` is what the driver reads back.** A fence that is not
+  exactly one the driver writes, such as an earlier release's allowlist, reads
+  as an `EgressTo` that names no instance. It means fenced to nothing. It is
+  never read as open, and the caller makes the VM again.
+
+A driver that cannot do all of this does not report `Capabilities.EgressTo`,
+and refuses a set `Egress` with `ErrUnsupported`.
 
 `URLs` at create asks for each of the service's URLs, by who reaches it,
-ingress (the driver's caller) and pool (the instance's peers), on or off,
+ingress (the driver's caller) and pool (the instances fenced to it, and the
+one it is fenced to), on or off,
 strictly or not; unset is the driver's default (ADR 26-11-12-604; the
 scopes are ADR 26-11-14-610's). `Capabilities.URLs` is each scope's reach
 (`URLNever`, `URLOptional`, `URLAlways`). A driver honors a request where
@@ -383,7 +393,7 @@ it can; a strict one it cannot meet, a URL it never gives asked on or one it
 always gives asked off, it refuses (`URLRequests.Check`, in every driver's
 Create and the engine's). A reach that depends on the rest of the spec is
 reported as the common case, and the driver's Create refuses what it cannot
-meet (boxd: a strict pool URL on no networks, ingress off). Neither scope
+meet. Neither scope
 says how public the network under it is: an ingress URL may be on the
 internet, a VLAN, the host's loopback, or a socket only the owner opens. A
 URL is `http`, `https`, `unix`, or `npipe`, and `DialURL` connects to any
@@ -433,10 +443,10 @@ boxd's authenticated Exec stream ([boxd/DESIGN.md](boxd/DESIGN.md)). 7301 is a W
 guest's display stream (`guest.ServeDisplay`).
 
 A driver that lists `Capabilities.Ports` (hcs, vz, libkrun, fake) reaches
-guest ports in three directions, all through the process that holds the
-machine (ADR 26-10-31-990, which brings back the raw guest port ADR 0001 §3
-took off the seam). Every port is known at boot, since libkrun maps a guest
-port only before its VM starts (ADR 26-11-03-247):
+guest ports through the process that holds the machine (ADR 26-10-31-990,
+which brings back the raw guest port ADR 0001 §3 took off the seam). Every
+port is known at boot, since libkrun maps a guest port only before its VM
+starts (ADR 26-11-03-247):
 
 - **Caller to guest:** `Machine.Dial(port)` of the agent's port (7300) or the
   service's (7302) alone (`guest.DialablePort`), through the shim's `/dial`
@@ -446,46 +456,20 @@ port only before its VM starts (ADR 26-11-03-247):
   driver. The service stays one port, at its ingress and pool URLs (ADR
   0005, ADR 26-11-14-610). boxd and docker
   return `ErrUnsupported`.
-- **Guest to host:** a guest process connects out with `guest.DialHost(port)`
-  (vsock to CID 2 on vz, hvsocket to the parent partition on HCS), and an
-  instance created with a `Forward` to a `Socket` has its shim accept those
-  connections (`machine.HostListener`) and splice each into the Unix socket,
-  passing half-closes through (libkrun passes the guest's, and keeps the
-  host's: it resets a stream the host half-closes). A hypervisor that maps
-  ports at boot (libkrun) is given the forwards in `local.InstanceSpec`.
-  `disco-vm dial-host PORT` does the same from a shell in the guest.
-- **Guest to peer:** a `Forward` to an `Instance` and `InstancePort`, the
-  peer's agent or service port (any other is refused at Create), has the
-  shim splice each connection into that instance's guest port, through the
-  peer's shim, found by name at every connection. It is the spec's, fixed at
-  Create and reported in `Instance.Forwards`. While the peer is stopped each
-  connection is closed at once (the shim has already accepted it, so the
-  guest connects and reads EOF), and a peer that starts again is followed;
-  the peer sees the connection come from the host. A NIC-less guest's way
-  to its peer outlives the caller's process, as the shims do. The peer may
-  be another pool's ([below](#a-vm-reaches-another-pool-only-as-its-embedder-says)). A relay that
-  changes after Create, or carries a policy per connection, is the caller's,
-  built from `Dial` and a `Socket` forward. On fake every guest port but the
-  agent's is the host's loopback, so a peer forward there proves the plumbing
-  through the agent's port.
-
-## A VM reaches another pool only as its embedder says
-
-A pool's VMs are its own (`Instance.Pool`), and a driver lists and names
-only its pool's. A driver that keeps every pool's VMs where each pool's
-driver reaches them, one root, lists `Capabilities.AcrossPools` (hcs, vz,
-libkrun, fake), and two things there may name a VM of another pool
-(discobox's ADR 26-11-11-963 §§5, 9): `InstanceSpec.From`, a committed VM
-another pool's driver found (its `Pool`), and a peer `Forward`'s `Pool`. A
-VM made so reports `Instance.FromPool`, and its forwards as given. Neither is a pool's
-own request: the engine takes both from its embedder alone
-([pkg/engine](../engine/DESIGN.md#a-pool-scopes-everything-and-is-in-every-name)),
-and a local driver called with a key it issued, one pool's, refuses both
-with `ErrUnauthorized`. boxd, docker, and archil make each pool's names
-apart in their provider and refuse both with `ErrUnsupported`; boxd peers
-a sandbox on its pool's network instead. On hcs, whose disks chain, a VM
-of any pool created from a committed VM keeps it from removal
-(`ErrInUse`), as one of its own pool does.
+- **A fenced guest to its target:** the shim of an instance with an `Egress`
+  accepts the guest's connections to the host's port 7303
+  (`guest.TargetPort`, `local.HostListener`) and splices each into the
+  target's service port, through the target's shim, found by pool and name at
+  every connection. The port is neither the agent's nor the service's, since
+  libkrun maps each guest port one way. The guest connects out with
+  `guest.DialHost(guest.TargetPort)` (vsock to CID 2 on vz and libkrun), or
+  `disco-vm dial-host 7303` from a shell. Half-closes pass through, but
+  libkrun keeps the host's: it resets a stream the host half-closes, so the
+  relay closes the stream instead. While the target is stopped each connection
+  is closed at once: the shim has already accepted it, so the guest connects
+  and reads EOF. The target sees the connection come from the host. The relay
+  outlives the caller's process, as the shims do. No other guest port reaches
+  the host.
 
 ## A window shows a guest's desktop, and closing it leaves the VM running
 

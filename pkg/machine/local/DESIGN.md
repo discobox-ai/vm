@@ -17,7 +17,7 @@ directory) is the driver's, as `/var/lib/docker` is Docker's:
 
 - `instances/<id>/machine` (the hypervisor's) and `instance.json` (pool,
   name, the name and ID of the VM it was created from, guest OS, size,
-  forwards, fence, and `noIngress` for a VM whose ingress URL was
+  the instance it is fenced to (`egress`), and `noIngress` for a VM whose ingress URL was
   asked off), and while a shim holds it, `shim.json`, `shim.sock`,
   `service.sock` (vz and libkrun), and `shim.log`, and `shim.refused` once a shim was refused
   for capacity. A committed VM (ADR 26-11-03-606) is the
@@ -135,10 +135,10 @@ call: the key must be one it issued for the pool that has not expired or
 been revoked (its record removed). A name is issued once per pool while
 a key of it lives (`machine.ErrExists`); expired records go when the next key
 is issued. A method that takes an instance refuses one whose record is
-another pool's, and `Create` refuses a `From` or a `Forward`
-of another pool to an issued key (`machine.ErrUnauthorized`): it is its
-pool's alone. Only the owner, the driver given no
-key, issues, lists, or revokes keys, or names another pool. A shim the driver starts runs as the
+another pool's, and `Create` refuses an `Egress` to an instance of another
+pool to an issued key (`machine.ErrUnauthorized`): the key is its pool's
+alone. Only the owner, the driver given no
+key, issues, lists, or revokes keys, or fences a VM to another pool's. A shim the driver starts runs as the
 owner, and neither a shim nor a fake guest is handed the variables a key is
 read from (`machine.WithoutKeys`). hcs, vz, and libkrun issue none (`machine.ErrNoKey`): whoever can read the
 directory owns it, and a key source is not asked.
@@ -161,7 +161,7 @@ subcommand of an embedder's own binary that makes the same driver and calls
 any pool in its root, the pool its record names (`Driver.InPool`), for the
 owner alone: a driver given an issued key finds no VM of another pool. The shim boots the VM, holds it for its whole life, and exits when
 it stops. A shim is detached on purpose, and outlives whoever started it, an
-embedder's process included: a NIC-less guest's way to its peers must not
+embedder's process included: a fenced guest's way to its target must not
 depend on its caller (ADR 26-10-31-990). It is detached only once it is
 up, though: until `Start` returns it, the shim's stdin is a pipe from
 `Start` (`DISCO_VM_SHIM_STARTER` in its environment says so, and the shim
@@ -214,23 +214,35 @@ names where in `shim.json` (`serviceURL`):
 
 - **Where the hypervisor's guests share the host's loopback** (fake), on a
   loopback TCP port (`service`, too), the instance's ingress and pool URL,
-  `http://127.0.0.1:N`, which any local process reaches, as its peers do.
+  `http://127.0.0.1:N`, which any local process reaches.
 - **Elsewhere** (vz, libkrun, hcs, and fake with `noLoopback`), on a socket
   only the owner opens: `service.sock` beside `shim.sock`, owner-only, or one
   in a private temporary directory when that path is too long, as
   `unix:///PATH`; on Windows, a named pipe whose security descriptor admits
   the shim's user alone, `\\.\pipe\disco-vm-<id>-<random>`, as
   `npipe:////./pipe/NAME`, its random part so no other user can take the
-  name first. It is the pool URL always and the ingress URL unless the
-  record says `noIngress`: the local driver reports ingress optional and pool
-  always (`Driver.Capabilities`, whatever the hypervisor's say). No loopback
+  name first. It is the ingress URL unless the record says `noIngress`, and
+  the pool URL always on a hypervisor that reports `EgressTo`: the local
+  driver reports ingress optional, and pool always there and never on another
+  (`Driver.Capabilities`, whatever the hypervisor's say). No loopback
   port is served, so the service is the owner's, as `shim.sock` is (discobox
   ADR 26-11-11-963 §4).
 
-It serves the instance's forwards too, each guest port accepted
-(`machine.HostListener`) and spliced into its Unix socket, or into its peer's
-guest port through the peer's shim's `/dial`, the peer found by name at each
-connection in the forward's pool (`Forward.Pool`), its own by default.
+It relays a fenced instance to its target too (ADR 26-12-17-180 §5). A VM
+whose record names an instance to reach boots with no network device, on a
+hypervisor whose guests are its own (vz, libkrun). The shim accepts the
+guest's connections to the host's port 7303 (`guest.TargetPort`,
+`local.HostListener`) and splices each into the target's service port,
+through the `/dial` of the target's shim. It finds the target by pool and name
+at each connection (`dialTarget`), so one that is stopped or gone is reached
+by nothing, and one made again under its name is reached at the next
+connection.
+
+**A record an earlier release wrote never boots open** (ADR 26-12-17-180 §7).
+That release kept a fence under `egress` and forwards to other instances under
+`forwards`. A record with either boots with no network device and no relay,
+and reads back as fenced to nothing. A record with neither boots open, as it
+did.
 
 A hypervisor's `Boot` returns a `VM`: a machine that also reads whether it
 is paused and resumes itself, in the process that holds it, since a
@@ -270,8 +282,8 @@ port unmapped before 2026-11-03), so it is never taken for this build's.
   then forced off at the caller's deadline, and `Kill` is `/kill`. It reads
   as running, never paused. Every
   other guest operation, `Dial`, and `Pause` return `machine.ErrStale`, naming both
-  builds' protocols. A peer forward to it connects and reads EOF, and the
-  forwarding shim logs why. A stop and a start replace the shim, and the
+  builds' protocols. A guest fenced to it connects and reads EOF, and that
+  guest's shim logs why. A stop and a start replace the shim, and the
   instance boots again on its own disk.
 
 The instance's service URL is part of what lasts, so it is served through a

@@ -102,13 +102,6 @@ func (*Driver) Capabilities() machine.Capabilities {
 		// bound, so a Kill that runs out of time returns its own error,
 		// naming the status Daytona last reported.
 		KillLimit: waitLimit + killMargin,
-		// Daytona's network policy, outside the VM: block_all for nothing,
-		// allowed domains and IPv4 ranges for a list (edge.go). Not
-		// close-dns: Daytona's resolver answers an allowed name (an
-		// allowed example.com resolved and was reached, Dec 5, 2026), and
-		// Daytona connects to nothing by name for the guest, so a fence
-		// that closes DNS would cut its allowed names off too.
-		Egress: []machine.EgressFence{machine.EgressNone, machine.EgressAllow},
 		// A committed VM is its stopped sandbox, and a copy a fork of its
 		// disk.
 		Commit: true,
@@ -117,8 +110,10 @@ func (*Driver) Capabilities() machine.Capabilities {
 		// within a second of the host's after one (Dec 5, 2026).
 		Pause: true,
 		// A signed preview URL holds the token that alone opens it: the
-		// ingress URL, unless asked off, and the pool URL either way.
-		URLs: machine.URLCapabilities{Ingress: machine.URLOptional, Pool: machine.URLAlways, Credential: true},
+		// ingress URL, unless asked off. Daytona gives sandboxes no path to
+		// each other, so no instance has a pool URL, and none can be fenced
+		// to another (ADR 26-12-17-180).
+		URLs: machine.URLCapabilities{Ingress: machine.URLOptional, Pool: machine.URLNever, Credential: true},
 	}
 }
 
@@ -134,9 +129,9 @@ func (*Driver) Install(context.Context, machine.InstallSpec, string) (machine.In
 }
 
 // Create makes the VM's sandbox, fresh from the base or a fork of
-// spec.From's, labeled as the VM, at its size, with its fence in place;
-// has systemd run in it, under its fence, installed where a fresh one's
-// base has none; and stops it, or, with spec.Start, leaves it running,
+// spec.From's, labeled as the VM, at its size, with no network policy; has
+// systemd run in it, installed where a fresh one's base has none; and stops
+// it, or, with spec.Start, leaves it running,
 // systemd launched, as Start does. A create that fails removes what it
 // made.
 func (d *Driver) Create(ctx context.Context, spec machine.InstanceSpec) (machine.Instance, error) {
@@ -191,17 +186,10 @@ func (d *Driver) refuse(spec machine.InstanceSpec) error {
 		return fmt.Errorf("daytona: a window on the guest's display: %w", machine.ErrUnsupported)
 	case spec.From != nil && machine.OtherPool(spec.From.Pool, d.pool):
 		return fmt.Errorf("daytona: a VM from another pool's (%s): %w", spec.From.Pool, machine.ErrUnsupported)
-	case len(spec.Forwards) > 0:
-		return fmt.Errorf("daytona: forwards: %w", machine.ErrUnsupported)
 	case spec.Bare:
 		return fmt.Errorf("daytona: a bare machine: %w", machine.ErrUnsupported)
-	case len(spec.Networks) > 0:
-		return fmt.Errorf("daytona: networks: %w", machine.ErrUnsupported)
-	case !caps.Fences(spec.Egress):
-		return fmt.Errorf("daytona: a fence of %+v: %w", *spec.Egress, machine.ErrUnsupported)
-	}
-	if err := checkFence(spec.Egress); err != nil {
-		return err
+	case spec.Egress != nil:
+		return fmt.Errorf("daytona: egress to one instance: %w", machine.ErrUnsupported)
 	}
 	if err := spec.URLs.Check(caps.URLs); err != nil {
 		return fmt.Errorf("daytona: %w", err)
@@ -238,7 +226,7 @@ func (d *Driver) create(ctx context.Context, spec machine.InstanceSpec, src *san
 		}
 		body := createSandbox{
 			Name: name, Image: image, Labels: labels, Region: d.region, Persistent: true,
-			Lifecycle: vmLifecycle, Network: rulesOf(spec.Egress), IdempotencyKey: fsutil.RandomHex(16),
+			Lifecycle: vmLifecycle, IdempotencyKey: fsutil.RandomHex(16),
 		}
 		if spec.CPUs > 0 {
 			body.CPU = float64(spec.CPUs) / 2
@@ -309,42 +297,34 @@ func (d *Driver) create(ctx context.Context, spec machine.InstanceSpec, src *san
 	if vm, ok := vms[spec.Name]; ok && vm.ID != id {
 		return machine.Instance{}, fmt.Errorf("daytona: a VM named %q: %w", spec.Name, machine.ErrExists)
 	}
-	fence, err := d.setFence(ctx, id, spec.Egress)
-	if err != nil {
-		return machine.Instance{}, fmt.Errorf("daytona: fence %s: %w", spec.Name, err)
+	// A fork holds its source's network policy, which an earlier release may
+	// have fenced: a VM made from another is open.
+	if err := d.setFence(ctx, id, nil); err != nil {
+		return machine.Instance{}, fmt.Errorf("daytona: %s's network policy: %w", spec.Name, err)
 	}
 	if src != nil {
 		// A fork stays stopped; it carries its source's systemd.
 		if spec.Start == nil {
-			return d.read(ctx, id, spec.Name, fence)
+			return d.read(ctx, id, spec.Name, nil)
 		}
-		inst, err := d.read(ctx, id, spec.Name, fence)
+		inst, err := d.read(ctx, id, spec.Name, nil)
 		if err != nil {
 			return inst, err
 		}
 		if _, err := d.Start(ctx, inst, *spec.Start); err != nil {
 			return machine.Instance{}, err
 		}
-		return d.read(ctx, id, spec.Name, fence)
+		return d.read(ctx, id, spec.Name, nil)
 	}
 	sb, err := waitFor(ctx, d.api, id, d.poll, statusRunning)
 	if err != nil {
 		return machine.Instance{}, err
 	}
-	// Under the fence: a base without systemd that can't reach its mirror
-	// fails here.
 	m := newMachine(d.api, sb, spec.Name, d.poll)
 	if err := m.ready(ctx, true); err != nil {
 		return machine.Instance{}, err
 	}
-	if spec.Egress != nil {
-		// ready may have restarted it, and setFence may have read it
-		// stopped just after its create.
-		if _, err := d.waitFence(ctx, id, spec.Egress, true); err != nil {
-			return machine.Instance{}, fmt.Errorf("daytona: fence %s: %w", spec.Name, err)
-		}
-	}
-	if err := m.ensureSystemd(ctx, spec.Egress != nil); err != nil {
+	if err := m.ensureSystemd(ctx); err != nil {
 		return machine.Instance{}, err
 	}
 	if err := m.launchSystemd(ctx); err != nil {
@@ -357,7 +337,7 @@ func (d *Driver) create(ctx context.Context, spec machine.InstanceSpec, src *san
 	} else if spec.Start.Console != nil {
 		fmt.Fprintf(spec.Start.Console, "daytona: %s (%s) is running\n", spec.Name, name)
 	}
-	return d.read(ctx, id, spec.Name, fence)
+	return d.read(ctx, id, spec.Name, nil)
 }
 
 // mayHaveHappened is a call that failed without Daytona refusing it: one
@@ -396,15 +376,15 @@ func (d *Driver) unanswered(ctx context.Context, name, src string) (string, erro
 	}
 }
 
-// read is the VM of a sandbox, as Daytona has it now, with the fence it
-// holds.
-func (d *Driver) read(ctx context.Context, id, name string, fence *machine.Egress) (machine.Instance, error) {
+// read is the VM of a sandbox, as Daytona has it now, with the network
+// rules it holds.
+func (d *Driver) read(ctx context.Context, id, name string, fence *networkRules) (machine.Instance, error) {
 	sb, err := d.api.sandbox(ctx, id)
 	if err != nil {
 		return machine.Instance{}, err
 	}
 	inst := d.instance(name, sb)
-	inst.Egress = fence
+	inst.Egress = egressOf(fence)
 	return inst, nil
 }
 
@@ -462,7 +442,7 @@ func (d *Driver) instances(ctx context.Context, name string) ([]machine.Instance
 		if err != nil {
 			return nil, err
 		}
-		inst.Egress = fence
+		inst.Egress = egressOf(fence)
 		out = append(out, inst)
 	}
 	slices.SortFunc(out, func(a, b machine.Instance) int {
@@ -860,13 +840,14 @@ func (d *Driver) Start(ctx context.Context, inst machine.Instance, opts machine.
 	if err := m.ready(ctx, cold); err != nil {
 		return fail(err)
 	}
-	// A fence set while the sandbox was stopped is applied as it starts:
-	// it runs with it in place, or is not left running. It is waited for
-	// after ready, which may boot the sandbox again.
+	// A policy set while the sandbox was stopped, as a commit's fork of a
+	// VM an earlier release fenced is given one, is applied as it starts: it
+	// runs with it in place, or is not left running. It is waited for after
+	// ready, which may boot the sandbox again.
 	if fence, err := d.fence(ctx, id); err != nil {
 		return fail(err)
-	} else if fence != nil {
-		if _, err := d.waitFence(ctx, id, fence, true); err != nil {
+	} else if !fence.open() {
+		if err := d.waitFence(ctx, id, fence, true); err != nil {
 			return fail(fmt.Errorf("daytona: start %s: %w", inst.Name, err))
 		}
 	}
@@ -1031,8 +1012,8 @@ func (d *Driver) Commit(ctx context.Context, inst machine.Instance) (machine.Ins
 	if err := d.api.renew(pre, id); err != nil {
 		return undo(fmt.Errorf("daytona: commit %s: its fork's lifecycle: %w", inst.Name, err))
 	}
-	if _, err := d.setFence(pre, id, fence); err != nil {
-		return undo(fmt.Errorf("daytona: commit %s: fence its fork: %w", inst.Name, err))
+	if err := d.setFence(pre, id, fence); err != nil {
+		return undo(fmt.Errorf("daytona: commit %s: its fork's network policy: %w", inst.Name, err))
 	}
 	if err := d.waitListed(pre, inst.Name, id, true); err != nil {
 		return undo(fmt.Errorf("daytona: commit %s: %w", inst.Name, err))
@@ -1140,7 +1121,7 @@ func (d *Driver) Commit(ctx context.Context, inst machine.Instance) (machine.Ins
 		return d.read(ctx, id, inst.Name, fence)
 	}
 	out := d.instance(inst.Name, vm)
-	out.Egress = fence
+	out.Egress = egressOf(fence)
 	return out, nil
 }
 
@@ -1353,12 +1334,12 @@ func (d *Driver) awaitPublished(ctx context.Context, name, src, own string) (san
 // leaveFor returns vm, the VM, and removes the commit's own fork, a
 // candidate, marked yielded first so one whose removal fails is removed by
 // the next commit or a destroy.
-func (d *Driver) leaveFor(ctx context.Context, name, own string, ownLabels map[string]string, vm sandbox, fence *machine.Egress) (machine.Instance, error) {
+func (d *Driver) leaveFor(ctx context.Context, name, own string, ownLabels map[string]string, vm sandbox, fence *networkRules) (machine.Instance, error) {
 	if err := d.api.setLabels(ctx, own, withPhase(ownLabels, phaseYielded)); err == nil {
 		_ = d.removeSandbox(ctx, own)
 	}
 	inst := d.instance(name, vm)
-	inst.Egress = fence
+	inst.Egress = egressOf(fence)
 	return inst, nil
 }
 
@@ -1391,7 +1372,7 @@ func (d *Driver) commitWinner(ctx context.Context, name, src, own string) (strin
 // deletes src, fails this commit too. A losing fork is never the VM's
 // disk: one whose removal fails is labeled yielded, so no election picks
 // it, and the next commit removes it (clearLeftovers).
-func (d *Driver) giveWay(ctx context.Context, name, src, own, winner string, candidate map[string]string, fence *machine.Egress) (machine.Instance, error) {
+func (d *Driver) giveWay(ctx context.Context, name, src, own, winner string, candidate map[string]string, fence *networkRules) (machine.Instance, error) {
 	commitStep("losing", own)
 	if err := d.removeSandbox(ctx, own); err != nil {
 		cause := fmt.Errorf("daytona: commit %s: remove its fork %s, which lost to %s: %w", name, own, winner, err)
@@ -1411,7 +1392,7 @@ func (d *Driver) giveWay(ctx context.Context, name, src, own, winner string, can
 		return machine.Instance{}, fmt.Errorf("daytona: commit %s: %w", name, err)
 	}
 	inst := d.instance(name, vm)
-	inst.Egress = fence
+	inst.Egress = egressOf(fence)
 	return inst, nil
 }
 
@@ -1420,7 +1401,7 @@ func (d *Driver) giveWay(ctx context.Context, name, src, own, winner string, can
 // and the commit returns the VM, the oldest published fork. With no fork
 // published, being published, or abandoned, no commit deleted src: the VM
 // was destroyed, and a destroy may not have listed this fork.
-func (d *Driver) bowOut(ctx context.Context, name, src, own string, candidate map[string]string, fence *machine.Egress) (machine.Instance, error) {
+func (d *Driver) bowOut(ctx context.Context, name, src, own string, candidate map[string]string, fence *networkRules) (machine.Instance, error) {
 	vm, err := d.awaitPublished(ctx, name, src, own)
 	if err == nil {
 		return d.leaveFor(ctx, name, own, candidate, vm, fence)
@@ -1448,7 +1429,7 @@ func (d *Driver) bowOut(ctx context.Context, name, src, own string, candidate ma
 // known, it is labeled publishing again, so recovery can publish it
 // (recoverCommit). A destroy removes it, as it was listed before it was
 // publishing.
-func (d *Driver) yield(ctx context.Context, name, src, own string, candidate map[string]string, fence *machine.Egress) (machine.Instance, error) {
+func (d *Driver) yield(ctx context.Context, name, src, own string, candidate map[string]string, fence *networkRules) (machine.Instance, error) {
 	if err := d.api.setLabels(ctx, own, withPhase(candidate, phaseYielded)); err != nil {
 		return machine.Instance{}, fmt.Errorf("daytona: commit %s: label its fork yielded: %w", name, err)
 	}
@@ -1461,7 +1442,7 @@ func (d *Driver) yield(ctx context.Context, name, src, own string, candidate map
 		return machine.Instance{}, fmt.Errorf("daytona: commit %s: %w; its fork %s is kept", name, err, own)
 	}
 	inst := d.instance(name, vm)
-	inst.Egress = fence
+	inst.Egress = egressOf(fence)
 	return inst, nil
 }
 

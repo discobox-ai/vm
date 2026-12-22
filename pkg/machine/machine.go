@@ -182,24 +182,10 @@ type Capabilities struct {
 	// (Driver.ViewInstall), not only from the process that booted it. It
 	// implies Display.
 	View bool `json:"view"`
-	// Ports reports that an instance's guest ports reach past its one
-	// service, in three directions, all through the process that holds the
-	// machine: a caller dials the agent's port or the service's
-	// (Machine.Dial; guest.DialablePort), guest processes connect out to the
-	// host (Forwards to a Socket), and to another instance's agent or
-	// service port (Forwards to an Instance), of the pool or, with
-	// AcrossPools, of another. Every port is known at boot (ADR
-	// 26-11-03-247).
+	// Ports reports that a caller dials an instance's agent port or its
+	// service's (Machine.Dial; guest.DialablePort), through the process that
+	// holds the machine (ADR 26-11-03-247).
 	Ports bool `json:"ports"`
-	// AcrossPools reports that the driver keeps every pool's VMs where each
-	// pool's driver reaches them (one root), so a VM is created from a
-	// committed VM of another pool (InstanceSpec.From with a Pool of its
-	// own) and forwards to an instance of another pool (Forward.Pool). Only
-	// the program that embeds the engine names another pool
-	// (engine.Engine.From and Forwards), never a pool's own request, and a
-	// driver called with a key it issued refuses it, since that key is one
-	// pool's. A driver without it refuses both with ErrUnsupported.
-	AcrossPools bool `json:"acrossPools"`
 	// Agent reports that the driver puts the disco-vm agent in the guest and
 	// reaches the guest's operations through it: Install bakes it in
 	// (InstallSpec.Agent) on hcs, a boot hands it to a vz or libkrun guest
@@ -239,15 +225,13 @@ type Capabilities struct {
 	// (InstanceSpec.Bare): never, when asked, or always (ADR 26-11-17-311
 	// §1).
 	Bare BareReach `json:"bare,omitempty"`
-	// Networks reports that the driver places a machine on networks of the
-	// caller's (InstanceSpec.Networks).
-	Networks bool `json:"networks"`
-	// Egress is every fence an instance can be created with
-	// (InstanceSpec.Egress), held outside the guest, where its root cannot
-	// loosen it: EgressNone, nothing beyond its networks, EgressAllow, a
-	// list beyond them, and EgressCloseDNS, either with no resolver
-	// answering (Egress.CloseDNS). Empty is none at all.
-	Egress []EgressFence `json:"egress,omitempty"`
+	// EgressTo reports that the driver makes an instance that reaches one
+	// other and nothing else (InstanceSpec.Egress), held outside the guest,
+	// where its root cannot loosen it, for a target in any pool its caller's
+	// credential reaches (ADR 26-12-17-180 §2). A driver without it refuses a
+	// set Egress with ErrUnsupported, and gives no pool URL (URLNever), since
+	// no instance there is fenced to another.
+	EgressTo bool `json:"egressTo"`
 	// URLs is which of a service's URLs the driver gives an instance: never,
 	// when asked (it can give one and withhold one), or always
 	// (InstanceSpec.URLs).
@@ -310,8 +294,10 @@ const (
 	// address, a loopback port, or an owner-only local socket a shim serves
 	// (Service.IngressURL).
 	URLIngress URLScope = "ingress"
-	// URLPool is where the instance's peers, the other instances of the
-	// driver in its pool, reach its service (Service.PoolURL).
+	// URLPool is where the instances fenced to the instance reach its
+	// service, and where the instance its own fence names reaches it back
+	// (InstanceSpec.Egress, Service.PoolURL). Nobody else is promised a
+	// reach.
 	URLPool URLScope = "pool"
 )
 
@@ -410,44 +396,12 @@ func (r URLRequests) Check(caps URLCapabilities) error {
 	return nil
 }
 
-// EgressFence is a kind of fence a driver holds (Capabilities.Egress).
-type EgressFence string
-
-const (
-	// EgressNone is an empty Egress.Allow: nothing beyond the instance's
-	// networks. vz holds it as an instance with no network device.
-	EgressNone EgressFence = "none"
-	// EgressAllow is an Egress.Allow that lists hosts, wildcards,
-	// addresses, or ranges.
-	EgressAllow EgressFence = "allow"
-	// EgressCloseDNS is Egress.CloseDNS: no resolver answers the guest
-	// beyond its networks. EgressNone closes DNS already.
-	EgressCloseDNS EgressFence = "close-dns"
-)
-
 // SupportsOS reports whether the driver can run the given guest OS.
 func (c Capabilities) SupportsOS(os OS) bool { return slices.Contains(c.GuestOS, os) }
 
 // Installs reports whether the driver installs the given guest OS from
 // media.
 func (c Capabilities) Installs(os OS) bool { return slices.Contains(c.Install, os) }
-
-// Fences reports whether the driver holds the fence e asks for: EgressNone
-// for an empty Allow, which closes DNS too, and EgressAllow for any other,
-// with EgressCloseDNS where it asks for CloseDNS. A nil fence is the
-// provider's default, which every driver holds.
-func (c Capabilities) Fences(e *Egress) bool {
-	switch {
-	case e == nil:
-		return true
-	case len(e.Allow) == 0:
-		return slices.Contains(c.Egress, EgressNone)
-	case e.CloseDNS && !slices.Contains(c.Egress, EgressCloseDNS):
-		return false
-	default:
-		return slices.Contains(c.Egress, EgressAllow)
-	}
-}
 
 // Config is what a driver is made with.
 type Config struct {
@@ -655,35 +609,9 @@ func ResourcePool(prefix, name string) string {
 	return pool
 }
 
-// Forward sends the connections a guest process opens to the host on a port
-// (guest.DialHost: vsock to the host on vz, hvsocket on HCS) to a Unix socket
-// on the host, which something there serves, or to a guest port of another
-// instance, of the pool or, on a driver that lists Capabilities.AcrossPools,
-// of another pool. It is how a guest reaches a host service, or a peer,
-// without a TCP listener or a network device, as libkrun maps a vsock port
-// to a Unix socket. Exactly one of Socket and Instance is set.
-type Forward struct {
-	Port   uint32 `json:"port"`
-	Socket string `json:"socket,omitempty"`
-	// Instance names another instance, whose guest port InstancePort each
-	// connection is spliced into while both run. While the target is not
-	// running each connection is closed at once, so the guest connects and
-	// reads EOF. The target sees the connection come from the host, not
-	// from this instance.
-	Instance     string `json:"instance,omitempty"`
-	InstancePort uint32 `json:"instancePort,omitempty"`
-	// Pool is the pool Instance is in; empty is the forwarding instance's
-	// own. Another pool needs Capabilities.AcrossPools, and only the
-	// program that embeds the engine sets one (engine.Engine.Forwards).
-	Pool string `json:"pool,omitempty"`
-}
-
-// Peer reports whether the forward goes to another instance, not to a host
-// socket.
-func (f Forward) Peer() bool { return f.Instance != "" }
-
-// OtherPool reports whether pool, a Forward's or an Instance's, names a pool
-// other than own: an empty pool is own.
+// OtherPool reports whether pool, an InstanceSpec.From's, names a pool other
+// than own: an empty pool is own. A driver copies no VM of another pool, and
+// refuses one with ErrUnsupported.
 func OtherPool(pool, own string) bool { return pool != "" && pool != own }
 
 // InstanceSpec is a new VM (ADR 26-11-03-606).
@@ -692,9 +620,8 @@ type InstanceSpec struct {
 	// (ValidateName).
 	Name string
 	// From is the committed VM the new one is a copy of, as the driver
-	// found it; its guest OS is the new VM's. Its Pool is the driver's, or,
-	// on a driver that lists Capabilities.AcrossPools, another pool's,
-	// found by a driver made for that pool; an empty Pool is the driver's. That it was committed is the
+	// found it; its guest OS is the new VM's. It is of the driver's own
+	// pool, and one of another is ErrUnsupported. That it was committed is the
 	// caller's to know: a driver whose provider cannot tell (Archil) copies
 	// any stopped VM. A driver that does not report Capabilities.Commit
 	// refuses it with ErrUnsupported. Nil is a fresh VM, from the
@@ -704,9 +631,6 @@ type InstanceSpec struct {
 	// CPUs and Memory size every boot; zero is the driver's default.
 	CPUs   int
 	Memory uint64
-	// Forwards are served whenever the instance runs, by a driver that lists
-	// Capabilities.Ports.
-	Forwards []Forward
 	// Bare asks for a machine that holds nothing of the provider's account
 	// (Capabilities.Bare). A BareStrip driver strips it at create (boxd:
 	// the in-VM CLI and its token, the git credential helper and
@@ -715,10 +639,6 @@ type InstanceSpec struct {
 	// BareAlways driver has met it already, and a BareNever driver refuses
 	// it with ErrUnsupported.
 	Bare bool
-	// Networks are the provider's networks the machine peers on, in place
-	// of its default one. A driver that does not report
-	// Capabilities.Networks refuses them.
-	Networks []string
 	// URLs asks for each of the service's URLs, or for none; the zero value
 	// is the driver's default for each. An ingress URL on the internet is an
 	// inbound path to the guest that its egress fence never sees, answered
@@ -726,11 +646,12 @@ type InstanceSpec struct {
 	// that must not have one asks for it off, strictly (ADR 26-11-12-604,
 	// ADR 26-11-14-610).
 	URLs URLRequests
-	// Egress fences what the machine reaches beyond its networks, in place
-	// before Create returns and across stop and start; nil is the
-	// provider's default. It is the spec's, never a committed VM's. A driver that
-	// does not hold the fence asked for (Capabilities.Fences) refuses it.
-	Egress *Egress
+	// Egress is what the instance may reach: nil is open, and set, the
+	// instance reaches Egress.Instance and nothing else. It is in place
+	// before Create returns, across stop and start, and is the spec's, never
+	// a committed VM's. A driver that does not report Capabilities.EgressTo
+	// refuses it.
+	Egress *EgressTo
 	// Start asks Create to return the VM running, as Start with these
 	// options would, so a provider that runs what it makes is never
 	// stopped only to be started (ADR 26-11-23-458); nil returns it
@@ -741,19 +662,56 @@ type InstanceSpec struct {
 	Start *BootOptions
 }
 
-// Egress is an instance's fence: what it may reach beyond its networks,
-// which are never fenced by it.
-type Egress struct {
-	// Allow is the hostnames, wildcards (*.example.com), IPv4 addresses,
-	// and IPv4 ranges the instance may reach. Empty is nothing.
-	Allow []string `json:"allow,omitempty"`
-	// CloseDNS asks that no resolver answer the guest beyond its networks:
-	// no name is resolved through the fence, so no query carries anything
-	// out. Hosts in Allow are still reached by name at whatever address the
-	// guest dials, where the provider connects by name. A driver that does
-	// not list EgressCloseDNS refuses it with a non-empty Allow; an empty
-	// Allow closes DNS already.
-	CloseDNS bool `json:"closeDNS,omitempty"`
+// EgressTo names the one instance a fenced instance reaches (ADR
+// 26-12-17-180 §1): the target's service (guest.ServicePort), and no other
+// instance, host, or resolver that answers a name beyond what reaching the
+// target takes. A driver may let it reach more ports of the target. Only the
+// service port is promised. The target reaches the fenced instance's service
+// back, at its pool URL.
+//
+// The driver finds the target by its name at Create, where a missing one is
+// ErrNotFound and nothing is made, at every Start, and at every connection
+// where it can. A target that is missing, stopped, or replaced later fails
+// closed: the guest reaches nothing until it reaches an instance of that name
+// again.
+type EgressTo struct {
+	// Pool is the target's pool. Empty in an InstanceSpec is the new
+	// instance's own. In an Instance it is always set where Instance is.
+	Pool string `json:"pool,omitempty"`
+	// Instance is the target's name. It is empty only in an Instance that is
+	// fenced to nothing: one whose fence is not one the driver writes, such as
+	// one an older disco-vm wrote (ADR 26-12-17-180 §7). It is never read as
+	// open, and a caller makes the VM again. An InstanceSpec's is refused
+	// without it.
+	Instance string `json:"instance,omitempty"`
+}
+
+// Target is the instance e names, with its pool spelled out where e leaves it
+// empty, for own. One that names no instance, or a name or pool that is none,
+// is an error.
+func (e EgressTo) Target(own string) (EgressTo, error) {
+	if e.Pool == "" {
+		e.Pool = own
+	}
+	if e.Instance == "" {
+		return EgressTo{}, errors.New("machine: an egress that names no instance to reach")
+	}
+	if err := ValidatePool(e.Pool); err != nil {
+		return EgressTo{}, err
+	}
+	return e, ValidateName(e.Instance)
+}
+
+// String is the target as POOL/INSTANCE, or "nothing" for a fence that names
+// none.
+func (e EgressTo) String() string {
+	if e.Instance == "" {
+		return "nothing"
+	}
+	if e.Pool == "" {
+		return e.Instance
+	}
+	return e.Pool + "/" + e.Instance
 }
 
 // Instance is one VM, as its provider has it, committed or not: which it is
@@ -769,23 +727,18 @@ type Instance struct {
 	// From is the name of the committed VM this one was created from, where
 	// the provider says; empty for a fresh VM, an install, where it does
 	// not, and always on a driver that does not report Capabilities.Commit.
-	From string `json:"from,omitempty"`
-	// FromPool is the pool From is in, where it is not this VM's own
-	// (Capabilities.AcrossPools).
-	FromPool string    `json:"fromPool,omitempty"`
-	GuestOS  OS        `json:"guestOS"`
-	CPUs     int       `json:"cpus,omitempty"`
-	Memory   uint64    `json:"memory,omitempty"`
-	Created  time.Time `json:"created,omitzero"`
-	// Forwards are served whenever it runs.
-	Forwards []Forward `json:"forwards,omitempty"`
-	// Bare and Networks are as InstanceSpec's, as the provider reports
-	// them: Bare is set on a BareAlways driver's every VM.
-	Bare     bool     `json:"bare,omitempty"`
-	Networks []string `json:"networks,omitempty"`
-	// Egress is the fence the provider holds, as InstanceSpec's: nil is
-	// none.
-	Egress *Egress `json:"egress,omitempty"`
+	From    string    `json:"from,omitempty"`
+	GuestOS OS        `json:"guestOS"`
+	CPUs    int       `json:"cpus,omitempty"`
+	Memory  uint64    `json:"memory,omitempty"`
+	Created time.Time `json:"created,omitzero"`
+	// Bare is as InstanceSpec's, as the provider reports it: it is set on a
+	// BareAlways driver's every VM.
+	Bare bool `json:"bare,omitempty"`
+	// Egress is the instance's fence, as the driver reads it back from what
+	// holds it: nil is open, and one that names no instance reaches nothing
+	// (EgressTo.Instance).
+	Egress *EgressTo `json:"egress,omitempty"`
 	// Release is the guest OS release an install resolved its media to,
 	// carried by every VM created from it, so an embedder
 	// can key a base on it (discobox ADR 26-10-09-106 §5): what `latest`
@@ -845,10 +798,10 @@ type InstallSpec struct {
 	Log io.Writer
 }
 
-// Service is where an instance's one service is reached: by its caller and
-// by its peers, with the credential the driver minted for them where its URLs
-// need one. Where a program in the guest listens is Driver.Listen's. The
-// driver picks both, never the caller or a committed VM.
+// Service is where an instance's one service is reached: by its caller, and by
+// the instances a fence joins to it, with the credential the driver minted for
+// them where its URLs need one. Where a program in the guest listens is
+// Driver.Listen's. The driver picks both, never the caller or a committed VM.
 type Service struct {
 	// IngressURL is where the driver's caller reaches the service over HTTP
 	// (URLIngress), with Credential where there is one: boxd's
@@ -859,17 +812,20 @@ type Service struct {
 	// empty for an instance whose ingress URL was asked off, on a driver that
 	// can withhold it.
 	IngressURL string
-	// PoolURL is where the instance's peers reach the service (URLPool): a
-	// direct path, http://<address>:<port>, at an address where every port
-	// the guest listens on is reachable too; the ingress URL, where the
-	// driver gives instances no path to each other but its ingress reaches
-	// them (boxd on no networks, archil, fake); the owner-only socket of
-	// a VM held on the host (vz, libkrun, hcs), whose guests reach a peer
-	// only through the forwards their shims relay, never at a URL; or empty,
-	// where none is. Only an http:// PoolURL that is not the ingress URL is
-	// a direct path. On vz, libkrun, and hcs it is set whether or not
-	// IngressURL is withheld; on boxd on no networks it is the ingress URL,
-	// so none with that withheld.
+	// PoolURL is where the instances fenced to this one reach its service,
+	// and where the instance its own fence names reaches it back (URLPool).
+	// A driver that does not report Capabilities.EgressTo gives none. It is
+	// archil's port hostname, boxd's http://<machine>.boxd:7302, which
+	// answers on the network the driver puts a fenced machine and its target
+	// on, or the owner-only socket on the host of a VM held there (vz,
+	// libkrun), whose fenced guests reach it only through the relay their
+	// shims serve (guest.TargetPort), never at a URL. A fence may leave its
+	// guest no resolver (archil's): the guest dials an https:// PoolURL's port
+	// at any address, with the URL's hostname as the TLS server name, and the
+	// provider connects it by that name. An http:// PoolURL that
+	// is not the ingress URL is a direct path, where every port the guest
+	// listens on is reachable too. It is set even where IngressURL is
+	// withheld.
 	PoolURL string
 	// Credential is what every URL above answers, on a driver that reports
 	// URLCapabilities.Credential, and nil on any other. Each call to
@@ -993,13 +949,6 @@ type BootOptions struct {
 // or not (ADR 26-11-03-606). Every listing and lookup reads the provider;
 // nothing is cached between calls.
 type Driver interface {
-	// SetEgress replaces the fence of an existing instance and returns the
-	// policy read back from the provider. It preserves identity, storage,
-	// power state, and unrelated network settings. An empty allowlist denies
-	// all external egress. A provider may require the instance to be running.
-	// Unsupported fences or drivers return ErrUnsupported.
-	SetEgress(ctx context.Context, inst Instance, egress Egress) (Egress, error)
-
 	Name() string
 	Capabilities() Capabilities
 	// Check reports whether this host can run the driver: the hypervisor
@@ -1021,10 +970,11 @@ type Driver interface {
 	// promise below; a create whose start fails leaves nothing. A name the pool
 	// already has, committed or not, is ErrExists; a From the provider no
 	// longer has is ErrNotFound, and a running one is refused; a From on a
-	// driver that does not report Capabilities.Commit, a From or a Forward
-	// of another pool on a driver that does not list AcrossPools, and a
-	// fresh VM on a driver with no base, are ErrUnsupported, and make
-	// nothing. Its workspace is on its root.
+	// driver that does not report Capabilities.Commit, an Egress on one that
+	// does not report EgressTo, and a fresh VM on a driver with no base, are
+	// ErrUnsupported; an Egress whose target does not exist is ErrNotFound,
+	// and one in a pool the caller's key does not reach is ErrUnauthorized.
+	// Each makes nothing. Its workspace is on its root.
 	Create(ctx context.Context, spec InstanceSpec) (Instance, error)
 	// Instance is the pool's VM of a name, committed or not, or
 	// ErrNotFound.
@@ -1257,17 +1207,6 @@ type Detail struct {
 	// it failed; Text then holds whatever was read, such as a command's own
 	// words for its failure.
 	Error string `json:"error,omitempty"`
-}
-
-// HostListener is a running machine whose guest processes can connect out to
-// the host. A driver that lists Capabilities.Ports returns machines that
-// implement it.
-type HostListener interface {
-	// Listen accepts the connections guest processes open to the host on a
-	// port: AF_VSOCK to the host (CID 2) on vz, hvsocket to the parent
-	// partition on HCS. A guest dials it with guest.DialHost. It lasts until
-	// it is closed or the machine stops.
-	Listen(port uint32) (net.Listener, error)
 }
 
 // Machine is a running guest. Boot and Start return one whose guest

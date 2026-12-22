@@ -40,7 +40,7 @@ nothing on the host, and the guest runs systemd (ADR 26-11-20-447):
 - **A VM that has a data disk keeps it until it is destroyed** (ADRs
   26-12-09-454 and 26-12-17-654): the VM's sandbox lacks the root-only label
   and the disk `dvm-<pool>--<name>--data` exists. Each cold start mounts it
-  at `/.discobox/data`, and Service, SetEgress and the guest's operations
+  at `/.discobox/data`, and Service and the guest's operations
   are as any VM's. Nothing gives it a new root. An older release's upgrade
   stopped after it deleted the old root left a new sandbox without the
   root-only label and without the mount; it is the VM, and its next cold
@@ -287,7 +287,12 @@ nothing on the host, and the guest runs systemd (ADR 26-11-20-447):
     revoke the sandbox's tokens before they delete or freeze it, and a fork's
     are revoked at Create (and by a failed Create's undo), since Archil documents
     neither that a delete revokes them nor that a fork copies none (it was
-    seen to do both, 2026-11-18). Archil
+    seen to do both, 2026-11-18). Destroy revokes them before it stops the
+    sandbox too. A request with a token starts a stopped sandbox, and while
+    nothing in the guest listens on the port, Archil starts it again within a
+    second of every stop, after the client has gone, until the token is
+    revoked (seen 2026-12-22). `Kill` and `Shutdown` revoke nothing, so a stop
+    of such a sandbox does not last. Archil
     shows a sandbox's forks only by refusing its delete, and lists no tokens
     of a sandbox deleted, so the revoke comes first (ADR 26-11-17-311 §4): a
     destroy refused for forks leaves the VM as it was but for its
@@ -298,24 +303,44 @@ nothing on the host, and the guest runs systemd (ADR 26-11-20-447):
     on a fork
     as the spec asks, and changes no traffic; an address, not a name,
     since any domain rule has Archil terminate the guest's TLS on 443.
-  - **The hosts Archil adds for a mount are its own:** a fenced
-    sandbox with a mount, made with it or started with it, allows
-    `mount.*.archil.com` and `data.*.archil.com` after its list, keeps
-    them through any policy set while mounted and through a stop, and drops
-    them at a start with no mounts (seen 2026-11-26). A fence is read
-    without them, a policy set keeps them, so a fresh VM created started
-    with its data volume reads back as fenced as asked, and a fence that
-    names one is refused at Create. Any other host is still a difference.
-  - **A fence closes DNS when asked** (`Egress.CloseDNS`) by denying
-    8.8.8.8 and 1.1.1.1, the resolvers `resolv.conf` names, which an
-    allow-list leaves open on 53. A list closes it only when asked, so an
-    allow-list by name keeps resolving; `none` always closes it. A list
-    reads back closed only where it denies both, and one that allows either
-    is refused.
-  - **SetEgress** replaces the running sandbox's fence through the network
-    API and verifies the read-back. It keeps ingress, mount rules, and
-    unrelated deny rules. Paused and stopped sandboxes return state errors
-    without a power transition.
+  - **A fence to one VM is a policy that allows one hostname** (ADR
+    26-12-17-180 §5): it denies by default, allows the hostname of the target's
+    port 7302, and denies 8.8.8.8 and 1.1.1.1, the resolvers `resolv.conf`
+    names, which an allow-list alone leaves open on 53. No name
+    resolves in the guest.
+  - **A fenced guest dials its target by name, at any address.** Archil
+    connects the guest by the server name in its TLS handshake and ignores the
+    address it dialed. The guest opens TLS to port 443 of any address but the
+    two denied ones, with the hostname as the server name, and sends a port
+    token, which its caller mints with the target's `Service`
+    (`curl --connect-to HOST::203.0.113.1:`). Another VM's hostname as the
+    server name is refused. Another VM's hostname in a `Host` header, under the
+    target's server name, is answered by the target, or `401` with the other
+    VM's token (seen 2026-12-22).
+  - **The target is found by name, in any pool of the account**, at Create and
+    at every Start. Labels (`labelEgress`, `labelEgressPool`) keep its name
+    and pool. Archil gives a hostname only with a port token, so finding it
+    mints one that lasts a minute (`lookupLife`) and revokes it at once. Start
+    rewrites the policy where the target made again has another hostname, and
+    allows nothing where the target is gone. If the rewrite fails, Start stops
+    a sandbox it started. It leaves one it resumed or found running, under the
+    fence that sandbox had. It stops that one too if it had no fence, or if the
+    policy read back is not the one written (`errNotFenced`).
+  - **A labeled sandbox never boots open.** Archil sets a policy on a running
+    sandbox alone, and a fork takes its labels before its policy. A `Create`
+    cut short between them leaves a sandbox that names a target and is open.
+    Start refuses it while it is stopped or paused. Start fences one that
+    runs, and stops it if Archil refuses the fence.
+  - **The policy is read back at Create**, and a VM that does not hold exactly
+    it is removed. `Instance.Egress` names the target only where the policy is
+    exactly the driver's and the labels are there. Any other policy that denies
+    by default, such as an older release's allowlist, reads as fenced to
+    nothing, and Start leaves it alone.
+  - **Archil adds hosts of its own for a mount.** A sandbox with a data disk
+    has `mount.*.archil.com` and `data.*.archil.com` in its allowed hosts
+    while mounted (seen 2026-11-26). Only a VM an older release made has a
+    disk, and its fence names no target, so it reads as fenced to nothing.
+    Whether those hosts let its guest reach another account is open (vm#238).
   - **Every machine is bare** (`BareAlways`): nothing of the account is in
     the guest. Nor is a data disk's mount token, as far as the guest's
     processes can see: Archil's client mounts the disk from outside the

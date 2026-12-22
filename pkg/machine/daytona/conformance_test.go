@@ -72,8 +72,6 @@ func TestConformanceFakeAPI(t *testing.T) {
 	}
 	f := newFakeAPI(t, t.TempDir())
 	f.lag = 50 * time.Millisecond
-	f.pendingFence = true
-	f.bootingFence = 2
 	f.staleStarts = 2
 	// Registered first, so it runs once the suite's own cleanups have.
 	t.Cleanup(func() {

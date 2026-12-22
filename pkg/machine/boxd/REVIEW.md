@@ -22,7 +22,17 @@
   in use a moment before. `withBearer` fixes only the text, which for a token
   the key source answered may stand for another token on the next call, so
   `Create` also reads that token's kind again after the create.
-
+- **A change to the fence needs a run on boxd.** Run `TestTheFenceOnBoxd` on
+  boxd itself in every region the driver is used in, after any change to
+  `fence.go` or to what Create sends for a fenced VM. That test makes
+  fresh VMs only, so for a change to a restore also run `TestConformance` on
+  boxd. The fake API passes whatever boxd does (ADR 26-12-17-180 §5).
+- **A restored machine starts on its snapshot's networks.** Every create from
+  a committed VM must set or clear them. The fake once gave a restore none,
+  so the leak showed only in the conformance suite's run on boxd.
+- **An `org` key makes no fenced VM.** Before lifting that, run
+  `TestTheFenceOnBoxd` with an `org` key, and find a way to tell whether the
+  org holds a host-bound secret that reaches shared machines.
 - **An empty `org` on an API key or a machine's token is the org it is
   fenced to, never the personal scope.** boxd's credential fence resolves
   "" to the fenced org, so a call made with no org to reach "the caller's

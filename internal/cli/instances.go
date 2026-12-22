@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"os/signal"
-	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -32,9 +31,9 @@ type createFlags struct {
 	cpus     int
 	bare     bool
 	urls     []string
-	networks []string
-	egress   []string
-	closeDNS bool
+	egressTo string
+	// egressSet is whether --egress-to was given, empty or not.
+	egressSet func() bool
 }
 
 func (f *createFlags) register(cmd *cobra.Command) {
@@ -43,38 +42,26 @@ func (f *createFlags) register(cmd *cobra.Command) {
 	cmd.Flags().IntVar(&f.cpus, "cpus", 0, "vCPUs (default: the driver's)")
 	cmd.Flags().StringVar(&f.memory, "memory", "", "memory, e.g. 8GiB (default: the driver's)")
 	cmd.Flags().BoolVar(&f.bare, "bare", false, "make a machine that holds nothing of the provider's account (boxd strips the in-VM CLI and token, git credentials, integrations, and default-network peers, for good; archil's machines hold none of it already)")
-	cmd.Flags().StringArrayVar(&f.urls, "url", nil, "ask for one of the service's URLs, SCOPE=on|off[,strict], SCOPE ingress (where you reach it) or pool (where its peers do) (repeatable; default: the driver's); strict refuses a VM the driver cannot give that, e.g. ingress=off,strict for none but its peers' URL")
-	cmd.Flags().StringSliceVar(&f.networks, "network", nil, "a provider network the machine peers on, in place of its default one (repeatable)")
-	// An array, not a slice: a slice reads --egress="" as no entries at all,
-	// which would fence the machine to nothing rather than be refused.
-	cmd.Flags().StringArrayVar(&f.egress, "egress", nil, "fence the machine's egress to hosts, *.domains, IPv4 addresses, or ranges beyond its networks, comma-separated (repeatable); none alone is nothing beyond them")
-	cmd.Flags().BoolVar(&f.closeDNS, "close-dns", false, "with --egress, let no resolver answer the machine beyond its networks; it still reaches the hosts --egress names")
+	cmd.Flags().StringArrayVar(&f.urls, "url", nil, "ask for one of the service's URLs, SCOPE=on|off[,strict], SCOPE ingress (where you reach it) or pool (where the instances fenced to it do, and the one it is fenced to) (repeatable; default: the driver's); strict refuses a VM the driver cannot give that, e.g. ingress=off,strict for none but the pool URL")
+	cmd.Flags().StringVar(&f.egressTo, "egress-to", "", "fence the machine to one instance, [POOL/]INSTANCE: it reaches that instance and nothing else (default: open; the pool is this one unless named)")
+	f.egressSet = func() bool { return cmd.Flags().Changed("egress-to") }
 }
 
-// fence is the egress the flags ask for: nil when none is given, nothing
-// beyond the networks for "none" alone. An empty entry is refused, so an
-// unset variable in --egress "$HOSTS" never fences a machine to nothing.
-func (f *createFlags) fence() (*machine.Egress, error) {
-	if f.egress == nil {
-		if f.closeDNS {
-			return nil, errors.New("--close-dns needs --egress")
-		}
+// egress is the instance --egress-to names, or nil without the flag. An
+// empty value is refused, so an unset variable in --egress-to "$TARGET"
+// never makes an open machine.
+func (f *createFlags) egress() (*machine.EgressTo, error) {
+	if !f.egressSet() {
 		return nil, nil
 	}
-	var allow []string
-	for _, value := range f.egress {
-		allow = append(allow, strings.Split(value, ",")...)
+	pool, name, named := strings.Cut(f.egressTo, "/")
+	if !named {
+		pool, name = "", f.egressTo
 	}
-	switch {
-	case slices.Contains(allow, ""):
-		return nil, errors.New("--egress takes no empty entry")
-	case slices.Equal(allow, []string{"none"}):
-		// Nothing beyond the networks closes DNS already.
-		return &machine.Egress{CloseDNS: f.closeDNS}, nil
-	case slices.Contains(allow, "none"):
-		return nil, errors.New("--egress none fences the machine to its networks alone, and takes no other entry")
+	if name == "" || named && pool == "" {
+		return nil, fmt.Errorf("--egress-to takes [POOL/]INSTANCE, not %q", f.egressTo)
 	}
-	return &machine.Egress{Allow: allow, CloseDNS: f.closeDNS}, nil
+	return &machine.EgressTo{Pool: pool, Instance: name}, nil
 }
 
 // create makes the VM name, or one of a random name when name is empty,
@@ -87,7 +74,7 @@ func (f *createFlags) create(ctx context.Context, e *engine.Engine, name string,
 	if err != nil {
 		return engine.Instance{}, err
 	}
-	egress, err := f.fence()
+	egress, err := f.egress()
 	if err != nil {
 		return engine.Instance{}, err
 	}
@@ -96,7 +83,7 @@ func (f *createFlags) create(ctx context.Context, e *engine.Engine, name string,
 		return engine.Instance{}, err
 	}
 	return e.Create(ctx, engine.CreateOptions{
-		Name: name, From: f.from, CPUs: f.cpus, Memory: memory, Bare: f.bare, Networks: f.networks, URLs: urls, Egress: egress,
+		Name: name, From: f.from, CPUs: f.cpus, Memory: memory, Bare: f.bare, URLs: urls, Egress: egress,
 		Start: start,
 	})
 }
@@ -400,12 +387,10 @@ func urlCommand(g *globals) *cobra.Command {
 			"start; on vz, libkrun, and hcs a socket only you can open, unix:///PATH (or\n" +
 			"npipe:////./pipe/NAME on Windows), while it runs, e.g.\n" +
 			"curl --unix-socket PATH http://guest/.\n\n" +
-			"--scope pool prints where the instance's peers, the other instances of its\n" +
-			"pool, reach the service: the instance's own address on its networks, where\n" +
-			"every port it listens on is reachable too (boxd on networks:\n" +
-			"http://<machine>.boxd:7302; docker: the container's address), the\n" +
-			"ingress URL where that is how peers reach it, or on vz, libkrun, and hcs\n" +
-			"the same socket, given even with ingress off.",
+			"--scope pool prints where the instances fenced to this one (--egress-to),\n" +
+			"and the one it is fenced to, reach the service: on archil the ingress URL's\n" +
+			"host, with its credential, and on vz and libkrun the same socket, given even\n" +
+			"with ingress off. A driver that cannot fence an instance to another has none.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			s, err := machine.ParseURLScope(scope)
@@ -437,7 +422,7 @@ func urlCommand(g *globals) *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&scope, "scope", string(machine.URLIngress), "the URL's audience: ingress (you) or pool (the instance's peers)")
+	cmd.Flags().StringVar(&scope, "scope", string(machine.URLIngress), "the URL's audience: ingress (you) or pool (the instances fenced to it, and the one it is fenced to)")
 	cmd.Flags().BoolVar(&credential, "credential", false, "also print the credential the URL answers, where the driver mints one, as HEADER: TOKEN (or \"(in the URL)\" where the URL holds it), then when it expires")
 	return cmd
 }

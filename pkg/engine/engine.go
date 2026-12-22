@@ -20,7 +20,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
 	"time"
 
@@ -31,26 +30,17 @@ import (
 
 // Engine is one pool, over a driver made for it.
 //
-// Forwards and From are the embedder's: the program that embeds the engine
-// sets them on the Engine it opens, and no CreateOptions carries either, so a
-// request a pool makes of an engine served to it sets neither (discobox's
-// ADR 26-11-11-963 §§3, 5, 9). They are the only way a VM the engine makes
-// reaches another pool: each may name a VM of another pool of the driver's,
-// on a driver that lists Capabilities.AcrossPools.
+// From is the embedder's: the program that embeds the engine sets it on the
+// Engine it opens, and no CreateOptions carries it, so a request a pool makes
+// of an engine served to it does not set it.
 type Engine struct {
 	Driver machine.Driver
 	// Pool is the driver's pool, which every VM the engine reads and
 	// makes is in.
 	Pool string
-	// Forwards are served on every VM Create makes, whenever it runs,
-	// each to a host socket or to another instance's agent or service
-	// port, of the pool or of another (Forward.Pool); the driver must list
-	// Capabilities.Ports.
-	Forwards []machine.Forward
-	// From, where set, is the committed VM that a VM created with no
-	// CreateOptions.From is a copy of, in place of the driver's base: one the embedder found with an
-	// engine on its pool (Instance.Pool), which may be another of the
-	// driver's. The driver must report Capabilities.Commit.
+	// From, where set, is the committed VM of the pool that a VM created with
+	// no CreateOptions.From is a copy of, in place of the driver's base. The
+	// driver must report Capabilities.Commit.
 	From *Instance
 }
 
@@ -97,19 +87,17 @@ type CreateOptions struct {
 	Memory uint64
 	// Bare asks for an instance that holds nothing of the provider's
 	// account (machine.InstanceSpec.Bare); the driver must strip one or
-	// give none anything (Capabilities.Bare). Networks places it on
-	// networks of the caller's; the driver must report
-	// Capabilities.Networks.
-	Bare     bool
-	Networks []string
+	// give none anything (Capabilities.Bare).
+	Bare bool
 	// URLs asks for each of the service's URLs, on or off, strictly or not
 	// (machine.InstanceSpec.URLs); the zero value is the driver's default. A
 	// strict request the driver cannot meet (Capabilities.URLs) is refused.
 	URLs machine.URLRequests
-	// Egress fences what the instance reaches beyond its networks, from
-	// before Create returns (machine.InstanceSpec); nil is the provider's
-	// default. The driver must hold the fence (Capabilities.Fences).
-	Egress *machine.Egress
+	// Egress names the one instance the new one reaches, from before Create
+	// returns (machine.EgressTo); nil is open. Its target may be in another
+	// pool, where the driver's credential reaches that pool. The driver must
+	// report Capabilities.EgressTo.
+	Egress *machine.EgressTo
 	// Start asks for the VM running when Create returns, as Start with
 	// these options leaves it, its guest told where its service listens;
 	// nil leaves it stopped. Its Timeout bounds the whole create.
@@ -117,16 +105,13 @@ type CreateOptions struct {
 }
 
 // Create makes a VM: a copy of the committed VM opts.From, of the pool, or
-// else of the embedder's From, or else a fresh one from the driver's base. It
-// carries the embedder's Forwards. With opts.Start the driver makes it
+// else of the embedder's From, or else a fresh one from the driver's base.
+// With opts.Start the driver makes it
 // running (machine.InstanceSpec.Start, ADR 26-11-23-458), and its guest is
 // told where its service listens, as Start tells it; a VM whose guest
 // cannot be told is removed, so a create asked to start leaves a running VM
 // or none.
 func (e *Engine) Create(ctx context.Context, opts CreateOptions) (Instance, error) {
-	if err := e.checkForwards(e.Forwards); err != nil {
-		return Instance{}, err
-	}
 	if opts.Start != nil {
 		if err := e.CheckGUI(opts.Start.GUI); err != nil {
 			return Instance{}, err
@@ -135,24 +120,20 @@ func (e *Engine) Create(ctx context.Context, opts CreateOptions) (Instance, erro
 	if opts.Bare && !e.Driver.Capabilities().Bare.Strips() {
 		return Instance{}, fmt.Errorf("driver %s cannot make an instance that holds nothing of its provider's account: %w", e.Driver.Name(), machine.ErrUnsupported)
 	}
-	if len(opts.Networks) > 0 && !e.Driver.Capabilities().Networks {
-		return Instance{}, fmt.Errorf("driver %s cannot place an instance on networks: %w", e.Driver.Name(), machine.ErrUnsupported)
-	}
 	if err := opts.URLs.Check(e.Driver.Capabilities().URLs); err != nil {
 		return Instance{}, fmt.Errorf("driver %s: %w", e.Driver.Name(), err)
 	}
-	if !e.Driver.Capabilities().Fences(opts.Egress) {
-		switch {
-		case len(opts.Egress.Allow) == 0:
-			return Instance{}, fmt.Errorf("driver %s cannot fence an instance to nothing beyond its networks: %w", e.Driver.Name(), machine.ErrUnsupported)
-		case opts.Egress.CloseDNS && slices.Contains(e.Driver.Capabilities().Egress, machine.EgressAllow):
-			return Instance{}, fmt.Errorf("driver %s cannot close DNS in an instance's fence: %w", e.Driver.Name(), machine.ErrUnsupported)
+	if opts.Egress != nil {
+		if !e.Driver.Capabilities().EgressTo {
+			return Instance{}, fmt.Errorf("driver %s cannot fence an instance to another: %w", e.Driver.Name(), machine.ErrUnsupported)
 		}
-		return Instance{}, fmt.Errorf("driver %s cannot fence an instance's egress to a list: %w", e.Driver.Name(), machine.ErrUnsupported)
+		if _, err := opts.Egress.Target(e.Pool); err != nil {
+			return Instance{}, err
+		}
 	}
 	spec := machine.InstanceSpec{
-		Name: opts.Name, CPUs: opts.CPUs, Memory: opts.Memory, Forwards: e.Forwards,
-		Bare: opts.Bare, Networks: opts.Networks, URLs: opts.URLs, Egress: opts.Egress,
+		Name: opts.Name, CPUs: opts.CPUs, Memory: opts.Memory,
+		Bare: opts.Bare, URLs: opts.URLs, Egress: opts.Egress,
 	}
 	if opts.From != "" {
 		if !e.Driver.Capabilities().Commit {
@@ -175,11 +156,6 @@ func (e *Engine) Create(ctx context.Context, opts CreateOptions) (Instance, erro
 	}
 	if spec.Name == "" {
 		spec.Name = fsutil.RandomHex(6)
-	}
-	for _, f := range e.Forwards {
-		if f.Peer() && f.Instance == spec.Name && !machine.OtherPool(f.Pool, e.Pool) {
-			return Instance{}, fmt.Errorf("port %d forwards to instance %s itself", f.Port, f.Instance)
-		}
 	}
 	if opts.Start == nil {
 		return e.Driver.Create(ctx, spec)
@@ -211,36 +187,15 @@ func (e *Engine) Create(ctx context.Context, opts CreateOptions) (Instance, erro
 }
 
 // embedderFrom is the embedder's From, refused where the driver cannot copy
-// it. Whether it runs is the driver's to refuse: it may be another pool's,
-// which this engine's driver does not attach to.
+// it. Whether it runs is the driver's to refuse.
 func (e *Engine) embedderFrom() (*Instance, error) {
-	caps := e.Driver.Capabilities()
-	if !caps.Commit {
+	if !e.Driver.Capabilities().Commit {
 		return nil, fmt.Errorf("driver %s cannot create a VM from a committed one: %w", e.Driver.Name(), machine.ErrUnsupported)
 	}
-	if err := e.checkPool(e.From.Pool); err != nil {
-		return nil, fmt.Errorf("the committed VM %s: %w", e.From.Name, err)
+	if machine.OtherPool(e.From.Pool, e.Pool) {
+		return nil, fmt.Errorf("the committed VM %s is of pool %s, and a VM is a copy of one of its own pool: %w", e.From.Name, e.From.Pool, machine.ErrUnsupported)
 	}
-	from := *e.From
-	if from.Pool == "" {
-		from.Pool = e.Pool
-	}
-	return &from, nil
-}
-
-// checkPool refuses a pool, a From's or a Forward's, that is another than
-// the engine's on a driver that reaches no other.
-func (e *Engine) checkPool(pool string) error {
-	if !machine.OtherPool(pool, e.Pool) {
-		return nil
-	}
-	if err := machine.ValidatePool(pool); err != nil {
-		return err
-	}
-	if !e.Driver.Capabilities().AcrossPools {
-		return fmt.Errorf("pool %s is another pool's, and driver %s reaches no other pool's VMs: %w", pool, e.Driver.Name(), machine.ErrUnsupported)
-	}
-	return nil
+	return e.From, nil
 }
 
 // Get finds an instance by name, or by its provider's ID or a unique prefix
@@ -300,48 +255,6 @@ type StartOptions struct {
 	// GUI opens a window on the guest's display for this boot, in the
 	// process that holds the machine.
 	GUI bool
-}
-
-// checkForwards refuses forwards the driver cannot serve or that make no
-// sense: each goes to exactly one of an absolute host socket, or an instance
-// and a port, of the pool or of another the driver reaches.
-func (e *Engine) checkForwards(forwards []machine.Forward) error {
-	if len(forwards) == 0 {
-		return nil
-	}
-	if !e.Driver.Capabilities().Ports {
-		return fmt.Errorf("driver %s cannot forward a guest's connections: %w", e.Driver.Name(), machine.ErrUnsupported)
-	}
-	ports := map[uint32]bool{}
-	for _, f := range forwards {
-		switch {
-		case f.Port == 0:
-			return errors.New("a forward needs a port")
-		case f.Socket != "" && f.Peer():
-			return fmt.Errorf("port %d forwards to both a socket and instance %s", f.Port, f.Instance)
-		case f.Peer() && machine.ValidateName(f.Instance) != nil:
-			return fmt.Errorf("port %d forwards to %q, which is not an instance name", f.Port, f.Instance)
-		case f.Peer() && f.InstancePort == 0:
-			return fmt.Errorf("port %d forwards to instance %s with no port", f.Port, f.Instance)
-		case f.Peer() && !guest.DialablePort(f.InstancePort):
-			return fmt.Errorf("port %d forwards to port %d of instance %s, and a peer is reached at its agent's port (%d) or its service's (%d) alone: %w", f.Port, f.InstancePort, f.Instance, guest.AgentPort, guest.ServicePort, machine.ErrUnsupported)
-		case !f.Peer() && f.InstancePort != 0:
-			return fmt.Errorf("port %d names a port of no instance", f.Port)
-		case !f.Peer() && f.Pool != "":
-			return fmt.Errorf("port %d names the pool of no instance", f.Port)
-		case !f.Peer() && !filepath.IsAbs(f.Socket):
-			return fmt.Errorf("port %d forwards to %q, which is not an absolute path", f.Port, f.Socket)
-		case ports[f.Port]:
-			return fmt.Errorf("port %d is forwarded twice", f.Port)
-		}
-		if f.Peer() {
-			if err := e.checkPool(f.Pool); err != nil {
-				return fmt.Errorf("port %d forwards to instance %s: %w", f.Port, f.Instance, err)
-			}
-		}
-		ports[f.Port] = true
-	}
-	return nil
 }
 
 // CheckGUI refuses a window from a driver that has no display to show.

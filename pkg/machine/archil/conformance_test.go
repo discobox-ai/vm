@@ -19,10 +19,9 @@ import (
 
 // ImageEnv names the OCI image the conformance suite runs on Archil as the
 // driver's base (machine.Config.Base). The image needs systemd, because a
-// fresh VM fenced to nothing can't install it, and debian:sid has none. It
-// needs bash, timeout, and getent, which the suite's fence probe runs. It
-// should have curl: without it the probe asks no https target, and the suite
-// passes with the fence on https untested.
+// fresh fenced VM can't install it, and debian:sid has none. It
+// needs bash, timeout, and getent, which the suite's fence probe runs, and
+// curl, which the fenced VM asks its target with.
 const ImageEnv = "DISCO_VM_ARCHIL_IMAGE"
 
 // exampleImage is an image the suite passes with.
@@ -40,10 +39,14 @@ func TestConformance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d, err := machine.New("archil", machine.Config{Pool: "conformance", Base: image, Keys: machine.KeyFromEnv("archil"), DriverConfig: config})
-	if err != nil {
-		t.Fatal(err)
+	inPool := func(pool string) machine.Driver {
+		d, err := machine.New("archil", machine.Config{Pool: pool, Base: image, Keys: machine.KeyFromEnv("archil"), DriverConfig: config})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d
 	}
+	d := inPool("conformance")
 	t.Run("retained-disk", func(t *testing.T) {
 		exerciseRetainedDisk(t, d.(*Driver))
 	})
@@ -57,7 +60,11 @@ func TestConformance(t *testing.T) {
 		Timeout:     5 * time.Minute,
 		ScratchDir:  "/var/lib",
 		Credentials: d.(*Driver).honoredTokens,
+		Pool:        inPool,
 		Pause:       d.(*Driver).pause,
+		// TEST-NET-3, which nothing routes to: Archil connects a fenced
+		// guest by the name in its TLS handshake, whatever address it dials.
+		FencedAddress: "203.0.113.1",
 		// Read from the DESIGN, not run: State reads only the sandbox's
 		// status, and Archil goes on reporting running a sandbox whose guest
 		// powered itself off.
@@ -135,6 +142,7 @@ func TestConformanceFakeAPI(t *testing.T) {
 		Credentials: func(_ context.Context, inst machine.Instance) ([]string, error) {
 			return f.honoredTokens(inst.ID), nil
 		},
+		Pool:      func(pool string) machine.Driver { return f.driver(t, pool, "debian:sid") },
 		HostGuest: "the fake Archil's guest is a process on this host, on its network and its mounts",
 		Pause:     d.pause,
 		// The fake's guest is a host process, on the host's clock.

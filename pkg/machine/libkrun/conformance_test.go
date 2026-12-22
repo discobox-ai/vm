@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -37,11 +36,10 @@ func TestConformance(t *testing.T) {
 		Size: func(ctx context.Context, inst machine.Instance) (int, uint64, error) {
 			return launchedSize(ctx, driver, inst)
 		},
-		Timeout:       5 * time.Minute,
-		ScratchDir:    "/var/tmp",
-		GuestAgent:    "/run/disco-vm/disco-vm",
-		SkipSetEgress: "a local VM's network is set at boot: SetEgress refuses on a running one",
-		PowerOff:      []string{"systemctl", "poweroff"},
+		Timeout:    5 * time.Minute,
+		ScratchDir: "/var/tmp",
+		GuestAgent: "/run/disco-vm/disco-vm",
+		PowerOff:   []string{"systemctl", "poweroff"},
 		Pool: func(pool string) machine.Driver {
 			d, err := driver.InPool(pool)
 			if err != nil {
@@ -104,47 +102,42 @@ func realDriver(t *testing.T) *local.Driver {
 	return driver
 }
 
-// A guest reading to EOF through a forward, its own half still open, reads
-// it once the host's end has answered and closed: libkrun cannot pass the
-// host's half-close on, so the forward closes the stream instead
-// (forwardConn). A forward that kept its half open hung the guest until its
-// own input ended.
-func TestForwardEndsWhenTheHostCloses(t *testing.T) {
+// A guest reading to EOF from its target, its own half still open, reads it
+// once the target's service has answered and closed: libkrun cannot pass the
+// host's half-close on, so the relay closes the stream instead (relayConn).
+// A relay that kept its half open hung the guest until its own input ended.
+func TestRelayEndsWhenTheTargetCloses(t *testing.T) {
 	driver := realDriver(t)
 	ctx := t.Context()
-	sock := filepath.Join(t.TempDir(), "host.sock")
-	l, err := (&net.ListenConfig{}).Listen(ctx, "unix", sock)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer l.Close()
-	go func() {
-		for {
-			c, err := l.Accept()
-			if err != nil {
-				return
-			}
-			_, _ = c.Write([]byte("hello from the host\n"))
-			_ = c.Close()
+	start := func(spec machine.InstanceSpec) machine.Machine {
+		t.Helper()
+		inst, err := driver.Create(ctx, spec)
+		if err != nil {
+			t.Fatal(err)
 		}
-	}()
-	inst, err := driver.Create(ctx, machine.InstanceSpec{Name: "forward-eof", Forwards: []machine.Forward{{Port: 7500, Socket: sock}}})
-	if err != nil {
-		t.Fatal(err)
+		t.Cleanup(func() { _ = driver.Destroy(context.Background(), inst) })
+		m, err := driver.Start(ctx, inst, machine.BootOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = m.Kill(context.Background()) })
+		return m
 	}
-	t.Cleanup(func() { _ = driver.Destroy(context.Background(), inst) })
-	m, err := driver.Start(ctx, inst, machine.BootOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = m.Kill(context.Background()) })
+	target := start(machine.InstanceSpec{Name: "relay-target"})
+	m := start(machine.InstanceSpec{Name: "relay-eof", Egress: &machine.EgressTo{Instance: "relay-target"}})
 	var out bytes.Buffer
-	script := `s=$(date +%s); sleep 10 | { /run/disco-vm/disco-vm dial-host 7500; echo "returned after $(( $(date +%s) - s ))s"; }`
+	// Each connection to the service is a unit that writes and exits.
+	serve := []string{"systemd-run", "--unit=relay-hello", "--socket-property=ListenStream=vsock::7302", "--socket-property=Accept=yes", "-p", "StandardOutput=socket", "/bin/echo", "hello from the target"}
+	if code, err := machine.Run(ctx, target, machine.ExecRequest{Argv: serve}, nil, &out, &out); err != nil || code != 0 {
+		t.Fatalf("serve in the target: exit %d, %v\n%s", code, err, out.String())
+	}
+	out.Reset()
+	script := `s=$(date +%s); sleep 10 | { /run/disco-vm/disco-vm dial-host 7303; echo "returned after $(( $(date +%s) - s ))s"; }`
 	if code, err := machine.Run(ctx, m, machine.ExecRequest{Argv: []string{"/bin/sh", "-c", script}}, nil, &out, &out); err != nil || code != 0 {
 		t.Fatalf("dial-host: exit %d, %v\n%s", code, err, out.String())
 	}
-	if got := out.String(); !strings.Contains(got, "hello from the host") || !strings.Contains(got, "returned after 0s") && !strings.Contains(got, "returned after 1s") {
-		t.Fatalf("the guest read %q, want the host's answer and EOF at once", got)
+	if got := out.String(); !strings.Contains(got, "hello from the target") || !strings.Contains(got, "returned after 0s") && !strings.Contains(got, "returned after 1s") {
+		t.Fatalf("the guest read %q, want the target's answer and EOF at once", got)
 	}
 }
 

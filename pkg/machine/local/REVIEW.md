@@ -11,7 +11,7 @@
   or the cap is exceeded deep in the hypervisor with no `ErrCapacity`. A
   machine `boot` returns is wrapped so its `Done` closes, and its `Kill`
   returns, after the release (a review found `Kill` returning first), and it
-  passes `machine.HostListener` through: anything the shim asserts on a
+  passes `local.HostListener` through: anything the shim asserts on a
   machine must reach the hypervisor's.
 - **Legacy storage records and files must survive.** Boot, clone,
   Commit and Destroy refuse records with a legacy data or cache field
@@ -34,14 +34,18 @@
   interface holding a nil pointer is not nil, so a caller that checks
   `m != nil` calls into it. Return an untyped nil with the error, as
   `Attach` does.
-- **A peer forward cannot refuse.** The shim's listener has accepted the
-  guest's connection before it can know the peer is stopped, so the guest
+- **The relay to a target cannot refuse.** The shim's listener has accepted the
+  guest's connection before it can know the target is stopped, so the guest
   connects and reads EOF. Write it that way wherever it is described.
-- **Create refuses a malformed forward itself (`checkForwards`), whatever
-  the engine checked.** A served driver's server (`pkg/machine/served`)
-  calls it with what a pool sent, and the engine's checks ran on the pool's
-  side; a forward the driver took on trust is dialed by the shim with the
-  owner's privileges.
+- **The driver finds the target itself, whatever the engine checked.** The
+  shim dials the target with the owner's privileges, so `Create` resolves the
+  name, and refuses another pool's to an issued key, before it writes the
+  record. A target taken on trust from a served client would let one pool
+  reach another's.
+- **A record field that restricts a VM is never dropped, only read as
+  stricter.** `egress` and `forwards` are still read from the records an
+  earlier release wrote, because a VM whose fence this build no longer knows
+  would otherwise boot open.
 - **A shim's protocol moves with what it serves.** A change a shim of
   another build would misread, to `/guest` or `/dial` or what they carry,
   raises `shimProtocol`; a change to `guest.Protocol` reaches the relay by

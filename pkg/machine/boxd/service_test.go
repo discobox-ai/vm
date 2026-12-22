@@ -55,28 +55,29 @@ func TestServiceFakeAPI(t *testing.T) {
 	if service.IngressURL != "https://dvm-default--cold.boxd.test" || port != guest.ServicePort || bots {
 		t.Errorf("URL %q, proxy port %d, bot protection %v", service.IngressURL, port, bots)
 	}
-	if service.PoolURL != service.IngressURL {
-		t.Errorf("an instance on no networks has pool URL %q, not its URL", service.PoolURL)
+	if service.PoolURL != "http://dvm-default--cold.boxd:7302" {
+		t.Errorf("pool URL %q", service.PoolURL)
 	}
 	if err := d.Destroy(ctx, inst); err != nil {
 		t.Fatal(err)
 	}
 
-	// A sandbox's shape: isolated, on a network, its ingress URL off. Its peers
-	// reach it directly, and nothing reaches it from the internet: its
+	// A sandbox's shape: fenced to another VM, its ingress URL off. Its target
+	// reaches it directly, and nothing reaches it from the internet: its
 	// default proxy, which boxd keeps, is locked to port 0, and any other
 	// proxy is removed.
 	fake.mu.Lock()
 	fake.namedProxy = "extra"
 	fake.mu.Unlock()
+	target := fencedTarget(t, d)
 	for _, from := range []*machine.Instance{&base, nil} {
-		peer, err := d.Create(ctx, machine.InstanceSpec{Name: "peer", From: from, Bare: true, Networks: []string{"pool"}, URLs: machine.URLRequests{Ingress: machine.URLRequest{Mode: machine.URLOff, Strict: true}}})
+		peer, err := d.Create(ctx, machine.InstanceSpec{Name: "peer", From: from, Egress: &machine.EgressTo{Instance: target.Name}, URLs: machine.URLRequests{Ingress: machine.URLRequest{Mode: machine.URLOff, Strict: true}}})
 		if err != nil {
-			t.Fatalf("create on a network (from %v): %v", from != nil, err)
+			t.Fatalf("create of a fenced VM (from %v): %v", from != nil, err)
 		}
 		service, err := d.Service(ctx, peer)
 		if err != nil || service.IngressURL != "" || service.PoolURL != "http://dvm-default--peer.boxd:7302" {
-			t.Errorf("an instance on a network, ingress URL off (from %v): %+v, %v", from != nil, service, err)
+			t.Errorf("a fenced instance, ingress URL off (from %v): %+v, %v", from != nil, service, err)
 		}
 		fake.mu.Lock()
 		pv := fake.vms[peer.ID]
@@ -92,14 +93,17 @@ func TestServiceFakeAPI(t *testing.T) {
 	fake.mu.Lock()
 	fake.namedProxy = ""
 	fake.mu.Unlock()
+	if err := d.Destroy(ctx, target); err != nil {
+		t.Fatal(err)
+	}
 
-	// On no networks and its ingress URL off, nothing reaches the service.
+	// A VM that is not fenced has a pool URL too: one fenced to it uses it.
 	alone, err := d.Create(ctx, machine.InstanceSpec{Name: "alone", From: &base, URLs: machine.URLRequests{Ingress: machine.URLRequest{Mode: machine.URLOff, Strict: true}}})
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	if service, err := d.Service(ctx, alone); err != nil || service.IngressURL != "" || service.PoolURL != "" {
-		t.Errorf("an instance on no networks, ingress URL off: %+v, %v", service, err)
+	if service, err := d.Service(ctx, alone); err != nil || service.IngressURL != "" || service.PoolURL != "http://dvm-default--alone.boxd:7302" {
+		t.Errorf("an instance that is not fenced, ingress URL off: %+v, %v", service, err)
 	}
 	if err := d.Destroy(ctx, alone); err != nil {
 		t.Fatal(err)

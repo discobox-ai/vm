@@ -119,22 +119,6 @@ func (h *Hypervisor) agentBinary() (string, error) {
 	return h.agent, nil
 }
 
-// checkForwards refuses a forward on the agent's port or the service's:
-// libkrun maps a guest port one way, so a forward of it would replace the
-// mapping the host reaches the guest's agent or service by.
-func checkForwards(forwards []machine.Forward) error {
-	for _, f := range forwards {
-		if f.Port == guest.AgentPort || f.Port == guest.ServicePort {
-			return fmt.Errorf("libkrun: a forward of guest port %d, which the host reaches the guest's agent or service on: %w", f.Port, machine.ErrUnsupported)
-		}
-	}
-	return nil
-}
-
-// fenced reports that the instance was created fenced to nothing beyond its
-// networks, which libkrun holds as no network device.
-func fenced(inst local.InstanceSpec) bool { return inst.Egress != nil && len(inst.Egress.Allow) == 0 }
-
 // Boot starts a prepared instance from power-off and waits for its agent:
 // the running disco-vm, a static linux/amd64 executable, appended to the
 // image's initrd. It writes the launcher's configuration, starts passt
@@ -189,10 +173,7 @@ func (h *Hypervisor) Boot(ctx context.Context, inst local.InstanceSpec, opts loc
 			vm.release()
 		}
 	}()
-	if err := checkForwards(inst.Forwards); err != nil {
-		return nil, err
-	}
-	if err := vm.sockets(b, inst.Forwards); err != nil {
+	if err := vm.sockets(b, inst.Relays()); err != nil {
 		return nil, err
 	}
 	cpus, memory := m.CPUs, m.Memory
@@ -202,7 +183,7 @@ func (h *Hypervisor) Boot(ctx context.Context, inst local.InstanceSpec, opts loc
 	if opts.Memory > 0 {
 		memory = opts.Memory
 	}
-	nic := !fenced(inst)
+	nic := !inst.Fenced()
 	l := launch{
 		cpus: min(cpus, 255), memory: memory,
 		kernel: b.path(kernelName), initrd: b.path(bootInitrdName),
@@ -265,8 +246,9 @@ type vmMachine struct {
 	// in is each guest port a caller dials, to the Unix socket libkrun
 	// listens on for it.
 	in map[uint32]string
-	// listeners are the forwards' sockets, listened on before the launcher
-	// starts so the guest never connects to nothing; Listen hands each out.
+	// listeners are the sockets of the host ports the guest dials
+	// (guest.TargetPort), listened on before the launcher starts so the guest
+	// never connects to nothing; Listen hands each out.
 	listeners map[uint32]net.Listener
 	// tmp is the directory holding the sockets when the instance's own is
 	// too deep for one, removed once the machine stops.
@@ -283,14 +265,15 @@ type vmMachine struct {
 }
 
 var (
-	_ machine.Machine      = (*vmMachine)(nil)
-	_ machine.HostListener = (*vmMachine)(nil)
+	_ machine.Machine    = (*vmMachine)(nil)
+	_ local.HostListener = (*vmMachine)(nil)
 )
 
 // sockets picks where the boot's vsock sockets go, maps the agent's port and
-// the service's into the guest (ADR 26-11-03-247), and listens on one socket
-// per forward.
-func (vm *vmMachine) sockets(b bundle, forwards []machine.Forward) error {
+// the service's into the guest (ADR 26-11-03-247), and, with relay, maps
+// guest.TargetPort out of it and listens there: libkrun maps every port before
+// it boots.
+func (vm *vmMachine) sockets(b bundle, relay bool) error {
 	dir := string(b)
 	if len(filepath.Join(dir, "vsock-out-4294967295.sock")) > maxSocketPath {
 		tmp, err := os.MkdirTemp("", "dvm-krun-")
@@ -304,19 +287,20 @@ func (vm *vmMachine) sockets(b bundle, forwards []machine.Forward) error {
 		_ = os.Remove(path)
 		vm.in[port] = path
 	}
-	for _, f := range forwards {
-		path := filepath.Join(dir, fmt.Sprintf("vsock-out-%d.sock", f.Port))
-		_ = os.Remove(path)
-		l, err := (&net.ListenConfig{}).Listen(context.Background(), "unix", path)
-		if err != nil {
-			return fmt.Errorf("libkrun: forward port %d: %w", f.Port, err)
-		}
-		if err := os.Chmod(path, 0o600); err != nil {
-			_ = l.Close()
-			return err
-		}
-		vm.listeners[f.Port] = l
+	if !relay {
+		return nil
 	}
+	path := filepath.Join(dir, fmt.Sprintf("vsock-out-%d.sock", guest.TargetPort))
+	_ = os.Remove(path)
+	l, err := (&net.ListenConfig{}).Listen(context.Background(), "unix", path)
+	if err != nil {
+		return fmt.Errorf("libkrun: the relay to the instance's target: %w", err)
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		_ = l.Close()
+		return err
+	}
+	vm.listeners[guest.TargetPort] = l
 	return nil
 }
 
@@ -438,7 +422,7 @@ func startChild(cmd *exec.Cmd) (*child, error) {
 	return c, nil
 }
 
-// release stops passt, closes the forwards' listeners, and removes the
+// release stops passt, closes the listeners, and removes the
 // boot's sockets.
 func (vm *vmMachine) release() {
 	vm.mu.Lock()
@@ -512,7 +496,7 @@ type hostConn struct{ net.Conn }
 
 func (hostConn) CloseWrite() error { return nil }
 
-// hostListener hands out forwardConns.
+// hostListener hands out relayConns.
 type hostListener struct{ net.Listener }
 
 func (l hostListener) Accept() (net.Conn, error) {
@@ -520,24 +504,25 @@ func (l hostListener) Accept() (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	return forwardConn{conn}, nil
+	return relayConn{conn}, nil
 }
 
-// forwardConn is the host's end of a stream the guest opened to the host
-// through a forward. The host's half-close cannot reach the guest as one
+// relayConn is the host's end of a stream the guest opened to the host
+// (guest.TargetPort). The host's half-close cannot reach the guest as one
 // (hostConn), so it closes the stream: what the far end sent has been
 // written, and the guest, the client here, reads EOF. A guest still sending
 // when the far end is done sending is cut off, as libkrun would cut it.
-type forwardConn struct{ net.Conn }
+type relayConn struct{ net.Conn }
 
-func (c forwardConn) CloseWrite() error { return c.Close() }
+func (c relayConn) CloseWrite() error { return c.Close() }
 
 // Listen hands out the socket the guest's connections to the host on a
-// forward's port arrive at. Only a forward's port was mapped at boot.
+// port arrive at. Only guest.TargetPort is mapped at boot, and only in a guest
+// fenced to a target.
 func (vm *vmMachine) Listen(port uint32) (net.Listener, error) {
 	l, ok := vm.listeners[port]
 	if !ok {
-		return nil, fmt.Errorf("libkrun: guest port %d was not forwarded at boot: %w", port, machine.ErrUnsupported)
+		return nil, fmt.Errorf("libkrun: guest port %d was not mapped to the host at boot: %w", port, machine.ErrUnsupported)
 	}
 	return hostListener{l}, nil
 }

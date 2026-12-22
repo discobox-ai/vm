@@ -54,7 +54,7 @@ driver was rewritten on it, along archil's lines.
   boots bigger than it reports. Unsized, Daytona boots it at 16 cores.
 - **A committed VM is a stopped sandbox**, as on archil: nothing records
   the commit (ADR 26-11-03-606). `Commit` forks the stopped sandbox (`POST
-  .../fork`, `memory: false`, about 3 s) under the VM's labels and fence and
+  .../fork`, `memory: false`, about 3 s) under the VM's labels and network policy and
   deletes the sandbox, so the committed VM has an identity of its own and a
   service URL from before names a sandbox gone (see URLs). A VM created
   from it is a fork of its disk too, which stands on its own: the committed
@@ -153,7 +153,7 @@ driver was rewritten on it, along archil's lines.
   deleting first the records of the tag that have exited but the newest;
   Daytona refuses a second live process of the name (409 `NAME_CONFLICT`),
   so a start never runs two, and a resume finds it still running. Create
-  installs systemd with apt where the base has none (`ensureScript`), under the VM's fence. Every guest operation
+  installs systemd with apt where the base has none (`ensureScript`). Every guest operation
   enters systemd's namespaces.
 - **Report** (`report.go`, ADR 26-12-10-732) is, while the sandbox runs,
   a `guest-init` component of that process, read by the toolbox's API,
@@ -216,46 +216,30 @@ driver was rewritten on it, along archil's lines.
 
 ## The edge
 
-- **The fence** is Daytona's network policy, set at create and read back
-  until it is applied (it read pending for a couple of seconds, Dec 5,
-  2026): `block_all` for nothing beyond the VM, allowed domains and IPv4
-  ranges for a list. A change needs the policy's ETag (`If-Match`; 428
-  without). Root in the guest cannot loosen it. A pending policy's
-  `error` is a note of what it waits for, not a failure: a sandbox just
-  made read running while its policy was pending with "waiting for running
-  state (current status booting)" (Dec 8, 2026), and discobox's creates
-  failed on "waiting for a live runner" while the driver took any error as
-  one. Only an `error` status is a policy Daytona failed to apply. A
-  stopped sandbox's policy waits for its start, so Start, and a create that
-  boots, wait for it applied once the toolbox answers, and accept nothing
-  else.
-- **Changing the fence** (`SetEgress`) writes a running VM's policy, and
-  writes it again if Daytona failed to apply it before. It returns the
-  rules once Daytona reports the revision written applied: an applied
-  status for an earlier revision, or with none, is still pending. Rules
-  that differ at that revision fail. The policy is all of a sandbox's
-  network settings Daytona keeps, so nothing else changes. It needs the VM
-  running: Daytona applies a stopped sandbox's policy only at its next
-  start, so a read-back then is what was asked for, not what holds. A
-  paused VM is `ErrPaused` and a stopped one `ErrNotRunning`, with the
-  policy left as it was, and a VM that stops before the revision applies
-  is `ErrNotRunning` too. One read as starting just after a start is
-  running. The VM is resolved as every call resolves it,
-  and its ID must be the one resolved: an ID of a fork that is no longer
-  the VM, or none, is `ErrNotFound`, and a VM whose commit was interrupted
-  is `ErrCommitInterrupted`. The fence at create and commit also takes an
-  applied revision before the desired one as pending.
-- **Not close-dns.** Under an allow list Daytona's resolver answers an
-  allowed name (an allowed example.com resolved and was reached), and Daytona
-  connects to nothing by name for the guest, so a fence that closes DNS
-  would cut its allowed names off. `Capabilities.Egress` lists none and
-  allow, and a fence asking for `CloseDNS` is refused.
+- **No VM is fenced to another**, so `Capabilities.EgressTo` is off and a set
+  `Egress` is `ErrUnsupported` (ADR 26-12-17-180 §5). A fence needs a host
+  that lasts as long as its target, and a signed preview URL's changes at
+  every `Service`. The unsigned preview URL, with its token in a header, has a
+  host that lasts, and was rejected on vm#300.
+- **A VM an older release fenced stays fenced.** Its fence is Daytona's network
+  policy, enforced outside the guest. Any policy that restricts something
+  reads as fenced to nothing. A commit gives its fork the policy of the VM it
+  commits, and a VM made from a committed one is given none.
+- **A policy is waited for until it is applied.** A pending policy's `error`
+  is a note of what it waits for, not a failure: a sandbox just made read
+  running while its policy was pending with "waiting for running state (current
+  status booting)" (Dec 8, 2026). Only an `error` status is a policy Daytona
+  failed to apply. An applied status for a revision before the desired one is
+  still pending. A change needs the policy's ETag (`If-Match`; 428 without). A
+  stopped sandbox's policy waits for its start, so Start waits for it applied
+  once the toolbox answers, and accepts nothing else.
 - **URLs.** `Service` gives a signed preview URL of `guest.ServicePort`
   (`POST .../ports/7302/signed-preview-urls`), `https://{port}-{token}.{domain}`,
   whose token is in the hostname, so its credential has no header and the URL
   is the secret: no error or log names it. It lasts an hour (`urlLife`), new
-  at each call. It is both the ingress URL, unless asked off (a label, since
-  a preview URL has no such setting), and the pool URL (ADR 26-12-10-803).
+  at each call. It is the ingress URL, unless asked off (a label, since
+  a preview URL has no such setting; ADR 26-12-10-803). There is no pool URL,
+  since no VM is fenced to another.
 
 ## Pool resources
 
@@ -284,9 +268,8 @@ Each is refused or left off in `Capabilities` rather than faked:
   attached.
 - **Memory snapshots and a running fork.** They need `write:snapshots`,
   which the organization's keys can't be given yet.
-- **Ports and networks.** A guest port is reached only at its preview URL;
-  `Dial` is `ErrUnsupported`, and a VM is placed on no network of the
-  caller's.
+- **Ports.** A guest port is reached only at its preview URL; `Dial` is
+  `ErrUnsupported`.
 - **Bare.** The guest holds `DAYTONA_SANDBOX_ID` and Daytona's daemon, and
   nothing was checked that it holds no credential, so the driver claims
   nothing (`BareNever`).
@@ -330,9 +313,8 @@ project, by hand:
   architecture, so its VMs are amd64.
 - From this host, each exec took about 2 s (TLS to Daytona's hosts was slow
   here); the driver's calls reuse connections.
-- A fence held across a stop and a start: the conformance suite reads it
-  once created, running, and stopped, and one set while stopped was applied
-  at the start (Dec 5, 2026).
+- A network policy held across a stop and a start, and one set while stopped
+  was applied at the start (Dec 5, 2026).
 - Signed preview URLs (`TestTokensAfterACommit`, Dec 10, 2026): one answers
   200 as given, with no other call to expose the port; a wrong token in its
   hostname is 404, and the token removed is 502, from Daytona's proxy, which
@@ -341,16 +323,7 @@ project, by hand:
   is 404, also with the committed VM running.
 - `go tool task test:daytona` passed again on Dec 7, 2026, after main's
   pool work and the switch to the shared copy in, with discobox's base:
-  the conformance suite in 16 min and `internal/e2e` in 22 min, in us. A
-  run with no `DISCO_VM_BASE`, so Daytona's default image, failed only
-  `a-fenced-instance`: that image has no systemd, and a VM fenced to
-  nothing can't install it.
-- An in-place fence update (`SetEgress`, Dec 8, 2026, us,
-  `TestSetEgressOnDaytona`): an unfenced running VM was fenced to
-  example.com, then changed to example.org in about 2 s, the same sandbox
-  running. The guest reached example.org (200) and not example.com, and
-  Daytona reported `applied_revision` equal to `desired_revision`. An empty
-  fence reached nothing, and a stopped VM was refused with its policy kept.
+  the conformance suite in 16 min and `internal/e2e` in 22 min, in us.
 - Through discobox (Dec 8, 2026, us), a start right after a stop failed
   about one time in three with "instance … is not running". The driver's
   Start had seen the sandbox running and its toolbox answer, and a read by

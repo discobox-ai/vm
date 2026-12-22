@@ -105,7 +105,7 @@ func dataDiskVM(t *testing.T, d *Driver, name string) (machine.Instance, string)
 	spec := machine.InstanceSpec{Name: name}
 	labels := d.labels(spec)
 	delete(labels, labelRootOnly)
-	sb, _, err := d.makeSandbox(ctx, spec, d.sandboxName(name), labels, nil, false, &made{d: d})
+	sb, _, err := d.makeSandbox(ctx, spec, d.sandboxName(name), labels, nil, nil, false, &made{d: d})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -209,9 +209,11 @@ func exerciseDataDiskVM(t *testing.T, d *Driver) {
 	if _, err := d.Service(ctx, inst); err != nil {
 		t.Fatalf("service: %v", err)
 	}
-	fence := machine.Egress{Allow: []string{"example.com"}}
-	if _, err := d.SetEgress(ctx, inst, fence); err != nil {
-		t.Fatalf("set egress: %v", err)
+	// The fence such a VM may have, an older release's allowlist, is kept
+	// and names nothing.
+	fence := egressPolicy{Egress: &egressRules{Default: "deny", Allow: []any{"example.com"}, Deny: resolvers}}
+	if err := d.api.setNetwork(ctx, inst.ID, fence); err != nil {
+		t.Fatalf("fence it as an older release did: %v", err)
 	}
 	shutdown(t, m)
 
@@ -360,7 +362,7 @@ func TestAnUpgradesNewRootLeftWithoutItsDiskMountsItAtStart(t *testing.T) {
 	labels := d.labels(spec)
 	delete(labels, labelRootOnly)
 	labels[labelReplaces] = inst.ID
-	root, _, err := d.makeSandbox(ctx, spec, d.upgradeLeftover("dev"), labels, nil, false, &made{d: d})
+	root, _, err := d.makeSandbox(ctx, spec, d.upgradeLeftover("dev"), labels, nil, nil, false, &made{d: d})
 	if err != nil {
 		t.Fatal(err)
 	}

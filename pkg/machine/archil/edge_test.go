@@ -15,7 +15,12 @@ func TestIngressOff(t *testing.T) {
 	ctx := context.Background()
 	d := f.driver(t, "ingress", "")
 	off := machine.URLRequests{Ingress: machine.URLRequest{Mode: machine.URLOff, Strict: true}}
-	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "off", URLs: off, Egress: &machine.Egress{Allow: []string{"example.com"}, CloseDNS: true}})
+	target, err := d.Create(ctx, machine.InstanceSpec{Name: "target"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.Destroy(context.Background(), target) })
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "off", URLs: off, Egress: &machine.EgressTo{Instance: "target"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,22 +46,6 @@ func TestIngressOff(t *testing.T) {
 	service(copied, true, "made from one asked off")
 	if copied.Egress != nil {
 		t.Fatalf("made from a fenced VM with no fence asked: %+v", copied.Egress)
-	}
-}
-
-// A fence that closes DNS and allows a resolver it denies is refused, and
-// one that closes DNS is refused nowhere it is held.
-func TestCloseDNSAllowsNoResolver(t *testing.T) {
-	f := newFakeAPI(t, t.TempDir())
-	d := f.driver(t, "dns", "")
-	_, err := d.Create(context.Background(), machine.InstanceSpec{Name: "leaky", Egress: &machine.Egress{Allow: []string{"8.8.8.8"}, CloseDNS: true}})
-	if err == nil {
-		t.Fatal("a fence closing DNS and allowing 8.8.8.8 was made")
-	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if len(f.sandboxes) > 0 {
-		t.Fatalf("a refused create left %d sandboxes", len(f.sandboxes))
 	}
 }
 

@@ -61,8 +61,8 @@ func (*Hypervisor) Name() string { return "vz" }
 
 // Capabilities: macOS guests, installed from media, and the framework's
 // limit of two concurrently running ones; Linux guests, from its base, which do
-// not count against it; and an instance with no network device, the empty
-// fence.
+// not count against it; and, as the fence, a guest with no network device and
+// a relay to one instance.
 func (*Hypervisor) Capabilities() machine.Capabilities {
 	return machine.Capabilities{
 		GuestOS:           []machine.OS{machine.Darwin, machine.Linux},
@@ -70,13 +70,12 @@ func (*Hypervisor) Capabilities() machine.Capabilities {
 		SharedDirectories: true,
 		Display:           true,
 		Ports:             true,
-		AcrossPools:       true,
 		Agent:             true,
 		Install:           []machine.OS{machine.Darwin},
 		Commit:            true,
 		Pause:             true,
 		Keys:              machine.KeyCapabilities{Mode: machine.KeysNone},
-		Egress:            []machine.EgressFence{machine.EgressNone},
+		EgressTo:          true,
 	}
 }
 

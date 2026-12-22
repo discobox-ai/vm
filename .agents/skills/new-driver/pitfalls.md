@@ -127,8 +127,9 @@ missed it, add the shared test too, and name it on the line.
 - A base shipped no `/etc/machine-id`, so systemd's first boot waited at a
   prompt for good (Vercel's Arch image, Dec 13, 2026), and a copy has its
   source's. Write a new one at every create. No shared test checks it.
-- A fork came back unfenced. A fork keeps the VM's fence; only an enforced
-  read-back counts. (`daytona/DESIGN.md`)
+- A fork came back with its source's network policy. A copy's fence is what its
+  create asked for, never its source's: set it on every fork, and count only an
+  enforced read-back. (`archil/DESIGN.md`, `daytona/DESIGN.md`)
 
 ## Fences and secrets
 
@@ -136,18 +137,13 @@ missed it, add the shared test too, and name it on the line.
   `allowOut`, E2B keeps the guest's resolver, 8.8.8.8, reachable on every
   port (HTTPS included), even denied by address (seen Dec 11, 2026). Probe
   each fence from inside a live guest (curl to an address the list doesn't
-  name, on 443), and don't declare a fence the provider can't hold. No
-  shared test catches this: `a-fenced-instance` reads the fence back as
-  the driver reports it, and `close-dns` asks resolvers on port 53 only.
-  E2B's `dnsServers: []` closes 8.8.8.8, but then it reaches an allowed
-  host at any address, as `close-dns` would.
+  name, on 443), and don't declare a fence the provider can't hold.
+  `egress-to` asks a live Linux guest for outside hosts and resolvers. Against
+  a fake API it asks nothing.
 - A provider's proxy accepts every TCP connect, then closes it: under any
-  E2B fence, port 53 included (seen Dec 11, 2026). `close-dns` and the
-  `pool` probe count `exec 3<>/dev/tcp/<resolver>/53` succeeding as an open
-  resolver, so such a provider fails them even with DNS held closed. Don't
-  declare `EgressCloseDNS` there.
-- Don't declare `EgressCloseDNS` where the provider resolves allowed names
-  itself. (`daytona/DESIGN.md`)
+  E2B fence, port 53 included (seen Dec 11, 2026). `egress-to` counts a TCP
+  connect to a resolver's port 53 as an open resolver, so such a provider
+  fails it even with DNS held closed. Don't declare `EgressTo` there.
 - A token in a URL ends up in a log. No error, log line or test message
   holds the URL. (`daytona/REVIEW.md`; `machinetest`'s `redactURL`)
 - A wrong token answered 404, not 401. Set

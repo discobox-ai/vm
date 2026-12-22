@@ -25,8 +25,8 @@ since a VM dies with the process that made it (ADR 26-10-23-417).
    (`default`, a guest image's reference, or a directory) runs
    `TestConformanceLinux`, and with `DISCO_VM_VZ_BASE` too,
    `TestLinuxBesideMacOS`.
-5. A guest fenced to nothing has no route off the machine on either OS, and
-   is reached only over vsock and its `Forwards` (issue #5):
+5. A guest fenced to another instance has no route off the machine on either
+   OS, and reaches its target only over vsock (issue #5):
    `TestNoRouteOffTheMachine`, in `go tool task test:vz`, runs on each OS
    whose base is named.
 
@@ -161,7 +161,7 @@ power-off. A resume clone from before resume clones were removed (ADR
 template's identity, so its next boot first gives it a new machine identifier
 and MAC, and one never booted (`resume.pending`) is refused. `Dial` is the
 socket device's `Connect`, with the caller's deadline enforced around it, and
-`Listen` (`machine.HostListener`, for an instance's forwards) is the socket
+`Listen` (`local.HostListener`, for a fenced instance's relay to its target) is the socket
 device's `Listen`: a guest process connects to the host at CID 2. Connections
 both ways can half-close, which a request piped in and its answer read back
 need; once the agent answers, a guest whose `guest.Protocol` is not this
@@ -317,7 +317,7 @@ guests has none and is macOS.
   archive holding the agent at `/.disco-vm/disco-vm`. The configuration is
   `VZLinuxBootLoader` with `console=hvc0 root=/dev/vda rw rootfstype=ext4
   panic=5 nmi_watchdog=panic,1 systemd.machine_id=<id>`, plus
-  `disco-vm.nic=0` when the instance is fenced to nothing (`panic=5` resets
+  `disco-vm.nic=0` when the instance is fenced (`panic=5` resets
   a panicked kernel, and `nmi_watchdog=panic,1` makes a hard lockup a panic,
   which Ubuntu's kernel leaves a warning; soft lockups and RCU stalls stay
   warnings, since the host can deschedule a vCPU past their thresholds.
@@ -329,14 +329,14 @@ guests has none and is macOS.
   appended to `console.log`, entropy, a balloon, the NAT unless fenced, and
   tagged virtiofs shares. Once the agent answers, a Linux guest whose
   `guest.Protocol` is not this host's is killed and refused.
-- **No network device** is `Egress{}`: Create records the fence and Boot
+- **No network device** is a set `Egress`: Create records the target and Boot
   attaches no NIC, to a Linux or a macOS guest. A Linux guest then has `lo`
   alone. A macOS guest still lists Apple silicon's peripheral interfaces
   (`anpi0` and its `en2`) and the system's `utun` tunnels, none of them
   active or holding an address beyond link-local, and nothing off the machine
   is routed: there is no route to `1.1.1.1`, and neither IPv4 nor IPv6
   reaches out (measured 2026-11-12, macOS 27.0 guest). Its agent, a
-  `Dial` through `shim.sock`, and a `Forward` to a peer all go over vsock.
+  `Dial` through `shim.sock`, and the relay to its target all go over vsock.
 - **No warm stage** is saved or resumed: warm stages were removed (ADR
   26-10-15-851), and every clone boots cold, so there is no saved state whose
   devices have to match a fenced boot.

@@ -79,6 +79,10 @@ type fakeAPI struct {
 	// injected, standing for a stop Archil was seen to take and not carry
 	// out for minutes, where a stop asked later was (vm#295).
 	hangStops int
+	// requestWaits is a request to a port nothing listens on, made with a
+	// port token: Archil's gateway starts the sandbox again after every stop,
+	// while the token is good.
+	requestWaits bool
 	// refuseDials is how many process API handshakes to come are answered
 	// refuseDialStatus, as Archil was seen to answer a URL it had just
 	// signed 401 or 404 (vm#345). dials counts the handshakes.
@@ -591,6 +595,7 @@ func (f *fakeAPI) stopSandbox(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case f.hangStops > 0:
 		f.hangStops--
+	case f.requestWaits && slices.ContainsFunc(f.tokens, func(t *fakeToken) bool { return t.sandbox == s.id && t.honored() }):
 	default:
 		f.halt(s)
 	}
@@ -812,6 +817,9 @@ func (f *fakeAPI) putNetwork(w http.ResponseWriter, r *http.Request) {
 	reply(w, http.StatusOK, s.network, "")
 }
 
+// mountHosts are the hosts Archil allows a sandbox its mounts through.
+var mountHosts = []any{"mount.*.archil.com", "data.*.archil.com"}
+
 // mountedPolicy is a sandbox's policy as Archil holds it (seen 2026-11-26):
 // one that denies by default allows mountHosts after its own list while the
 // sandbox has mounts, set at its create or start and kept whatever policy is
@@ -827,11 +835,9 @@ func mountedPolicy(raw json.RawMessage, mounted bool) json.RawMessage {
 	}
 	var allow []any
 	_ = json.Unmarshal(p.Egress["allow"], &allow)
-	allow = slices.DeleteFunc(allow, isMountHost)
+	allow = slices.DeleteFunc(allow, func(rule any) bool { return slices.Contains(mountHosts, rule) })
 	if mounted {
-		for _, h := range mountHosts {
-			allow = append(allow, h)
-		}
+		allow = append(allow, mountHosts...)
 	}
 	delete(p.Egress, "allow")
 	if len(allow) > 0 {

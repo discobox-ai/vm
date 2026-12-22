@@ -55,13 +55,9 @@ sync
 exit 0`
 
 	// ensureScript makes sure the guest can run systemd, at Create, and
-	// fails naming what the base lacks. $1 is "fenced" for a VM whose
-	// egress is fenced.
+	// fails naming what the base lacks.
 	//
-	// systemd is installed where the base has none, with apt, under the
-	// VM's fence: a VM that can't reach its base's mirror needs a base with
-	// systemd. A fenced VM's install fails at the first fetch that fails
-	// rather than retrying it; an open one keeps apt's retries.
+	// systemd is installed where the base has none, with apt.
 	ensureScript = `need() {
 	[ -x /lib/systemd/systemd ] || return 1
 	for c in nsenter unshare setpriv runuser mount; do command -v "$c" >/dev/null 2>&1 || return 1; done
@@ -72,13 +68,8 @@ if ! command -v apt-get >/dev/null 2>&1; then
 	exit 3
 fi
 log=$(mktemp -p /var/tmp disco-vm-systemd.XXXXXX) || exit 1
-apt=-q update=
-if [ "$1" = fenced ]; then
-	apt="$apt -o Acquire::Retries=0 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15"
-	update="-o APT::Update::Error-Mode=any"
-fi
-if ! { DEBIAN_FRONTEND=noninteractive apt-get $apt $update update && DEBIAN_FRONTEND=noninteractive apt-get $apt install -y --no-install-recommends systemd systemd-sysv dbus util-linux; } >"$log" 2>&1 || ! need; then
-	echo "the base has no /lib/systemd/systemd, and installing it failed (a VM fenced from its base's package mirror, as --egress none is, needs a base with systemd):" >&2
+if ! { DEBIAN_FRONTEND=noninteractive apt-get -q update && DEBIAN_FRONTEND=noninteractive apt-get -q install -y --no-install-recommends systemd systemd-sysv dbus util-linux; } >"$log" 2>&1 || ! need; then
+	echo "the base has no /lib/systemd/systemd, and installing it failed:" >&2
 	tail -n 5 "$log" >&2
 	rm -f "$log"
 	exit 3
@@ -117,14 +108,9 @@ exec runuser -u "$u" -- setpriv --pdeathsig TERM -- env HOME="$(getent passwd "$
 )
 
 // ensureSystemd makes sure the sandbox's guest can run systemd
-// (ensureScript), and fails naming what the guest lacks. fenced is a VM
-// whose egress is fenced, whose install fails fast.
-func (m *guestMachine) ensureSystemd(ctx context.Context, fenced bool) error {
-	fence := ""
-	if fenced {
-		fence = "fenced"
-	}
-	code, _, stderr, err := m.api.run(ctx, m.id, m.base, []string{"sh", "-c", ensureScript, "sh", fence}, nil)
+// (ensureScript), and fails naming what the guest lacks.
+func (m *guestMachine) ensureSystemd(ctx context.Context) error {
+	code, _, stderr, err := m.api.run(ctx, m.id, m.base, []string{"sh", "-c", ensureScript}, nil)
 	if err == nil && code != 0 {
 		err = fmt.Errorf("exit %d: %s", code, bytes.TrimSpace(stderr))
 	}

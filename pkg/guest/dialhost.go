@@ -17,8 +17,8 @@ import (
 const HostPortsEnv = "DISCO_VM_HOST_PORTS"
 
 // DialHost connects out to the host on a port, which the host serves with
-// machine.HostListener (and an instance's forwards): vsock to the host (CID 2)
-// on Linux and macOS guests, hvsocket to the parent partition on Windows.
+// local.HostListener: TargetPort alone, for a fenced instance. It is vsock to
+// the host (CID 2) on Linux and macOS guests, hvsocket to the parent partition on Windows.
 func DialHost(port uint32) (net.Conn, error) {
 	if dir := os.Getenv(HostPortsEnv); dir != "" {
 		addr, err := os.ReadFile(filepath.Join(dir, strconv.FormatUint(uint64(port), 10)))

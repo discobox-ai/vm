@@ -122,8 +122,10 @@ type fakeAPI struct {
 	// egressIgnored makes SetVmEgressAllow answer and keep nothing, so
 	// GetVm reports the machine unrestricted.
 	egressIgnored atomic.Bool
-	egressRefused atomic.Bool
-	// unseen makes the next lookups of a machine by ID or name answer
+	// networksIgnored has SetVmNetworks answer and change nothing.
+	networksIgnored atomic.Bool
+	egressRefused   atomic.Bool
+	// unseen makes the next lookups of a new machine by ID or name answer
 	// NotFound, as boxd's SetAutoSuspendTimeout did for a machine CreateVm
 	// had just made (region fra, 2026-11-15). ListVms still lists it.
 	unseen atomic.Int32
@@ -329,6 +331,9 @@ type fakeVM struct {
 	shared bool
 	// maker is the ID of the key that made the machine, "" for the session.
 	maker string
+	// found is whether a lookup has answered it: it is new until then
+	// (unseen).
+	found bool
 	// egressAtSettle is the allowlist when the driver turned off the idle
 	// timers, its first call after the create.
 	egressAtSettle []string
@@ -343,8 +348,10 @@ type fakeSnapshot struct {
 	dir      string
 	vcpu     uint32
 	memory   uint64
-	// isolated is its machine's, which a restore inherits.
+	// isolated and networks are its machine's, which a restore inherits. It
+	// does not inherit the allowlist (nyc, 2026-12-22).
 	isolated bool
+	networks []string
 	// status is boxd's, "ready" when empty.
 	status string
 }
@@ -381,14 +388,16 @@ func (f *fakeAPI) snapshot(ref string) (*fakeSnapshot, error) {
 func (f *fakeAPI) root(v *fakeVM) string { return filepath.Join(v.dir, "root") }
 
 func (f *fakeAPI) vm(id string) (*fakeVM, error) {
-	if f.unseen.Add(-1) >= 0 {
-		return nil, status.Errorf(codes.NotFound, "vm not found: %s", id)
-	}
-	f.unseen.Store(0)
 	for _, v := range f.vms {
-		if v.id == id || v.name == id {
-			return v, nil
+		if v.id != id && v.name != id {
+			continue
 		}
+		if !v.found && f.unseen.Load() > 0 {
+			f.unseen.Add(-1)
+			return nil, status.Errorf(codes.NotFound, "vm not found: %s", id)
+		}
+		v.found = true
+		return v, nil
 	}
 	return nil, status.Errorf(codes.NotFound, "no machine %q", id)
 }
@@ -554,6 +563,7 @@ func (f *fakeAPI) CreateVmFromSnapshot(ctx context.Context, req *boxdapi.CreateV
 	}
 	v := f.newVM(req.GetName(), snap.vcpu, snap.memory)
 	v.isolated, v.shared, v.maker = snap.isolated || req.GetIsolated(), shared, callerOf(ctx)
+	v.networks = slices.Clone(snap.networks)
 	if err := fsutil.CopyTree(snap.dir, f.root(v)); err != nil {
 		return nil, err
 	}
@@ -568,7 +578,9 @@ func (f *fakeAPI) SetVmNetworks(_ context.Context, req *boxdapi.SetVmNetworksReq
 	if err != nil {
 		return nil, err
 	}
-	v.networks = req.GetNetworks()
+	if !f.networksIgnored.Load() {
+		v.networks = req.GetNetworks()
+	}
 	return &boxdapi.SetVmNetworksResponse{Networks: v.networks}, nil
 }
 
@@ -922,7 +934,7 @@ func (f *fakeAPI) CreateSnapshot(_ context.Context, req *boxdapi.CreateSnapshotR
 		return nil, status.Errorf(codes.FailedPrecondition, "%s is %s, not running", v.name, v.status)
 	}
 	snap := &fakeSnapshot{
-		id: "snap_" + fsutil.RandomHex(4), name: req.GetName(), vcpu: v.vcpu, memory: v.memory, isolated: v.isolated,
+		id: "snap_" + fsutil.RandomHex(4), name: req.GetName(), vcpu: v.vcpu, memory: v.memory, isolated: v.isolated, networks: slices.Clone(v.networks),
 	}
 	snap.dir = filepath.Join(f.dir, snap.id)
 	if err := fsutil.CopyTree(f.root(v), snap.dir); err != nil {

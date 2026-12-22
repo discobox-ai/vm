@@ -184,9 +184,10 @@ func shimCommand(g *globals) *cobra.Command {
 	return cmd
 }
 
-// dialHostCommand connects to the host from inside a guest and joins the
-// connection to stdin and stdout, for shells and tests: it is what a guest
-// program does with guest.DialHost.
+// dialHostCommand connects to a port of the host's from inside a guest and
+// joins the connection to stdin and stdout, for shells and tests: it is what
+// a guest program does with guest.DialHost. A fenced guest reaches the
+// service of the one instance it is fenced to at guest.TargetPort.
 func dialHostCommand() *cobra.Command {
 	return &cobra.Command{
 		Use:    "dial-host PORT",

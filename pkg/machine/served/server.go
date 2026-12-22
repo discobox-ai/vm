@@ -30,8 +30,9 @@ type Options struct {
 	Fields []Field
 	// Create, when set, is called with every create's spec, its From found
 	// in the driver's pool, before the driver is: it may change the spec
-	// (force a fence, a size, a forward of its own) or refuse it, and its
-	// error is the create's. The client's fields are checked before it.
+	// (force the one instance the VM reaches, in any pool, or a size) or
+	// refuse it, and its error is the create's. The client's fields are
+	// checked before it.
 	Create func(ctx context.Context, spec *machine.InstanceSpec) error
 }
 
@@ -69,7 +70,6 @@ func Handler(driver machine.Driver, opts Options) (http.Handler, error) {
 	mux.HandleFunc("POST /v1/vms/{name}/commit", s.vm(OpCommit, s.commit))
 	mux.HandleFunc("GET /v1/vms/{name}/service", s.vm(OpService, s.service))
 	mux.HandleFunc("GET /v1/vms/{name}/listen", s.vm(OpStart, s.listen))
-	mux.HandleFunc("PUT /v1/vms/{name}/egress", s.vm(OpSetEgress, s.setEgress))
 	mux.HandleFunc("DELETE /v1/credentials/{id}", s.op(OpRevokeCredential, s.revokeCredential))
 	mux.HandleFunc("GET /v1/vms/{name}/guest", s.guestOps)
 	mux.HandleFunc("GET /v1/vms/{name}/dial", s.vm(OpDial, s.dial))
@@ -124,14 +124,32 @@ func (s *server) vm(op Op, h func(http.ResponseWriter, *http.Request, machine.In
 }
 
 // notAnother refuses a From the client found in a pool other than the
-// one the server found its name in: another pool's VM is never served
-// (Capabilities.AcrossPools is never reported), and the pool's own VM of
-// the name is not the one the client meant.
+// one the server found its name in: another pool's VM is never served, and
+// the pool's own VM of the name is not the one the client meant.
 func notAnother(found machine.Instance, pool string) error {
 	if pool != "" && pool != found.Pool {
 		return fmt.Errorf("committed VM %s of pool %s: another pool's VM is never served: %w", found.Name, pool, machine.ErrUnsupported)
 	}
 	return nil
+}
+
+// target is the instance a client's egress reaches, for the driver. The
+// client's channel reaches one pool, so an egress that names another is
+// ErrUnauthorized (ADR 26-12-17-180 §4). A named pool is the client's own
+// only where the server finds the target in it, so one that names its own
+// pool and an instance that is not there is refused the same way. The driver
+// is given no pool, and so finds the target in its own.
+func (s *server) target(ctx context.Context, e machine.EgressTo) (*machine.EgressTo, error) {
+	if e.Pool != "" {
+		found, err := s.find(ctx, e.Instance)
+		if err != nil && !errors.Is(err, machine.ErrNotFound) {
+			return nil, err
+		}
+		if err != nil || found.Pool != e.Pool {
+			return nil, fmt.Errorf("egress to %s: the client's own pool has no such instance, and it reaches no other pool: %w", e, machine.ErrUnauthorized)
+		}
+	}
+	return &machine.EgressTo{Instance: e.Instance}, nil
 }
 
 // find is the pool's VM of a name.
@@ -155,7 +173,7 @@ func (s *server) capabilities() machine.Capabilities {
 		Ports:       caps.Ports && s.allowed(OpDial),
 		Commit:      caps.Commit && s.allowed(OpCommit) && s.field(FieldFrom),
 		Pause:       caps.Pause && s.allowed(OpPause),
-		Networks:    caps.Networks && s.field(FieldNetworks),
+		EgressTo:    caps.EgressTo && s.field(FieldEgress),
 		// What the driver gives is what an instance gets, whatever a client
 		// may ask; FieldURLs only lets it ask of an optional one.
 		URLs: caps.URLs,
@@ -170,9 +188,6 @@ func (s *server) capabilities() machine.Capabilities {
 		out.Bare = machine.BareAlways
 	case s.field(FieldBare):
 		out.Bare = caps.Bare
-	}
-	if s.field(FieldEgress) {
-		out.Egress = caps.Egress
 	}
 	return out
 }
@@ -225,24 +240,16 @@ func (s *server) create(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	// A host socket (ErrRefused) and a forward that names a pool
-	// (ErrUnsupported: AcrossPools is never reported) are never served:
-	// only the embedder's hook may set either. The engine refuses
-	// the rest of a malformed forward on the client, which is the caller's,
-	// and the driver refuses it again here.
-	for _, f := range req.Forwards {
-		switch {
-		case !f.Peer():
-			writeError(w, fmt.Errorf("create: port %d: a forward to a host socket: %w", f.Port, ErrRefused))
-			return
-		case f.Pool != "":
-			writeError(w, fmt.Errorf("create: port %d: a forward that names a pool: another pool's instance is never served: %w", f.Port, machine.ErrUnsupported))
+	spec := machine.InstanceSpec{
+		Name: req.Name, CPUs: req.CPUs, Memory: req.Memory, Bare: req.Bare,
+	}
+	if req.Egress != nil {
+		target, err := s.target(r.Context(), *req.Egress)
+		if err != nil {
+			writeError(w, fmt.Errorf("create: %w", err))
 			return
 		}
-	}
-	spec := machine.InstanceSpec{
-		Name: req.Name, CPUs: req.CPUs, Memory: req.Memory, Forwards: req.Forwards,
-		Bare: req.Bare, Networks: req.Networks, Egress: req.Egress,
+		spec.Egress = target
 	}
 	if req.Start {
 		spec.Start = &machine.BootOptions{}
@@ -371,30 +378,6 @@ func (s *server) service(w http.ResponseWriter, r *http.Request, inst machine.In
 		return
 	}
 	writeJSON(w, http.StatusOK, service)
-}
-
-func (s *server) setEgress(w http.ResponseWriter, r *http.Request, inst machine.Instance) {
-	var req setEgressRequest
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&req); err != nil {
-		writeError(w, fmt.Errorf("set egress: %w: %w", err, ErrRefused))
-		return
-	}
-	if req.Egress == nil {
-		writeError(w, fmt.Errorf("set egress requires a fence: %w", ErrRefused))
-		return
-	}
-	if req.ID == "" || req.ID != inst.ID {
-		writeError(w, fmt.Errorf("set egress: VM %s: %w", inst.Name, machine.ErrNotFound))
-		return
-	}
-	got, err := s.driver.SetEgress(r.Context(), inst, *req.Egress)
-	if err != nil {
-		writeError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, got)
 }
 
 func (s *server) revokeCredential(w http.ResponseWriter, r *http.Request) {
@@ -557,7 +540,7 @@ func (oneConnAddr) String() string  { return "served" }
 // statusOf is the HTTP status of an error's code.
 func statusOf(code string) int {
 	switch code {
-	case "refused":
+	case "refused", "unauthorized":
 		return http.StatusForbidden
 	case "version":
 		return http.StatusPreconditionFailed

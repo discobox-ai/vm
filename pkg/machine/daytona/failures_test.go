@@ -268,25 +268,25 @@ func TestACommitThatClearedAForkKeepsItsOwn(t *testing.T) {
 func TestABootedFenceIsNeverTakenOnTrust(t *testing.T) {
 	f := newFakeAPI(t, t.TempDir())
 	d := f.driver(t, "p", "")
-	fence := &machine.Egress{}
-	inst, err := d.Create(t.Context(), machine.InstanceSpec{Name: "a", Egress: fence})
+	fence := &networkRules{BlockAll: true}
+	inst, err := d.Create(t.Context(), machine.InstanceSpec{Name: "a"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	// Stopped, with a policy not applied yet.
-	f.set(inst.ID, func(s *fakeSandbox) { s.applied, s.rev, s.waiting = nil, s.rev+1, true })
+	f.set(inst.ID, func(s *fakeSandbox) { s.desired, s.applied, s.rev, s.waiting = fence, nil, 1, true })
 	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
 	defer cancel()
-	if _, err := d.waitFence(ctx, inst.ID, fence, false); err != nil {
+	if err := d.waitFence(ctx, inst.ID, fence, false); err != nil {
 		t.Fatalf("a stopped sandbox's fence: %v", err)
 	}
-	if _, err := d.waitFence(ctx, inst.ID, fence, true); err == nil {
+	if err := d.waitFence(ctx, inst.ID, fence, true); err == nil {
 		t.Fatal("a fence not applied was taken as applied to a booted sandbox")
 	}
 }
 
 // TestARunningVMReadStartingIsStillRunning: a read just after a start may
-// answer assigned again. A fence is still replaced, and a shutdown still
+// answer assigned again. The VM still reads running, and a shutdown still
 // flushes.
 func TestARunningVMReadStartingIsStillRunning(t *testing.T) {
 	f, d, inst := startedVM(t)
@@ -297,8 +297,8 @@ func TestARunningVMReadStartingIsStillRunning(t *testing.T) {
 	}
 	stale := func() { f.set(inst.ID, func(s *fakeSandbox) { s.staleNext, s.stale = 0, 1 }) }
 	stale()
-	if _, err := d.SetEgress(ctx, inst, machine.Egress{}); err != nil {
-		t.Fatalf("set egress: %v", err)
+	if state, err := d.State(ctx, inst); err != nil || state != machine.StateRunning {
+		t.Fatalf("state: %v, %v, want running", state, err)
 	}
 	root := f.liveSandbox(t).root
 	before := flushes(t, root)

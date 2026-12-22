@@ -147,8 +147,8 @@ func (c *fakeContainers) docker(ctx context.Context, args ...string) error {
 
 func containerOf(s *fakeSandbox) string { return "dvm-fake-" + s.id }
 
-// create makes s's container, of image, fenced to nothing where its
-// policy denies all.
+// create makes s's container, of image, on no network where its policy
+// denies by default: no container here is another's target.
 func (c *fakeContainers) create(s *fakeSandbox, image string) error {
 	args := []string{
 		"create", "--name", containerOf(s), "--hostname", s.name, "--privileged",
@@ -156,7 +156,7 @@ func (c *fakeContainers) create(s *fakeSandbox, image string) error {
 		"--entrypoint", "/opt/archil/init",
 	}
 	var p egressPolicy
-	if err := json.Unmarshal(s.network, &p); err == nil && p.Egress != nil && p.Egress.Default == "deny" && len(p.Egress.Allow) == 0 {
+	if err := json.Unmarshal(s.network, &p); err == nil && p.Egress != nil && p.Egress.Default == "deny" {
 		args = append(args, "--network", "none")
 	}
 	return c.docker(context.Background(), append(args, image)...)

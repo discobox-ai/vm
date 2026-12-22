@@ -105,7 +105,7 @@ func bootLinux(inst local.InstanceSpec, m meta, opts local.BootOptions, agent st
 	if err != nil {
 		return nil, fmt.Errorf("vz: %w", err)
 	}
-	nic := !fenced(inst)
+	nic := !inst.Fenced()
 	cpus, memory := size(m, opts.CPUs, opts.Memory)
 	config, err := b.linuxConfiguration(cpus, memory, linuximage.Cmdline(strings.TrimSpace(string(id)), nic), nic, opts.Shares)
 	if err != nil {

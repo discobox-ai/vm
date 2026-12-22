@@ -127,11 +127,17 @@ func (d *Driver) Capabilities() machine.Capabilities {
 		// and other members' included, and boxd refuses a create past it.
 		maxMachines = map[machine.OS]int{machine.Linux: int(n)}
 	}
-	// Until the kind is known these are a member key's.
+	// Ingress is the default proxy, closed for a VM whose ingress URL is
+	// asked off. The pool URL is the direct one, on the network a fence puts
+	// a VM and its target on.
+	urls := machine.URLCapabilities{Ingress: machine.URLOptional, Pool: machine.URLAlways}
+	// Until the kind is known these are a member key's. An org key makes no
+	// fenced VM (Create), and only a fenced VM has a use for a pool URL.
 	kind := d.kind.last()
 	keys := keyCapabilities
 	if kind == kindOrg {
 		keys = machine.KeyCapabilities{Mode: machine.KeysNone}
+		urls.Pool = machine.URLNever
 	}
 	return machine.Capabilities{
 		MaxMachines: maxMachines,
@@ -141,17 +147,13 @@ func (d *Driver) Capabilities() machine.Capabilities {
 		Keys:        keys,
 		InMachine:   kind == kindMember,
 		Bare:        machine.BareStrip,
-		Networks:    true,
-		Egress:      []machine.EgressFence{machine.EgressNone, machine.EgressAllow},
+		EgressTo:    kind == kindMember,
 		// Kill asks boxd to stop the machine and waits for it, for
 		// defaultKillLimit at most. The engine waits killMargin longer, so
 		// it does not abandon a stop boxd is still carrying out (vm#385),
 		// and a Kill that runs out returns its own error.
 		KillLimit: defaultKillLimit + killMargin,
-		// Ingress is the default proxy, closed for a VM whose ingress URL
-		// is asked off; the pool URL is the direct one on networks, else
-		// the ingress one.
-		URLs: machine.URLCapabilities{Ingress: machine.URLOptional, Pool: machine.URLAlways},
+		URLs:      urls,
 	}
 }
 
@@ -258,29 +260,20 @@ func (d *Driver) Create(ctx context.Context, spec machine.InstanceSpec) (machine
 	if len(name) > maxMachineName {
 		return machine.Instance{}, fmt.Errorf("boxd: VM name %q is too long: its machine %s must be at most %d characters", spec.Name, name, maxMachineName)
 	}
-	if len(spec.Forwards) > 0 {
-		return machine.Instance{}, fmt.Errorf("boxd: forwards: %w", machine.ErrUnsupported)
-	}
 	if spec.From != nil && machine.OtherPool(spec.From.Pool, d.pool) {
 		return machine.Instance{}, fmt.Errorf("boxd: a VM from another pool's (%s): %w", spec.From.Pool, machine.ErrUnsupported)
 	}
 	if err := spec.URLs.Check(d.Capabilities().URLs); err != nil {
 		return machine.Instance{}, fmt.Errorf("boxd: %w", err)
 	}
-	if !d.Capabilities().Fences(spec.Egress) {
-		// boxd's allowlist leaves DNS open: it cannot close it.
-		return machine.Instance{}, fmt.Errorf("boxd: a fence of %+v: %w", *spec.Egress, machine.ErrUnsupported)
-	}
-	if spec.URLs.Pool == (machine.URLRequest{Mode: machine.URLOn, Strict: true}) && len(spec.Networks) == 0 && spec.URLs.Ingress.Mode == machine.URLOff {
-		// Peers reach a machine on no networks at its ingress URL alone.
-		return machine.Instance{}, fmt.Errorf("boxd: a pool URL on no networks, with the ingress URL off: %w", machine.ErrUnsupported)
+	if spec.Egress != nil {
+		target, err := spec.Egress.Target(d.pool)
+		if err != nil {
+			return machine.Instance{}, fmt.Errorf("boxd: %w", err)
+		}
+		spec.Egress = &target
 	}
 	restore := spec.From != nil
-	if restore && len(spec.Networks) > 0 && !spec.Bare {
-		// A restore takes no networks: they are set once it is made, and a
-		// machine that is not isolated is on the default network until then.
-		return machine.Instance{}, fmt.Errorf("boxd: networks on a VM created from a committed one need it isolated, or it peers on the default network until they are set: %w", machine.ErrUnsupported)
-	}
 	cred, kind, err := d.keyKind(ctx)
 	if err != nil {
 		return machine.Instance{}, err
@@ -291,6 +284,12 @@ func (d *Driver) Create(ctx context.Context, spec machine.InstanceSpec) (machine
 	// token the key source answered is read again below.
 	making := withBearer(ctx, cred.bearer)
 	made := &maker{cred: cred, kind: kind}
+	if spec.Egress != nil && kind == kindOrg {
+		// The capabilities say so too, once the kind is known. An org key
+		// cannot list the host-bound secrets, whose hosts a machine reaches
+		// whatever its fence says, so no one could tell that the fence holds.
+		return machine.Instance{}, fmt.Errorf("boxd: a VM that reaches one VM alone, with an org key, which cannot tell whether a host-bound secret would open the fence; use a member key: %w", machine.ErrUnsupported)
+	}
 	api, err := d.api.API(ctx)
 	if err != nil {
 		return machine.Instance{}, err
@@ -315,6 +314,17 @@ func (d *Driver) Create(ctx context.Context, spec machine.InstanceSpec) (machine
 	case held.GetStatus() == "ready" || held.GetStatus() == "failed":
 		return machine.Instance{}, fmt.Errorf("boxd: a VM named %q: %w", spec.Name, machine.ErrExists)
 	}
+	// A fenced machine is isolated, whatever the spec says of Bare: any other
+	// keeps the default network's peers and the adapter that mints its
+	// owner's token.
+	isolated := spec.Bare || spec.Egress != nil
+	var networks []string
+	if spec.Egress != nil {
+		if err := joinTarget(ctx, api, *spec.Egress); err != nil {
+			return machine.Instance{}, err
+		}
+		networks = []string{targetNetwork(*spec.Egress)}
+	}
 	config := &boxdapi.VmConfig{Vcpu: uint32(spec.CPUs), MemoryBytes: spec.Memory}
 	var created *boxdapi.CreateVmResponse
 	if restore {
@@ -333,7 +343,7 @@ func (d *Driver) Create(ctx context.Context, spec machine.InstanceSpec) (machine
 		// (InvalidArgument, fra, 2026-12-01), so a size asked is set once
 		// the machine is stopped, below.
 		created, err = api.CreateVmFromSnapshot(making, &boxdapi.CreateVmFromSnapshotRequest{
-			Snapshot: d.machineName(spec.From.Name), Name: name, Isolated: spec.Bare,
+			Snapshot: d.machineName(spec.From.Name), Name: name, Isolated: isolated,
 		})
 		if isNotFound(err) {
 			return machine.Instance{}, fmt.Errorf("boxd: committed VM %s: %w", spec.From.Name, machine.ErrNotFound)
@@ -346,7 +356,7 @@ func (d *Driver) Create(ctx context.Context, spec machine.InstanceSpec) (machine
 		}
 		created, err = api.CreateVm(making, &boxdapi.CreateVmRequest{
 			Name: name, ImageRef: image, RestartPolicy: "never", Config: config,
-			Isolated: spec.Bare, Networks: spec.Networks, Shared: kind == kindOrg,
+			Isolated: isolated, Networks: networks, Shared: kind == kindOrg,
 		})
 	}
 	if err != nil {
@@ -370,18 +380,10 @@ func (d *Driver) Create(ctx context.Context, spec machine.InstanceSpec) (machine
 	fresh := newlyMade{deadline: time.Now().Add(appearLimit)}
 	if spec.Egress != nil {
 		// Neither create takes an allowlist, and the machine runs until it
-		// is set, so it is set before anything else.
-		err = fresh.step(ctx, func() error { _, err := fence(ctx, api, vm, *spec.Egress); return err })
-	}
-	if err == nil && restore && len(spec.Networks) > 0 {
-		// A restore takes no networks of its own. It is isolated, so it has
-		// no peers until they are set.
-		err = fresh.step(ctx, func() error {
-			if _, err := api.SetVmNetworks(ctx, &boxdapi.SetVmNetworksRequest{VmId: vm, Networks: spec.Networks}); err != nil {
-				return fmt.Errorf("boxd: networks of %s: %w", name, err)
-			}
-			return nil
-		})
+		// is set, so it is fenced before anything else.
+		err = fresh.step(ctx, func() error { return fence(ctx, api, vm, *spec.Egress) })
+	} else if restore {
+		err = fresh.step(ctx, func() error { return unfence(ctx, api, vm) })
 	}
 	if err == nil && cred.given {
 		err = d.checkKind(ctx, cred, kind)
@@ -498,78 +500,6 @@ func (*Driver) Report(context.Context, machine.Instance) (machine.Report, error)
 	return machine.Report{}, nil
 }
 
-// SetEgress replaces a machine's allowlist without changing its state or
-// network membership.
-func (d *Driver) SetEgress(ctx context.Context, inst machine.Instance, egress machine.Egress) (machine.Egress, error) {
-	if !d.Capabilities().Fences(&egress) || slices.Contains(egress.Allow, "none") {
-		return machine.Egress{}, fmt.Errorf("boxd: fence VM %s: %w", inst.Name, machine.ErrUnsupported)
-	}
-	if inst.Pool != d.pool || machine.ValidateName(inst.Name) != nil {
-		return machine.Egress{}, fmt.Errorf("boxd: VM %s: %w", inst.Name, machine.ErrNotFound)
-	}
-	api, err := d.api.API(ctx)
-	if err != nil {
-		return machine.Egress{}, err
-	}
-	vm, err := machineNamed(ctx, api, d.machineName(inst.Name))
-	if err != nil {
-		return machine.Egress{}, err
-	}
-	if vm == nil || vm.GetVmId() != inst.ID {
-		err := fmt.Errorf("boxd: VM %s: %w", inst.Name, machine.ErrNotFound)
-		return machine.Egress{}, d.refuseCommitted(ctx, api, inst, err)
-	}
-	return fence(ctx, api, vm.GetVmId(), egress)
-}
-
-// fence writes the allowlist and verifies it against the provider's read-back.
-// An empty Allow is boxd's ["none"], since an empty allowlist is unrestricted.
-func fence(ctx context.Context, api boxdapi.BoxdApiClient, vm string, egress machine.Egress) (machine.Egress, error) {
-	want := allowlist(egress)
-	if _, err := api.SetVmEgressAllow(ctx, &boxdapi.SetVmEgressAllowRequest{Vm: vm, Entries: want}); err != nil {
-		return machine.Egress{}, fmt.Errorf("boxd: fence %s's egress to %q: %w", vm, want, err)
-	}
-	info, err := api.GetVm(ctx, &boxdapi.GetVmRequest{VmId: vm})
-	if err != nil {
-		return machine.Egress{}, fmt.Errorf("boxd: read back %s's egress: %w", vm, err)
-	}
-	got := info.GetEgressAllow()
-	if !sameEntries(got, want) {
-		return machine.Egress{}, fmt.Errorf("boxd: %s's egress is %q, not the %q asked for", vm, got, want)
-	}
-	// A nonempty, matching provider list always decodes to a fence.
-	return *egressOf(got), nil
-}
-
-// allowlist is a fence as boxd's entries.
-func allowlist(egress machine.Egress) []string {
-	if len(egress.Allow) == 0 {
-		return []string{"none"}
-	}
-	return egress.Allow
-}
-
-// egressOf is boxd's allowlist as a fence: nil for none, and an empty Allow
-// for ["none"].
-func egressOf(entries []string) *machine.Egress {
-	switch {
-	case len(entries) == 0:
-		return nil
-	case slices.Equal(entries, []string{"none"}):
-		return &machine.Egress{}
-	}
-	return &machine.Egress{Allow: entries}
-}
-
-// sameEntries reports whether two allowlists hold the same entries, in any
-// order.
-func sameEntries(a, b []string) bool {
-	a, b = slices.Clone(a), slices.Clone(b)
-	slices.Sort(a)
-	slices.Sort(b)
-	return slices.Equal(slices.Compact(a), slices.Compact(b))
-}
-
 // settle turns off boxd's idle timers. A guest reached only through Exec looks
 // idle to boxd, and a machine suspended or hibernated under a running instance
 // would look to the engine like a hung guest.
@@ -616,6 +546,20 @@ func (d *Driver) boot(ctx context.Context, inst machine.Instance, opts machine.B
 	api, err := d.api.API(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if inst.Egress != nil && inst.Egress.Instance != "" {
+		// A target made again under its name is a new machine, on no network
+		// of the fence's. One that is gone, or that can't be joined, leaves
+		// the VM reaching nothing, as a stopped one does.
+		err := joinTarget(ctx, api, *inst.Egress)
+		if err != nil && !errors.Is(err, machine.ErrNotFound) && !errors.Is(err, machine.ErrUnsupported) {
+			return nil, err
+		}
+	}
+	if inst.Egress != nil && inst.Egress.Instance == "" {
+		if err := refuseUnfenced(ctx, api, inst); err != nil {
+			return nil, err
+		}
 	}
 	ref := vmRef{ID: inst.ID, Name: d.machineName(inst.Name)}
 	// The expected machine is stopped, at the size it asks for, so StartVm

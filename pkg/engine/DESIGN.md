@@ -30,8 +30,8 @@ driver's business:
   `disco-vm shim <id>` detached (setsid, or DETACHED_PROCESS); the shim boots
   the VM, holds it for its whole life, and exits when the VM stops. It writes
   the instance's `shim.json` (pid, loopback address, bearer token) once its
-  machine answers, and serves `/status`, `/stop`, `/kill`, `/paused`, `/pause`, `/resume`, the instance's URL
-  and forwards, and `/guest`, which upgrades to the agent protocol and is
+  machine answers, and serves `/status`, `/stop`, `/kill`, `/paused`, `/pause`, `/resume`, the instance's URL,
+  a fenced instance's way to its target, and `/guest`, which upgrades to the agent protocol and is
   answered from its machine's guest operations (`guest.Relay`). Attach
   reaches the VM there. A crash is contained to one VM.
 
@@ -102,17 +102,16 @@ INSTANCE` give the one asked, never the other's in its place:
   machine's `Dial(7302)` (`machine.Machine.Dial`); its URL is in the
   instance's `shim.json`, and there is none while the instance is stopped.
   `machine.DialURL` connects to any of them.
-- **Pool** (`Service.PoolURL`): where the instance's peers, the other
-  instances of its pool, reach it. A direct path to the instance's address,
-  where every port the guest listens on is reachable too (boxd's
-  `http://<machine>.boxd:7302` on networks, docker's container address on
-  its network), the ingress URL where that is how peers reach it (boxd on
-  no networks, archil, fake), or on vz, libkrun, and hcs the shim's socket,
-  where a guest has no network path to a peer and reaches one only through
-  a `Forward` its shim relays over the peer shim's `/dial`, never at a URL.
-  Only an `http://` pool URL that is not the ingress URL is a direct path.
-  On vz, libkrun, and hcs the pool URL is given whether or not ingress is
-  withheld; boxd on no networks has none with ingress off.
+- **Pool** (`Service.PoolURL`): where the instances fenced to this one reach
+  it, and where the instance it is fenced to reaches it back
+  (`InstanceSpec.Egress`, ADR 26-12-17-180). A driver gives it exactly where
+  it reports `Capabilities.EgressTo`, whether or not ingress is withheld. It
+  is archil's port hostname, fake's loopback URL, or on vz and libkrun the
+  shim's socket. No guest opens that socket: a fenced guest reaches its target
+  at a port of the host's that its own shim relays
+  ([pkg/machine](../machine/DESIGN.md#ports-not-guids)). boxd's is
+  `http://<machine>.boxd:7302`, a direct path to the machine, where every port the guest listens on is reachable too. Only an
+  `http://` pool URL that is not the ingress URL is a direct path.
 
 `Engine.URL` returns a `machine.Endpoint`: the URL, and the credential it
 answers where the driver's URLs answer only one (`URLs.Credential`, archil;
@@ -137,8 +136,8 @@ the driver gives exactly that or the create is refused
 (`machine.ErrUnsupported`). `Capabilities.URLs` says, for each scope,
 whether a driver gives that URL never, when asked, or always, and the
 engine refuses a strict request that reach cannot meet before the driver is
-asked; a driver refuses one that depends on the rest of the spec itself
-(boxd: a strict pool URL on no networks, ingress off). A caller that must
+asked; a driver refuses one that depends on the rest of the spec itself.
+A caller that must
 not have an ingress URL on the internet asks for it off, strictly: whatever
 the guest's root binds to the service's port answers there, so it is an
 inbound path that neither an egress fence nor the service's own
@@ -150,11 +149,7 @@ stream to the agent's port or the service's of a running instance (ADR
 lists `Capabilities.Ports` (ADR 26-10-31-990): the shim's owner-only socket
 on hcs, vz, libkrun, and fake. It is no
 URL and needs the owner's access to the driver's directory; boxd and docker
-refuse it. Where a guest has no network path to its peers (vz, libkrun,
-hcs), it reaches a peer's port through a `Forward` to that instance instead
-([pkg/machine](../machine/DESIGN.md#ports-not-guids)). Forwards are the
-embedder's, set on the `Engine` ([below](#a-pool-scopes-everything-and-is-in-every-name)),
-and every VM `Create` makes carries them.
+refuse it.
 
 ## There are only VMs, and a VM is made fresh or from a committed VM
 
@@ -186,7 +181,7 @@ file fails is removed, so `run` leaves a running VM or none (ADR
 running VM is refused. On a driver that does not report
 `Capabilities.Commit` (ADR 26-11-03-868), the engine refuses `Commit` and
 a `From` with an error wrapping `machine.ErrUnsupported` that names the
-driver, before it asks the driver, as it refuses `Bare`, `Networks`, and `Egress`; so
+driver, before it asks the driver, as it refuses `Bare` and `Egress`; so
 do `commit`, and `--from` on `create` and `run`. A caller there makes every
 VM fresh, and `info` reports `"commit": false` up front. To change a committed VM, create a VM from it, change
 that, and commit it under a new name; versions are names (`app-v1`,
@@ -251,28 +246,22 @@ VMs while they run (docker's `base-<random>` readying container), and a
 readying takes minutes, so the grace period
 is longer than that.
 
-**Only the embedder reaches across pools** (discobox's ADR 26-11-11-963
-§§3, 5, 9). The program that embeds the engine sets two fields on each
-`Engine` it opens, and `CreateOptions` carries neither, so a request a
-pool makes sets neither, and every name it gives is its pool's. A pool's
-engine on a served driver's client is the pool's own, so the embedder sets
-both in the served `Options.Create` hook instead, which the server refuses
-to take from the client ([pkg/machine/served](../machine/served/DESIGN.md)):
+**An instance names one thing of another pool: the target it is fenced to**
+(ADR 26-12-17-180). `CreateOptions.Egress` is any caller's to set, a pool's
+own request included, because the credential decides which pools it reaches.
+A driver refuses a key issued for one pool a target of another, with
+`ErrUnauthorized`, and a served driver's server refuses its client the same
+way. The program that embeds the server names another pool's target in the
+served `Options.Create` hook
+([pkg/machine/served](../machine/served/DESIGN.md)). The engine passes the
+target to the driver, which finds it. The engine refuses an `Egress` on a
+driver that does not report `Capabilities.EgressTo` before the driver is
+asked.
 
-- `Engine.Forwards`, served on every VM `Create` makes: discobox's one
-  forward from a sandbox to its pool machine's service port, whose
-  `Forward.Pool` names the provider's scope. The engine takes a peer's
-  agent port too, as it does within a pool, and that is exec and copy in
-  the peer: a forward from a VM running code its embedder does not trust
-  goes to the service port alone, which is the embedder's to hold to.
-- `Engine.From`, a committed VM the embedder found with an engine on its
-  pool, which may be another: what a VM created with no `From` is a copy of, in place of the driver's base; discobox's darwin
-  base VM, in a scope of its own.
-
-Another pool needs a driver that lists `Capabilities.AcrossPools`; the
-engine refuses it before the driver is asked, with `ErrUnsupported`, as it
-refuses a forward on a driver without `Ports` and a `From` on one without
-`Commit` ([pkg/machine](../machine/DESIGN.md#a-vm-reaches-another-pool-only-as-its-embedder-says)).
+A copy is always of the pool's own VM. `Engine.From` is a committed VM the
+embedder found with an engine on the same pool, and what a VM created with no
+`From` is a copy of, in place of the driver's base. A `From` of another pool
+is `ErrUnsupported`.
 
 The project-to-pool cutover (ADR 26-11-04-412) removes `--project` and
 `DISCO_VM_PROJECT`, along with the old Go names. No state migration is

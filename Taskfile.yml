@@ -588,7 +588,7 @@ tasks:
   # conformance) and internal/e2e (in pool e2e, or DISCO_VM_E2E_POOL's), each
   # from a fresh VM of DISCO_VM_ARCHIL_IMAGE and of debian:sid (or
   # DISCO_VM_E2E_IMAGE's). Both make billable sandboxes and disks,
-  # and remove them. A fresh VM fenced to nothing can't install systemd, so
+  # and remove them. A fresh fenced VM can't install systemd, so
   # machinetest needs DISCO_VM_ARCHIL_IMAGE to name a base with systemd. Its
   # fence probe runs bash, timeout, and getent in the guest, and asks https
   # targets only where the guest has curl. Discobox's sandbox base,
@@ -606,7 +606,7 @@ tasks:
       - sh: '[ -n "${ARCHIL_REGION}" ]'
         msg: set ARCHIL_REGION to the Archil region to run VMs in, such as aws-us-east-1
       - sh: '[ -n "${DISCO_VM_ARCHIL_IMAGE}" ]'
-        msg: set DISCO_VM_ARCHIL_IMAGE to a base with systemd, bash, timeout, and getent, which the conformance suite's VM fenced to nothing can't install, and with curl, without which the suite leaves the fence on https untested, such as ghcr.io/discobox-ai/discobox-sandbox-base:v0.19.5
+        msg: set DISCO_VM_ARCHIL_IMAGE to a base with systemd, bash, timeout, and getent, which the conformance suite's fenced VM can't install, and with curl, which that VM asks its target with, such as ghcr.io/discobox-ai/discobox-sandbox-base:v0.19.5
     env:
       DISCO_VM_TEST_BINARY: '{{.ROOT_DIR}}/{{.BINARY}}'
     cmds:
@@ -617,10 +617,9 @@ tasks:
   # conformance) and internal/e2e (in pool e2e, or DISCO_VM_E2E_POOL's), from
   # fresh VMs of DISCO_VM_BASE, an OCI image (e2e: DISCO_VM_E2E_IMAGE, or
   # debian:sid). It makes billable sandboxes, and removes them, and pulls the
-  # base into the project as an image, which it keeps. A fresh VM fenced to
-  # nothing can't install systemd, so DISCO_VM_BASE names a base with
-  # systemd, such as discobox's sandbox base: Daytona's default image has
-  # none, and fails the conformance suite's fenced VM.
+  # base into the project as an image, which it keeps. DISCO_VM_BASE names a
+  # base with systemd, such as discobox's sandbox base, so that no VM the run
+  # makes waits for apt to install it.
   test:daytona:
     desc: Run the daytona conformance suite and internal/e2e against Daytona itself (needs DAYTONA_API_KEY, DAYTONA_REGION, and DISCO_VM_BASE, a base with systemd)
     preconditions:
@@ -629,7 +628,7 @@ tasks:
       - sh: '[ -n "${DAYTONA_REGION}" ]'
         msg: set DAYTONA_REGION to the Daytona region to run VMs in, such as us-east
       - sh: '[ -n "${DISCO_VM_BASE}" ]'
-        msg: set DISCO_VM_BASE to a base with systemd, which the conformance suite's VM fenced to nothing can't install
+        msg: set DISCO_VM_BASE to a base with systemd, such as ghcr.io/discobox-ai/discobox-sandbox-base:v0.19.5
     deps:
       - mod:download
     cmds:

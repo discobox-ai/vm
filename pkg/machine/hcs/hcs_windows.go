@@ -54,16 +54,15 @@ func (*Hypervisor) Name() string { return "hcs" }
 // in a window any process opens (View, ViewInstall).
 func (*Hypervisor) Capabilities() machine.Capabilities {
 	return machine.Capabilities{
-		GuestOS:     []machine.OS{machine.Windows},
-		Display:     true,
-		View:        true,
-		Ports:       true,
-		AcrossPools: true,
-		Agent:       true,
-		Install:     []machine.OS{machine.Windows},
-		Commit:      true,
-		Pause:       true,
-		Keys:        machine.KeyCapabilities{Mode: machine.KeysNone},
+		GuestOS: []machine.OS{machine.Windows},
+		Display: true,
+		View:    true,
+		Ports:   true,
+		Agent:   true,
+		Install: []machine.OS{machine.Windows},
+		Commit:  true,
+		Pause:   true,
+		Keys:    machine.KeyCapabilities{Mode: machine.KeysNone},
 	}
 }
 
@@ -334,9 +333,15 @@ func (d *Hypervisor) boot(inst local.InstanceSpec, opts local.BootOptions) (*vm,
 	if err := grantAll(id, grantPaths(inst.Dir, inst.Chain)); err != nil {
 		return nil, err
 	}
-	nic, err := newNIC(inst.Dir, st)
-	if err != nil {
-		return nil, err
+	// hcs fences no VM, but an older release's record with a forward to
+	// another VM reads as fenced to nothing, and is never booted open
+	// (local.InstanceSpec.Egress).
+	var nic *endpoint
+	if !inst.Fenced() {
+		var err error
+		if nic, err = newNIC(inst.Dir, st); err != nil {
+			return nil, err
+		}
 	}
 	fmt.Fprintf(log, "hcs: booting %s as %s\n", inst.ID, id)
 	return startVM(id, vmConfig{

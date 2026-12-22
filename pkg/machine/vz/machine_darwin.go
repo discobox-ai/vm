@@ -130,10 +130,6 @@ func (b bundle) agentDrive(cacheDir, agent string) (string, error) {
 	return drive, nil
 }
 
-// fenced reports that the instance was created fenced to nothing beyond its
-// networks, which vz holds as no network device.
-func fenced(inst local.InstanceSpec) bool { return inst.Egress != nil && len(inst.Egress.Allow) == 0 }
-
 func bootInstance(inst local.InstanceSpec, opts local.BootOptions, agent string) (*vmMachine, error) {
 	b := bundle(inst.Dir)
 	console := opts.Console
@@ -167,7 +163,7 @@ func bootInstance(inst local.InstanceSpec, opts local.BootOptions, agent string)
 		return nil, err
 	}
 	cpus, memory := size(m, opts.CPUs, opts.Memory)
-	vm, err := start(b, cpus, memory, opts.Shares, !fenced(inst), drive, nil)
+	vm, err := start(b, cpus, memory, opts.Shares, !inst.Fenced(), drive, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -332,8 +328,8 @@ func (m *vmMachine) Dial(ctx context.Context, port uint32) (net.Conn, error) {
 }
 
 var (
-	_ machine.HostListener = (*vmMachine)(nil)
-	_ machine.Machine      = (*vmMachine)(nil)
+	_ local.HostListener = (*vmMachine)(nil)
+	_ machine.Machine    = (*vmMachine)(nil)
 )
 
 // Listen accepts what guest processes open to the host (CID 2) on a vsock

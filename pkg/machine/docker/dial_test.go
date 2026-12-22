@@ -52,8 +52,8 @@ func TestARemoteDaemonGivesNoIngress(t *testing.T) {
 		if remote {
 			want = machine.URLNever
 		}
-		if got := d.Capabilities().URLs; got.Ingress != want || got.Pool != machine.URLAlways {
-			t.Errorf("%s: URL reach %+v, want ingress %q and pool always", host, got, want)
+		if got := d.Capabilities().URLs; got.Ingress != want || got.Pool != machine.URLNever {
+			t.Errorf("%s: URL reach %+v, want ingress %q and pool never", host, got, want)
 		}
 	}
 }

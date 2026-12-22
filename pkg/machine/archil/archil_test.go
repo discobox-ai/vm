@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -97,92 +98,55 @@ func TestNameLimits(t *testing.T) {
 	}
 }
 
-// A fence is read back as it was made, closing DNS where it denies every
-// resolver, and a policy that allows by default is none.
-func TestFences(t *testing.T) {
-	for _, e := range []*machine.Egress{
-		nil, {}, {Allow: []string{"example.com", "1.2.3.0/24"}},
-		{Allow: []string{"example.com"}, CloseDNS: true},
-	} {
-		var p egressPolicy
-		if q := policy(e); q != nil {
-			raw, err := json.Marshal(q)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := json.Unmarshal(raw, &p); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if got := fenceOf(p); !sameFence(got, e) {
-			t.Errorf("fence %v → policy → %v", e, got)
-		}
+const (
+	aHost     = "7302--route0001.sandboxes.example"
+	otherHost = "7302--route0002.sandboxes.example"
+)
+
+// parsePolicy is a policy as Archil answers it.
+func parsePolicy(t *testing.T, raw string) egressPolicy {
+	t.Helper()
+	var p egressPolicy
+	if err := json.Unmarshal([]byte(raw), &p); err != nil {
+		t.Fatal(err)
 	}
-	var open egressPolicy
-	_ = json.Unmarshal([]byte(`{"egress":{"default":"allow","deny":["x.com"]}}`), &open)
-	if fenceOf(open) != nil {
-		t.Error("a policy that allows by default read as a fence")
-	}
-	// A VM made before DNS could close: its fence leaves DNS open.
-	var old egressPolicy
-	_ = json.Unmarshal([]byte(`{"egress":{"default":"deny","allow":["example.com"]}}`), &old)
-	if f := fenceOf(old); f == nil || f.CloseDNS {
-		t.Errorf("an allow-list with no resolver denied read as %+v", f)
-	}
-	var half egressPolicy
-	_ = json.Unmarshal([]byte(`{"egress":{"default":"deny","allow":["example.com"],"deny":["8.8.8.8"]}}`), &half)
-	if f := fenceOf(half); f == nil || f.CloseDNS {
-		t.Errorf("an allow-list with one resolver of two denied read as %+v", f)
-	}
-	if err := checkAllow(&machine.Egress{Allow: []string{"example.com", "8.8.8.8"}, CloseDNS: true}); err == nil {
-		t.Error("a fence that closes DNS and allows a resolver was taken")
-	}
+	return p
 }
 
-// The hosts Archil adds to a fenced sandbox's policy for its mounts are not
-// the fence's: a fence reads without them, a policy set for it keeps them
-// where Archil put them, so a fence already held is not set again, a fence
-// that names one is refused, and any other host is still a difference.
-func TestMountHostsAreArchils(t *testing.T) {
+// A fence names its target only where the sandbox's labels do and Archil
+// holds exactly the policy the driver writes, whatever its ingress. Any other
+// policy that denies by default names nothing, and none of them reads as
+// open.
+func TestEgressOf(t *testing.T) {
+	named := map[string]string{labelEgress: "target", labelEgressPool: "p"}
+	target := &machine.EgressTo{Pool: "p", Instance: "target"}
+	nothing := &machine.EgressTo{}
 	for _, c := range []struct {
-		raw  string
-		want *machine.Egress
-		// held: the policy is the fence's and its ingress mark's as the
-		// driver sets them, so is not set again; rules as objects would
-		// be, as strings.
-		held bool
+		name, raw string
+		labels    map[string]string
+		want      *machine.EgressTo
 	}{
-		// As Archil held them, seen 2026-11-26.
-		{`{"egress":{"default":"deny","allow":["example.com","mount.*.archil.com","data.*.archil.com"],"deny":["8.8.8.8","1.1.1.1"]}}`,
-			&machine.Egress{Allow: []string{"example.com"}, CloseDNS: true}, true},
-		// A running VM whose disk was mounted at its start, its ingress
-		// URL off, as Archil held it (vm#237).
-		{`{"egress":{"default":"deny","allow":["pool.example","mount.*.archil.com","data.*.archil.com"],"deny":["8.8.8.8","1.1.1.1","192.0.2.86"]}}`,
-			&machine.Egress{Allow: []string{"pool.example"}, CloseDNS: true}, true},
-		{`{"egress":{"default":"deny","allow":["mount.*.archil.com","data.*.archil.com"],"deny":["8.8.8.8","1.1.1.1"]}}`,
-			&machine.Egress{}, true},
-		{`{"egress":{"default":"deny","allow":[{"target":"example.com"},{"target":"mount.*.archil.com"}]}}`,
-			&machine.Egress{Allow: []string{"example.com"}}, false},
+		{"no policy", `{}`, nil, nil},
+		{"allows by default", `{"egress":{"default":"allow","deny":["x.com"]}}`, nil, nil},
+		{"the driver's", `{"egress":{"default":"deny","allow":["` + aHost + `"],"deny":["8.8.8.8","1.1.1.1"]}}`, named, target},
+		{"the driver's, its rule an object", `{"egress":{"default":"deny","allow":[{"target":"` + aHost + `"}],"deny":["1.1.1.1","8.8.8.8"]}}`, named, target},
+		{"the driver's, ingress off", `{"egress":{"default":"deny","allow":["` + aHost + `"],"deny":["8.8.8.8","1.1.1.1","192.0.2.86"]}}`, named, target},
+		{"no labels", `{"egress":{"default":"deny","allow":["` + aHost + `"],"deny":["8.8.8.8","1.1.1.1"]}}`, nil, nothing},
+		{"half its labels", `{"egress":{"default":"deny","allow":["` + aHost + `"],"deny":["8.8.8.8","1.1.1.1"]}}`, map[string]string{labelEgress: "target"}, nothing},
+		{"nothing allowed, its target gone", `{"egress":{"default":"deny","deny":["8.8.8.8","1.1.1.1"]}}`, named, target},
+		{"nothing allowed, no labels", `{"egress":{"default":"deny","deny":["8.8.8.8","1.1.1.1"]}}`, nil, nothing},
+		{"nothing allowed, a resolver open", `{"egress":{"default":"deny"}}`, named, nothing},
+		{"two hosts", `{"egress":{"default":"deny","allow":["` + aHost + `","example.com"],"deny":["8.8.8.8","1.1.1.1"]}}`, named, nothing},
+		{"a wildcard", `{"egress":{"default":"deny","allow":["*.example.com"],"deny":["8.8.8.8","1.1.1.1"]}}`, named, nothing},
+		{"a range", `{"egress":{"default":"deny","allow":["10.0.0.0/8"],"deny":["8.8.8.8","1.1.1.1"]}}`, named, nothing},
+		{"a resolver open", `{"egress":{"default":"deny","allow":["` + aHost + `"],"deny":["8.8.8.8"]}}`, named, nothing},
+		{"a rule with more than a target", `{"egress":{"default":"deny","allow":[{"target":"` + aHost + `","port":22}],"deny":["8.8.8.8","1.1.1.1"]}}`, named, nothing},
+		// As Archil held an older release's VM whose disk was mounted, seen
+		// 2026-11-26.
+		{"an older allowlist, with a mount's hosts", `{"egress":{"default":"deny","allow":["example.com","mount.*.archil.com","data.*.archil.com"],"deny":["8.8.8.8","1.1.1.1"]}}`, nil, nothing},
 	} {
-		var had egressPolicy
-		if err := json.Unmarshal([]byte(c.raw), &had); err != nil {
-			t.Fatal(err)
-		}
-		if got := fenceOf(had); !sameFence(got, c.want) {
-			t.Errorf("%s reads as %+v, want %+v", c.raw, got, c.want)
-		}
-		if want := wantPolicy(had, c.want, !ingressOf(had)); c.held && !samePolicy(had, want) {
-			t.Errorf("%s, holding %+v, would be set to %+v", c.raw, c.want, want.Egress)
-		}
-	}
-	var other egressPolicy
-	_ = json.Unmarshal([]byte(`{"egress":{"default":"deny","allow":["example.com","mount.*.archil.com","evil.example"],"deny":["8.8.8.8","1.1.1.1"]}}`), &other)
-	if fence := (&machine.Egress{Allow: []string{"example.com"}, CloseDNS: true}); sameFence(fenceOf(other), fence) {
-		t.Errorf("a policy that allows another host reads as %+v", fence)
-	}
-	for _, h := range mountHosts {
-		if err := checkAllow(&machine.Egress{Allow: []string{"example.com", h}}); err == nil {
-			t.Errorf("a fence that names %s was taken", h)
+		if got := egressOf(c.labels, parsePolicy(t, c.raw)); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s reads as %+v, want %+v", c.name, got, c.want)
 		}
 	}
 }
@@ -190,23 +154,32 @@ func TestMountHostsAreArchils(t *testing.T) {
 // The ingress mark goes on a policy alongside a fence, or on none, keeping
 // the provider's default, and comes off with nothing else.
 func TestIngressMark(t *testing.T) {
-	fence := &machine.Egress{Allow: []string{"example.com"}, CloseDNS: true}
 	for _, c := range []struct {
 		name  string
 		had   egressPolicy
-		fence *machine.Egress
+		fence *egressPolicy
 	}{
 		{"none", egressPolicy{}, nil},
-		{"a fence", *policy(fence), fence},
-		{"a fork of a fenced VM", *policy(fence), nil},
+		{"a fence", *policy(aHost), policy(aHost)},
+		{"a fence to another host", *policy(otherHost), policy(aHost)},
+		{"a fence whose target is gone", *policy(aHost), policy("")},
+		{"a fork of a fenced VM", *policy(aHost), nil},
+		{"a fork of an older release's", parsePolicy(t, `{"egress":{"default":"deny","allow":["example.com"]}}`), nil},
+		{"the provider's own rules", parsePolicy(t, `{"egress":{"default":"allow","deny":["x.com"]}}`), nil},
 	} {
 		for _, off := range []bool{true, false} {
 			want := wantPolicy(c.had, c.fence, off)
 			if ingressOf(want) == off {
 				t.Errorf("%s, ingress off %t: %+v", c.name, off, want.Egress)
 			}
-			if !sameFence(fenceOf(want), c.fence) {
-				t.Errorf("%s, ingress off %t: fence %+v, want %+v", c.name, off, fenceOf(want), c.fence)
+			if denies(want) != (c.fence != nil) {
+				t.Errorf("%s, ingress off %t: %+v", c.name, off, want.Egress)
+			}
+			if c.fence != nil {
+				host, _ := fencedHost(*c.fence)
+				if got, ok := fencedHost(want); !ok || got != host {
+					t.Errorf("%s, ingress off %t: fenced to %q (%t), want %q", c.name, off, got, ok, host)
+				}
 			}
 			// Marked and unmarked again, the policy is as it would be
 			// never marked.
