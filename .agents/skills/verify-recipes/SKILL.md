@@ -31,19 +31,22 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o <its own dir>/disco-vm ./cmd/d
 
 ## boxd
 
-- Credentials: `BOXD_API_KEY` outside a discobox. Inside one, ask
-  `discobox-access` for `BOXD_TOKEN` (host `boxd.sh`) with a use naming
+- Credentials: `BOXD_API_KEY`. Inside a discobox, ask `discobox-access` for
+  it with the one route
+  `POST app.boxd.sh/api/v1/auth/token body=/api_key`, then
+  `eval "$(discobox-access env)"`. The driver sends the key only in the JSON
+  body of that POST, and the egress swaps it there. The token that boxd
+  answers with needs no route. Run the CLI and the suites directly, for as
+  long as the grant lasts (checked 2026-12-22 with the CLI and
+  `TestConformance`). If every call stops at `exchange API key: 401`, look at
+  the POST in `discobox-access audit`, and check that the route has `body=`.
+- With a `BOXD_TOKEN` instead (host `boxd.sh`), ask for a use naming
   disco-vm and boxd broadly, and run every command as
   `discobox-access run --use <id> -- disco-vm ...`. Each run gets a sentinel
-  that lives five minutes. A stand-in that starts `bxd_` is an API key,
-  which the driver sends only in the JSON body of a POST to `tokenUrl`
-  (`app.boxd.sh`), so ask for `app.boxd.sh` too. The egress swaps it
-  there (2026-12-22). If it does not, every call stops at `exchange API
-  key: 401` (`discobox-access audit` shows the POST): don't retry, report
-  boxd itself unverified (⬜ in the proof table). A stand-in that is a token, not a `bxd_` key, goes as
-  the gRPC bearer header instead, which a header swap covers; whether one
-  can be asked for is unchecked. Spell commands as the use names them: `ps`, not
-  its alias `ls`, and no `--debug`, or the judge may refuse the run.
+  that lives five minutes, which is too short for the suites. The token goes
+  as the gRPC bearer header, which a header swap covers; whether one can be
+  asked for is unchecked. Spell commands as the use names them: `ps`, not its
+  alias `ls`, and no `--debug`, or the judge may refuse the run.
   `unset BOXD_API_KEY` first: a box may carry a stale one, and the driver
   reads it before `BOXD_TOKEN`, so every call is a 401. A use that says it
   makes only `dvm-*` machines gets a name refused unless the VM's name
@@ -68,8 +71,9 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o <its own dir>/disco-vm ./cmd/d
   `run dvm-dev2 --from dvm-dev` restores it.
 - The suites: `go tool task test:boxd` runs `TestConformance` (pool
   `conformance`) and `internal/e2e` (pool `e2e`) against boxd itself, each
-  making and removing billable machines; tens of minutes, so far longer than
-  a five-minute sentinel lives.
+  making and removing billable machines. `TestConformance` alone took 8 to 9
+  minutes (nyc, 2026-12-22). To run one of its cases, name
+  `boot-write-commit` in `-run` too, since every later case needs it.
 
 ## docker
 
