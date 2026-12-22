@@ -230,6 +230,11 @@ type Capabilities struct {
 	// Keys is whether the driver issues keys (IssueKey), and the narrowest
 	// scope one reaches.
 	Keys KeyCapabilities `json:"keys"`
+	// InMachine reports that a machine this driver makes can run the driver
+	// on the machine's own token, with no key (Definition.InMachine, which
+	// says only that the driver has such a setting). A driver whose answer
+	// depends on its key knows it once Check has answered.
+	InMachine bool `json:"inMachine"`
 	// Bare is whether a machine holds nothing of the provider's account
 	// (InstanceSpec.Bare): never, when asked, or always (ADR 26-11-17-311
 	// §1).

@@ -735,6 +735,30 @@ func TestClientReportsTheKillLimit(t *testing.T) {
 	}
 }
 
+// inMachine is a driver that reports Capabilities.InMachine.
+type inMachine struct{ machine.Driver }
+
+func (d *inMachine) Capabilities() machine.Capabilities {
+	caps := d.Driver.Capabilities()
+	caps.InMachine = true
+	return caps
+}
+
+// A client reports whether the served driver's machines can run it on their
+// own token.
+func TestClientReportsInMachine(t *testing.T) {
+	for _, want := range []bool{false, true} {
+		driver := fakeDriver(t, agent(t), t.TempDir(), "p")
+		if want {
+			driver = &inMachine{Driver: driver}
+		}
+		c := client(t, serve(t, driver, served.Options{Version: "v1", Allow: []served.Op{served.OpCapabilities}}), "v1")
+		if got := c.Capabilities().InMachine; got != want {
+			t.Errorf("InMachine = %v, want the served driver's, %v", got, want)
+		}
+	}
+}
+
 // A create asked to start runs the VM on the server when OpStart allows a
 // start, and is refused, making nothing, where it does not; a window is
 // refused on the client, as Start refuses one.

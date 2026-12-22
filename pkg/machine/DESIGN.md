@@ -75,7 +75,8 @@ a `Capabilities` field, never a faked method:
 | sizes (`Definition.Sizes`: applies `InstanceSpec.CPUs` and `Memory`) | yes: the compute system's processors and memory, at every boot | yes: the configuration's CPU count and memory, at every boot | yes: `VmConfig` at create, and a boot resizes a machine of another size | yes: `docker update` (`NanoCpus`, `Memory`, no swap) before every start | yes: libkrun's vCPUs and memory, at every boot | yes: recorded at every boot (`fake.Size`) | yes: `vcpu_count` and `mem_size_mib` at create, and from a committed VM | yes: `cpu` and `cores_max`, `memory_mib` and `memory_max_mib`, at create; a copy keeps its source's |
 | a committed VM (`Commit`) | its record and disk, left in place | its record and bundle, left in place | a snapshot `dvm-<pool>--<name>`; the machine deleted | an image `disco-vm-vm:<pool>--<name>`; the container removed | its record and bundle, left in place | its record and tree, left in place | the stopped sandbox `dvm-<pool>--<name>`, nothing marks it committed | a fork of the stopped sandbox, labeled as the VM, the sandbox itself deleted (Daytona revokes no token, so old ones reach nothing) |
 | disks chain below the seam (`local.Hypervisor.Chains`) | yes: a copy is a differencing VHDX over the committed VM's | no | no | no | no: a reflink, else a sparse copy | no | yes: a copy forks the committed VM's sandbox, which Archil keeps while it has forks (`ErrInUse`) | no: a copy is a fork of the committed VM's disk, which stands on its own |
-| keys (`Capabilities.Keys`) | none (`ErrNoKey`) | none (`ErrNoKey`) | **issue**, scope `org`, from a `boxd login` session only; `ErrCannotIssue` from an API key | none (`ErrNoKey`) | none (`ErrNoKey`) | issue, scope `pool` | none (`ErrCannotIssue`: an Archil token never expires) | none (`ErrCannotIssue`): v2 makes a key only for a signed-in person's session |
+| keys (`Capabilities.Keys`) | none (`ErrNoKey`) | none (`ErrNoKey`) | **issue**, scope `org`, from a `boxd login` session only; `ErrCannotIssue` from an API key; none (`ErrCannotIssue`) once the key is known to be an org key | none (`ErrNoKey`) | none (`ErrNoKey`) | issue, scope `pool` | none (`ErrCannotIssue`: an Archil token never expires) | none (`ErrCannotIssue`): v2 makes a key only for a signed-in person's session |
+| in-machine (`InMachine`: a machine the driver makes can run the driver on its own token) | no | no | with a member key; not with an org key, whose machines are shared | no | no | no | no | no |
 | bare (`Bare`: a machine holding nothing of the account) | never | never | **strip**: boxd's `isolated` | never | never | never | **always**: nothing of the account is in a sandbox | never, not yet |
 | networks (`Networks`) | no | no | yes: `networks` | no | no | no | no | no |
 | egress (`Egress`: the fences held) | none | `none`: no network device | `none` and `allow`: the egress allowlist | none | `none`: no network device (else a NIC on passt) | none | `none`, `allow`, and `close-dns`: `network.egress`, default `deny`, denying 8.8.8.8 and 1.1.1.1 to close DNS | `none` and `allow`: Daytona's network policy (`block_all`, allowed domains and IPv4 ranges); not `close-dns`, since Daytona resolves allowed names |
@@ -301,6 +302,11 @@ other processes on such a machine (sandboxes, a proxy, a builder) keeps them
 from every endpoint listed, whatever the configuration, and reads the field
 only to learn whether the driver authenticates that way. Every other driver
 declares none (`TestInMachineAuth` holds the list).
+
+The definition does not say whether that works on a machine this driver makes.
+`Capabilities.InMachine` does. An embedder that runs the driver on such a
+machine reads it after `Check`. When it is false, the embedder gives that driver
+another credential.
 
 `Config.Dial` dials every connection a driver makes to its service (boxd's
 gRPC and token exchange, archil's API and process API, a Docker daemon, the
