@@ -787,6 +787,8 @@ func TestCreateUndoneSaysWhatItLeft(t *testing.T) {
 	}
 	defer func(limit time.Duration) { appearLimit = limit }(appearLimit)
 	appearLimit = time.Second
+	defer func(limit time.Duration) { writeShows = limit }(writeShows)
+	writeShows = time.Second
 	for _, tc := range []struct {
 		name       string
 		unseen     bool

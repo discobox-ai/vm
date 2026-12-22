@@ -377,8 +377,12 @@ changes an instance's egress after Create.
   `Capabilities.EgressTo`.
 - **`Instance.Egress` is what the driver reads back.** A fence that is not
   exactly one the driver writes, such as an earlier release's allowlist, reads
-  as an `EgressTo` that names no instance. It means fenced to nothing. It is
-  never read as open, and the caller makes the VM again.
+  as an `EgressTo` that names no instance, which these documents call fenced to
+  nothing. It is never read as open, but it does not say that the VM is closed.
+  A local driver boots such a VM with no network device. A VM at a provider
+  keeps the fence the provider holds, so it still reaches the hosts an older
+  allowlist names. One whose create was cut short may be running with open
+  egress. The caller makes the VM again.
 
 A driver that cannot do all of this does not report `Capabilities.EgressTo`,
 and refuses a set `Egress` with `ErrUnsupported`.

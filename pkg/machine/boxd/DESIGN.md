@@ -282,17 +282,34 @@ machines and snapshots (the root
   fenced VM is removed.
 - **`Instance.Egress` is read from the machine.** One that is exactly what the
   driver makes names its target. Any other allowlist, such as one an older
-  release wrote, reads as fenced to nothing. A machine with no allowlist reads
+  release wrote, reads as fenced to nothing, and the machine still reaches the
+  hosts on that list. A machine with no allowlist reads
   as open even when it is on a network, because it reaches every host. A target
   is such a machine.
 - **A create cut short.** A target is on the network its own name gives, and a
   fenced machine has an allowlist. A machine with no allowlist on another
-  target's network is therefore what an interrupted `Create` leaves: a VM to be
-  fenced, or a copy still on its snapshot's networks. It reads as fenced to
-  nothing, and Start refuses it (`unfenced`, `refuseUnfenced`). A copy of a VM
-  that neither was fenced nor was a target, cut short before its fence, reads
-  as open. A caller that asked for a fence compares `Instance.Egress` with its
-  target, so it refuses both.
+  target's network, or on another machine's `copyNetwork`, is therefore what an
+  interrupted `Create` leaves: a VM to be fenced, or a copy still on its
+  snapshot's networks. It reads as
+  fenced to nothing, neither Start nor Commit boots it (`unfenced`,
+  `cutShort`), and no VM is fenced to it (`errUnfinished`). A copy cut short
+  after its allowlist is set reads as fenced to nothing too, since a fenced
+  machine is on its target's network alone.
+- **Commit marks every copy.** Before the snapshot, Commit puts the machine on
+  a network of its own, `cpy-<pool>--<name>` (`markCopies`, `copyNetwork`), so
+  that a restore of any snapshot starts on another machine's. The name is none
+  a target's network can have, so the mark is never read as a fence. Commit
+  checks for the mark again once the guest is up, just before the snapshot: a
+  create fenced to the VM writes its networks whole, and may drop it. Without
+  the mark, a copy of a VM that was never fenced and never a target has no
+  network, and one cut short reads as open. A Commit that fails leaves the
+  machine on that network, out of the org's default one, because boxd may still
+  finish the snapshot. A fenced machine left so still reads as fenced to its
+  target.
+- **A snapshot from before Commit marked them** has no mark. A copy of it that
+  is cut short before its allowlist reads as open, and Start boots it with
+  internet access. A caller that asked for a fence compares `Instance.Egress`
+  with its target, which is what catches it.
 - **An `org` key makes no fenced VM.** `Create` refuses `Egress` with
   `ErrUnsupported`, and `Capabilities` reports no `EgressTo` and no pool URL
   once the kind is known. boxd does not let an `org` key list secrets, and a

@@ -37,7 +37,9 @@ service BoxdApi {
   // SetAutoSuspendTimeout). A machine's name finds it as its id does (nyc,
   // 2026-11-16). Its status can lag a move boxd has begun: a suspended
   // machine StartVm resumed still read suspended (fra, 2026-11-22, vm#214),
-  // for how long is not known, though it ran a second later.
+  // for how long is not known, though it ran a second later. Its networks can
+  // lag a write too: the GetVm after SetVmNetworks was answered, with one
+  // network, read none (nyc, 2026-12-22, once in dozens of commits).
   rpc GetVm(GetVmRequest)                   returns (GetVmResponse);
   // Every machine in the caller's context, with no paging.
   rpc ListVms(ListVmsRequest)               returns (ListVmsResponse);
@@ -82,6 +84,11 @@ service BoxdApi {
   // vm#247). The restored machine stopped, ResizeVm to 4 vCPU and 16 GiB
   // answered that size with rebooted unset, GetVm read it so and stopped,
   // and its guest booted with 4 CPUs and 16 GiB (fra, 2026-12-01).
+  // The restore starts on the networks its snapshot's machine was on when the
+  // snapshot was taken, and with no egress allowlist, though that machine had
+  // one of `none` (nyc, 2026-12-22). The request takes neither, so
+  // SetVmEgressAllow and SetVmNetworks follow it. It inherits `isolated` too
+  // (see CreateVmFromSnapshotRequest).
   rpc CreateVmFromSnapshot(CreateVmFromSnapshotRequest) returns (CreateVmResponse);
   rpc ResizeVm(ResizeVmRequest) returns (ResizeVmResponse);
   // Every machine has a default proxy at <machine>.<zone>: an HTTPS domain

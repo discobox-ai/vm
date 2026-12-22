@@ -122,8 +122,10 @@
   `TestAFromOfAnotherPoolIsRefused`). The served protocol decodes
   `machine.EgressTo` whole, so a field added to it is a field a client sends.
 - **A fence the driver did not write is never read as open.** It reads as an
-  `EgressTo` that names no instance, and boots reaching nothing
-  (ADR 26-12-17-180 §7).
+  `EgressTo` that names no instance (ADR 26-12-17-180 §7). A local record that
+  reads so boots with no network device. A VM at a provider keeps the fence the
+  provider holds and may still reach hosts through it, so no text or caller may
+  take the value to mean that the VM is closed.
 - **A proof-table claim about a guest's kernel command line is checked
   against `linuximage.Cmdline`.** A hand boot under QEMU takes whatever line
   it is given; a behaviour that needs a parameter `Cmdline` does not pass

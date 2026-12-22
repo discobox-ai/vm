@@ -552,7 +552,7 @@ func (d *Driver) boot(ctx context.Context, inst machine.Instance, opts machine.B
 		// of the fence's. One that is gone, or that can't be joined, leaves
 		// the VM reaching nothing, as a stopped one does.
 		err := joinTarget(ctx, api, *inst.Egress)
-		if err != nil && !errors.Is(err, machine.ErrNotFound) && !errors.Is(err, machine.ErrUnsupported) {
+		if err != nil && !errors.Is(err, machine.ErrNotFound) && !errors.Is(err, machine.ErrUnsupported) && !errors.Is(err, errUnfinished) {
 			return nil, err
 		}
 	}
@@ -754,7 +754,8 @@ func (d *Driver) Attach(ctx context.Context, inst machine.Instance) (machine.Mac
 // Commit boots the stopped VM from its disk, snapshots it under its name,
 // and deletes the machine: a boxd snapshot can only be taken of a running
 // machine. The snapshot's disk is the one the guest flushed at its last
-// orderly shutdown.
+// orderly shutdown. A VM whose create was cut short is refused, as Start
+// refuses it, since its guest would boot open.
 func (d *Driver) Commit(ctx context.Context, inst machine.Instance) (machine.Instance, error) {
 	api, err := d.api.API(ctx)
 	if err != nil {
@@ -768,6 +769,12 @@ func (d *Driver) Commit(ctx context.Context, inst machine.Instance) (machine.Ins
 	if info.GetStatus() != "stopped" {
 		return machine.Instance{}, fmt.Errorf("boxd: commit needs a stopped machine; %s is %s", ref.Name, info.GetStatus())
 	}
+	if err := cutShort(info, inst.Name); err != nil {
+		return machine.Instance{}, err
+	}
+	if err := markCopies(ctx, api, info); err != nil {
+		return machine.Instance{}, err
+	}
 	if _, err := api.StartVm(ctx, &boxdapi.StartVmRequest{VmId: ref.ID}); err != nil {
 		return machine.Instance{}, fmt.Errorf("boxd: start %s: %w", ref.Name, err)
 	}
@@ -775,6 +782,14 @@ func (d *Driver) Commit(ctx context.Context, inst machine.Instance) (machine.Ins
 		return machine.Instance{}, err
 	}
 	if err := waitGuest(ctx, api, ref.ID); err != nil {
+		return machine.Instance{}, err
+	}
+	// Again, from what boxd has now: a create fenced to this VM, which writes
+	// its networks whole (joinTarget), may have dropped the mark meanwhile.
+	if info, err = api.GetVm(ctx, &boxdapi.GetVmRequest{VmId: ref.ID}); err != nil {
+		return machine.Instance{}, fmt.Errorf("boxd: machine %s: %w", ref.Name, err)
+	}
+	if err := markCopies(ctx, api, info); err != nil {
 		return machine.Instance{}, err
 	}
 	created, err := api.CreateSnapshot(ctx, &boxdapi.CreateSnapshotRequest{Vm: ref.ID, Name: ref.Name})
