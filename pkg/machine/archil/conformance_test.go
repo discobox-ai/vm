@@ -217,7 +217,7 @@ func TestStateReadsPausedAndWakesNothing(t *testing.T) {
 	t.Cleanup(func() { _ = d.Destroy(context.Background(), inst) })
 	for status, want := range map[string]machine.State{
 		"running": machine.StateRunning, "paused": machine.StatePaused, "pausing": machine.StatePaused,
-		"pending": machine.StateStopped, "stopping": machine.StateStopped, "stopped": machine.StateStopped,
+		"stopping": machine.StateStopped, "stopped": machine.StateStopped,
 	} {
 		f.mu.Lock()
 		f.sandboxes[0].status = status

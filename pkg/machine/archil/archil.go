@@ -54,6 +54,11 @@ const killMargin = time.Minute
 // stopped after both is an error, not a wait of waitLimit.
 const stopLimit = time.Minute
 
+// pendingLimit bounds how long State and Attach wait for a sandbox that is
+// pending, a start or a resume Archil has not finished, to run or stop. It is
+// the minute Engine.State gives a driver to answer.
+const pendingLimit = time.Minute
+
 // errNotStopped is a stop that stopAndWait gave up on.
 var errNotStopped = errors.New("did not stop")
 
@@ -65,6 +70,8 @@ type Driver struct {
 	base string
 	// stopLimit is stopLimit, but in tests.
 	stopLimit time.Duration
+	// pendingLimit is pendingLimit, but in tests.
+	pendingLimit time.Duration
 }
 
 var _ machine.Driver = (*Driver)(nil)
@@ -86,7 +93,7 @@ func New(cfg machine.Config) (*Driver, error) {
 	if pool == "" {
 		pool = machine.DefaultPool
 	}
-	return &Driver{api: newAPI(conf, cfg.Keys, cfg.HTTPTransport()), pool: pool, base: cfg.Base, stopLimit: stopLimit}, nil
+	return &Driver{api: newAPI(conf, cfg.Keys, cfg.HTTPTransport()), pool: pool, base: cfg.Base, stopLimit: stopLimit, pendingLimit: pendingLimit}, nil
 }
 
 func (*Driver) Name() string { return "archil" }
@@ -722,11 +729,31 @@ func (d *Driver) Boot(ctx context.Context, inst machine.Instance, opts machine.B
 	return d.Start(ctx, inst, opts)
 }
 
+// settledSandbox is the VM's sandbox (sandboxOf), a pending one read again
+// until it runs, pauses, or ends. A pending sandbox is starting or resuming, so
+// it is neither running nor stopped: the engine once took "stopped" for an
+// answer, and reported a stop done on a sandbox that went on to run (vm#362).
+// One that goes from pending to stopping is waited for too, until it has
+// stopped. One not settled after d.pendingLimit is machine.ErrUnavailable.
+func (d *Driver) settledSandbox(ctx context.Context, inst machine.Instance) (sandbox, error) {
+	sb, err := d.sandboxOf(ctx, inst)
+	if err != nil || sb.Status != "pending" {
+		return sb, err
+	}
+	wait, cancel := context.WithTimeout(ctx, d.pendingLimit)
+	defer cancel()
+	sb, err = d.api.waitFor(wait, sb.ID, "running", "pausing", "paused", "stopped", "exited", "failed", "deleting", "deleted")
+	if err != nil && ctx.Err() == nil && wait.Err() != nil {
+		return sb, fmt.Errorf("archil: %s was pending, and neither runs nor has stopped after %s: %w", inst.Name, d.pendingLimit, machine.ErrUnavailable)
+	}
+	return sb, err
+}
+
 // State is the sandbox's as Archil has it, read without waking it: running,
 // paused (or pausing) at its session's limit, which Start resumes, or else
-// stopped, as Attach has it.
+// stopped, as Attach has it. A pending one is waited for (settledSandbox).
 func (d *Driver) State(ctx context.Context, inst machine.Instance) (machine.State, error) {
-	sb, err := d.sandboxOf(ctx, inst)
+	sb, err := d.settledSandbox(ctx, inst)
 	switch {
 	case isNotFound(err):
 		return machine.StateStopped, nil
@@ -745,9 +772,12 @@ func (d *Driver) State(ctx context.Context, inst machine.Instance) (machine.Stat
 
 // Attach is the running sandbox's machine. One Archil paused (or is pausing),
 // at its session's limit, is machine.ErrPaused, and is left paused: Start
-// alone resumes it.
+// alone resumes it. A pending one is waited for (settledSandbox), and the
+// machine's Kill has that much less time, so a stop that attaches first takes
+// no longer in all than Capabilities.KillLimit allows it.
 func (d *Driver) Attach(ctx context.Context, inst machine.Instance) (machine.Machine, error) {
-	sb, err := d.sandboxOf(ctx, inst)
+	begun := time.Now()
+	sb, err := d.settledSandbox(ctx, inst)
 	switch {
 	case isNotFound(err):
 		return nil, fmt.Errorf("archil: %s is gone: %w", inst.Name, machine.ErrNotRunning)
@@ -761,7 +791,9 @@ func (d *Driver) Attach(ctx context.Context, inst machine.Instance) (machine.Mac
 	default:
 		return nil, fmt.Errorf("archil: %s is %s: %w", inst.Name, sb.Status, machine.ErrNotRunning)
 	}
-	return newMachine(d.api, sb.ID, inst.Name), nil
+	m := newMachine(d.api, sb.ID, inst.Name)
+	m.killLimit -= time.Since(begun).Round(time.Second)
+	return m, nil
 }
 
 // Commit revokes the stopped sandbox's tokens and keeps its root for forks.
