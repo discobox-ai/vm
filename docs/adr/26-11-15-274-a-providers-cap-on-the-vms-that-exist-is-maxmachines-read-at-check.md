@@ -1,6 +1,8 @@
 # 26-11-15-274 — A provider's cap on the VMs that exist is `MaxMachines`, read at `Check`, and boxd's key is refused while a host-bound secret reaches its machines
 
-- **Status**: Proposed
+- **Status**: Proposed (superseded in part by
+  [26-12-22-440](26-12-22-440-the-boxd-driver-takes-an-org-key-and-makes-its-machines-the-orgs-shared-ones.md):
+  §5, for an `org` key, whose secrets `Check` cannot see)
 - **Date**: 2026-11-15
 
 ## Context

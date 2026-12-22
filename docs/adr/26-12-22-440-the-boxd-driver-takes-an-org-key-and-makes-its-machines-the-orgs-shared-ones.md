@@ -1,10 +1,12 @@
 # 26-12-22-440 — The boxd driver takes an org key, and makes its machines the org's shared ones
 
-- **Status**: Proposed (would supersede in part, since both have shipped:
+- **Status**: Accepted (supersedes in part, since both have shipped:
   26-10-24-562 §3, boxd always reporting that it issues `member` keys, and
   its rejection of an `org` key; and 26-11-15-274 §5, `Check` refusing every
   boxd credential whose secrets it has not checked)
 - **Date**: 2026-12-22
+
+Accepted by merging #406, 2026-12-22.
 
 ## Context
 
