@@ -42,11 +42,21 @@ hosts, which paths, in which header. A driver sends it nowhere else, and
 each driver's tests hold it to that. Never commit a key, nor put one in a
 GitHub secret: the provider runs below are run where the key is held.
 
-## Nothing is kept on the host
+## No fact about a VM is kept on the host
 
 A remote driver keeps every fact about a VM in its provider: names,
 labels, and what the API reports (ADR 26-10-23-417). Every host with the
 key and the pool sees the same VMs, and a host can be thrown away.
+
+The command line keeps one thing for a remote driver: the token that boxd
+exchanges an API key for. Without it, each command would exchange the key
+again, and boxd allows 30 exchanges a minute from one address. The token is in
+`cache/cli/tokens` under `--root` (or `$DISCO_VM_ROOT`, or the per-OS data
+directory), in a file that only the user who ran the command can open, for at
+most the hour the token lives. The API key is never written. When the
+directory can't be kept private, the command line warns and keeps the token in
+memory. A program that embeds the engine writes no file, unless it gives a
+`machine.TokenCache` that does ([Embedding](#embedding)).
 
 ## The account is shared
 
@@ -62,7 +72,10 @@ changes no account-wide setting.
 A program that embeds the engine builds the driver with `machine.New`, and
 a `machine.Config`: `Pool`, `Base`, `Keys`, and `DriverConfig`, the
 configuration's JSON; `Dial`, a dialer every connection to the provider goes
-through; and `RootCAs`, what it trusts in place of the system's roots.
+through; and `RootCAs`, what it trusts in place of the system's roots. A
+program whose processes share an API key can also give `Tokens`, a
+`machine.TokenCache` they share. Without it, each driver exchanges the key
+once an hour and keeps the token in memory.
 
 ## Running against the real provider
 
