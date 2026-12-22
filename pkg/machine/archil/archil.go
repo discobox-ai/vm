@@ -636,6 +636,17 @@ func (d *Driver) Start(ctx context.Context, inst machine.Instance, opts machine.
 	// installs and registers nothing. One whose systemd is not launched is
 	// not left running.
 	if err := m.waitLaunched(ctx); err != nil {
+		// A guest whose supervisor has no service of systemd lost the root
+		// Create made, or had the service deleted. Only a running guest can say so, so it is asked
+		// before the stop. It is asked only once launchLimit has passed: a
+		// caller that gave up sooner may have caught the supervisor before
+		// it read its services. A supervisor that does not answer leaves
+		// the error as it is.
+		if ctx.Err() == nil {
+			if state, code := d.api.supervisor(ctx, sb.ID, "get"); serviceMissing(state, code) {
+				err = fmt.Errorf("%w: %w", err, machine.ErrGuestInitMissing)
+			}
+		}
 		stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
 		defer cancel()
 		_ = d.stopAndWait(stopCtx, sb.ID)

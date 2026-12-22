@@ -1362,7 +1362,9 @@ const fakeExited = ".exited"
 // fakeExited marks it, with no restart (a part of Archil's answer,
 // getActive); events
 // and logs, which take --lines, what the test wrote after the service's
-// file, as .events and .logs; and a service not registered, exit 1. Each
+// file, as .events and .logs; and a service not registered, exit 1. A
+// supervisor the client cannot reach, where the service's .unreachable is,
+// is exit 1 too, with the client's words for it (2026-12-22). Each
 // never ends where the service's .get-hangs, .events-hangs, or .logs-hangs
 // is.
 const fakeServicesClient = `#!/bin/sh
@@ -1370,6 +1372,7 @@ const fakeServicesClient = `#!/bin/sh
 eval "n=\${$#}"
 case $2 in events | logs) [ "$3 $4" = "--lines 1000" ] || { echo "fake archil-client: services $*" >&2; exit 2; } ;; esac
 f=$FAKE_SERVICES/$n
+[ -f "$f.unreachable" ] && { echo "archil-sandbox: connect management socket: No such file or directory (os error 2)" >&2; exit 1; }
 [ -f "$f" ] || { echo "archil-sandbox: service not found" >&2; exit 1; }
 [ -f "$f.$2-hangs" ] && exec sleep 60
 case $2 in

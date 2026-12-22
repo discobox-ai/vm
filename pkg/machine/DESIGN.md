@@ -42,7 +42,12 @@ archil guest whose systemd exited) returns `ErrGuestNotRunning`, from Wait
 where the process had started, never an exit status a command could have
 returned; it does not wrap `ErrNotRunning`, and served carries it as
 `guest-not-running`. Why is in the instance's report
-([below](#a-driver-reports-an-instance-as-typed-components)). A running `Machine` is the
+([below](#a-driver-reports-an-instance-as-typed-components)). A Boot or
+Start that fails because the guest no longer has the service that runs its
+init returns `ErrGuestInitMissing` (`guest-init-missing`). Either the
+provider lost the root disk and booted a blank one, or something in the guest
+deleted the service. Another start does not help. Only archil returns it,
+since only archil registers such a service. A running `Machine` is the
 guest's operations (`machine.Guest`: Exec with stdio,
 a user, environment, and directory; CopyTo and CopyFrom, as tar; Info;
 Shutdown), and Kill and Done. And keys: IssueKey, IssuedKeys, and RevokeKey
@@ -515,7 +520,8 @@ touches it.
 
 `Driver.Report` (ADR 26-12-10-732) is what a driver can find out about an
 instance beyond its `State`: `Component`s, each a `Kind`, a `Name`, a
-`Health` (`ok`, `degraded`, `down`, `unknown`), a one-line `Summary`, and
+`Health` (`ok`, `degraded`, `down`, `unknown`), a one-line `Summary`, a
+`Reason` where a caller can act on the cause, and
 `Detail`s a person reads to see why, each its `Source`, a `MediaType`, its
 last `ReportDetailLimit` bytes from a whole line, and an `Error` when it
 could not be read. A
@@ -526,7 +532,9 @@ so a caller acts on it without knowing the driver; a driver's own is
 call's error; a component that needs a running machine is left out of a
 stopped one's report. archil reports its systemd's service as a
 `guest-init`, and daytona the toolbox process that runs its systemd;
-served carries none.
+served carries none. The one `Reason` is `ReasonInitMissing`
+(`init-missing`): a `guest-init` is `down` because the guest has no service
+to run its init, which a Start reports as `ErrGuestInitMissing`.
 
 ## Every copy is cold, and a VM is made fast by what is in it
 

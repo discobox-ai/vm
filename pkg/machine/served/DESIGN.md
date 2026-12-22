@@ -111,7 +111,8 @@ sentinel codes are shared through `machine.ErrorCode` and `ErrorSentinel`.
 Guest operations carry them in the `Disco-Vm-Error-Code` response header,
 which older clients ignore, and an exec's `Wait` in its error frame
 (`machine.ErrGuestNotRunning`, `guest-not-running`, answered 502 where JSON
-carries it). The client refuses an operation the list does
+carries it). A start's `machine.ErrGuestInitMissing` is `guest-init-missing`,
+also 502. The client refuses an operation the list does
 not allow before it asks, with `ErrRefused`, and
 the server refuses it whatever the client does. A VM's guest operations upgrade
 their connection to the agent's protocol, answered by `guest.Relay` over the
