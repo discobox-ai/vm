@@ -253,8 +253,7 @@ func TestSystemdInAContainer(t *testing.T) {
 	pid1(t, cm)
 	// The report's guest-init answers for systemd's service while it runs,
 	// and once it is stopped, when no guest operation can enter systemd.
-	// Archil's stop disables the service, so this is the last VM, which no
-	// boot follows.
+	// Archil's stop disables the service, so no later boot runs systemd.
 	guestInit := func(t *testing.T) machine.Component {
 		t.Helper()
 		report, err := d.Report(ctx, copied)
@@ -276,7 +275,7 @@ func TestSystemdInAContainer(t *testing.T) {
 		t.Errorf("exec once systemd's service is stopped: exit %d, %v; want machine.ErrGuestNotRunning", code, err)
 	}
 	c := guestInit(t)
-	if c.Health != machine.HealthDown || c.Summary != "systemd's service is inactive, disabled" || !strings.HasSuffix(c.Details[1].Text, `"event":"stopped","message":"stopped"}`+"\n") {
+	if c.Health != machine.HealthDown || c.Reason != "" || c.Summary != "systemd's service is inactive, disabled" || !strings.HasSuffix(c.Details[1].Text, `"event":"stopped","message":"stopped"}`+"\n") {
 		t.Errorf("guest-init once systemd's service is stopped: %+v", c)
 	}
 	t.Logf("guest-init once systemd's service is stopped: %s, %s; state %s; events %q", c.Health, c.Summary, c.Details[0].Text, c.Details[1].Text)
@@ -284,6 +283,46 @@ func TestSystemdInAContainer(t *testing.T) {
 	if err := cm.Kill(ctx); err != nil {
 		t.Fatal(err)
 	}
+
+	// A start of the copy, whose service is there and disabled, so nothing
+	// runs systemd, fails without machine.ErrGuestInitMissing. Once the
+	// service is gone from the root, a start fails with it, and so does the
+	// report of the VM while it runs. Each start leaves the VM stopped.
+	limit := launchLimit
+	launchLimit = 5 * time.Second
+	defer func() { launchLimit = limit }()
+	refused := func(t *testing.T, missing bool) {
+		t.Helper()
+		_, err := d.Start(ctx, copied, machine.BootOptions{})
+		t.Logf("Start with its service missing=%t: %v", missing, err)
+		if err == nil || errors.Is(err, machine.ErrGuestInitMissing) != missing {
+			t.Errorf("Start: %v; want missing init = %t", err, missing)
+		}
+		if state, err := d.State(ctx, copied); err != nil || state != machine.StateStopped {
+			t.Errorf("a refused start left the VM %s, %v", state, err)
+		}
+	}
+	refused(t, false)
+	sb, err := d.sandboxOf(ctx, copied)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.api.start(ctx, sb.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.api.waitFor(ctx, sb.ID, "running"); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.CommandContext(ctx, "docker", "exec", copyCtr, "sh", "-c", "rm -r /var/lib/fake-archil/services").CombinedOutput(); err != nil {
+		t.Fatalf("losing the services: %v: %s", err, out)
+	}
+	if c := guestInit(t); c.Health != machine.HealthDown || c.Reason != machine.ReasonInitMissing {
+		t.Errorf("guest-init once systemd's service is gone: %+v; want down, %s", c, machine.ReasonInitMissing)
+	}
+	if err := d.stopAndWait(ctx, sb.ID); err != nil {
+		t.Fatal(err)
+	}
+	refused(t, true)
 	for _, i := range []machine.Instance{copied, committed} {
 		if err := d.Destroy(ctx, i); err != nil {
 			t.Fatal(err)
@@ -475,6 +514,73 @@ func TestAStopKillsSystemdThenFlushes(t *testing.T) {
 		t.Fatal("Start of a VM whose systemd does not run succeeded")
 	}
 	stops(t, "halt", "stop", "halt", "stop", "halt", "stop", "halt", "stop")
+}
+
+// TestAStartSaysWhenTheGuestHasNoInitService: a Start of a VM whose
+// service is gone fails with machine.ErrGuestInitMissing. One whose systemd
+// exits with its service still there, or whose supervisor cannot be reached
+// or does not answer, fails without it. So does one whose caller gives up
+// before launchLimit, when the supervisor may not have read its services
+// yet. Each leaves the sandbox stopped.
+func TestAStartSaysWhenTheGuestHasNoInitService(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the fake Archil's guests run on the host, and Archil's guests are linux")
+	}
+	limit, wait := launchLimit, supervisorWait
+	supervisorWait = 2 * time.Second
+	t.Cleanup(func() { launchLimit, supervisorWait = limit, wait })
+	for name, c := range map[string]struct {
+		lose    func(service string) error
+		missing bool
+		gaveUp  bool
+	}{
+		"gone":   {lose: os.Remove, missing: true},
+		"left":   {lose: os.Remove, gaveUp: true},
+		"exited": {lose: func(s string) error { return os.WriteFile(s+fakeExited, nil, 0o600) }},
+		"unreachable": {lose: func(s string) error {
+			return errors.Join(os.WriteFile(s+fakeExited, nil, 0o600), os.WriteFile(s+".unreachable", nil, 0o600))
+		}},
+		"silent": {lose: func(s string) error {
+			return errors.Join(os.WriteFile(s+fakeExited, nil, 0o600), os.WriteFile(s+".get-hangs", nil, 0o600))
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeAPI(t, t.TempDir())
+			ctx := context.Background()
+			d := f.driver(t, name, "debian:sid")
+			inst, err := d.Create(ctx, machine.InstanceSpec{Name: "dev"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = d.Destroy(context.Background(), inst) })
+			f.mu.Lock()
+			s := f.sandboxes[0]
+			f.mu.Unlock()
+			if err := c.lose(filepath.Join(s.root, fakeServices, systemdService)); err != nil {
+				t.Fatal(err)
+			}
+			launchLimit = 2 * time.Second
+			if c.gaveUp {
+				launchLimit = time.Minute
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, 4*time.Second)
+				defer cancel()
+			}
+			_, err = d.Start(ctx, inst, machine.BootOptions{})
+			t.Logf("Start: %v", err)
+			if err == nil || errors.Is(err, machine.ErrGuestInitMissing) != c.missing {
+				t.Errorf("Start: %v; want missing init = %t", err, c.missing)
+			}
+			if err != nil && !strings.Contains(err.Error(), "systemd was not launched in dev") {
+				t.Errorf("Start: %v; want it to say systemd was not launched", err)
+			}
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			if s.status != "stopped" {
+				t.Errorf("a refused start left the sandbox %s", s.status)
+			}
+		})
+	}
 }
 
 // TestAGuestOperationWithoutSystemdIsAnError: once a running VM's systemd is
@@ -675,7 +781,7 @@ func TestTheReportAnswersWhenSystemdIsGone(t *testing.T) {
 		t.Fatalf("exec once systemd is gone: exit %d, %v; want machine.ErrGuestNotRunning", code, err)
 	}
 	c := guestInit(t)
-	if c.Health != machine.HealthDown || c.Summary != "systemd's service is inactive" {
+	if c.Health != machine.HealthDown || c.Reason != "" || c.Summary != "systemd's service is inactive" {
 		t.Errorf("guest-init once systemd is gone: %s, %q; want down, inactive", c.Health, c.Summary)
 	}
 	if len(c.Details) != 3 {
@@ -739,8 +845,8 @@ func TestTheReportAnswersWhenSystemdIsGone(t *testing.T) {
 		t.Fatal(err)
 	}
 	c = guestInit(t)
-	if c.Health != machine.HealthDown || c.Details[0].Error != "exit 1" || c.Details[0].MediaType != "text/plain" || c.Details[1].MediaType != "text/plain" || !strings.Contains(c.Details[0].Text, "service not found") {
-		t.Errorf("guest-init with no service: %+v; want down, exit 1 and the supervisor's words", c)
+	if c.Health != machine.HealthDown || c.Reason != machine.ReasonInitMissing || c.Details[0].Error != "exit 1" || c.Details[0].MediaType != "text/plain" || c.Details[1].MediaType != "text/plain" || !strings.Contains(c.Details[0].Text, "service not found") {
+		t.Errorf("guest-init with no service: %+v; want down, its reason the missing service, exit 1 and the supervisor's words", c)
 	}
 
 	if err := d.Destroy(ctx, inst); err != nil {
@@ -806,7 +912,7 @@ const (
 // active ok and inactive down, Archil's answers verbatim; activating, which
 // Archil was seen to say just after a start, degraded, and a restart count,
 // each that answer with its status or count changed; a service it lacks
-// down; and a state that could not be read, or that is not Archil's JSON,
+// down, with the reason machine.ReasonInitMissing; and a state that could not be read, or that is not Archil's JSON,
 // unknown.
 func TestGuestInitHealth(t *testing.T) {
 	activating := strings.Replace(getActive, `"status": "active"`, `"status": "activating"`, 1)
@@ -815,19 +921,21 @@ func TestGuestInitHealth(t *testing.T) {
 		text, err string
 		code      int
 		health    machine.Health
+		reason    machine.Reason
 		summary   string
 	}{
-		{getActive, "", 0, machine.HealthOK, "systemd's service is active"},
-		{restarted, "", 0, machine.HealthOK, "systemd's service is active, restarted 1 time"},
-		{strings.Replace(activating, `"restart_count": 0`, `"restart_count": 3`, 1), "", 0, machine.HealthDegraded, "systemd's service is activating, restarted 3 times"},
-		{getInactive, "", 0, machine.HealthDown, "systemd's service is inactive, disabled"},
-		{"archil-sandbox: service not found\n", "exit 1", 1, machine.HealthDown, "Archil's supervisor has no service disco-vm-systemd, so nothing runs systemd"},
-		{"", "context deadline exceeded", -1, machine.HealthUnknown, "Archil's supervisor's state of disco-vm-systemd could not be read: context deadline exceeded"},
-		{"not json", "", 0, machine.HealthUnknown, "Archil's supervisor's state of disco-vm-systemd has no status"},
+		{getActive, "", 0, machine.HealthOK, "", "systemd's service is active"},
+		{restarted, "", 0, machine.HealthOK, "", "systemd's service is active, restarted 1 time"},
+		{strings.Replace(activating, `"restart_count": 0`, `"restart_count": 3`, 1), "", 0, machine.HealthDegraded, "", "systemd's service is activating, restarted 3 times"},
+		{getInactive, "", 0, machine.HealthDown, "", "systemd's service is inactive, disabled"},
+		{"archil-sandbox: service not found\n", "exit 1", 1, machine.HealthDown, machine.ReasonInitMissing, "Archil's supervisor has no service disco-vm-systemd, so nothing runs systemd"},
+		{"archil-sandbox: connect management socket: No such file or directory (os error 2)\n", "exit 1", 1, machine.HealthUnknown, "", "Archil's supervisor's state of disco-vm-systemd could not be read: exit 1"},
+		{"", "context deadline exceeded", -1, machine.HealthUnknown, "", "Archil's supervisor's state of disco-vm-systemd could not be read: context deadline exceeded"},
+		{"not json", "", 0, machine.HealthUnknown, "", "Archil's supervisor's state of disco-vm-systemd has no status"},
 	} {
-		health, summary := guestInitHealth(machine.Detail{Text: c.text, Error: c.err}, c.code)
-		if health != c.health || summary != c.summary {
-			t.Errorf("%q (%s, %d): %s, %q; want %s, %q", tail(c.text), c.err, c.code, health, summary, c.health, c.summary)
+		health, reason, summary := guestInitHealth(machine.Detail{Text: c.text, Error: c.err}, c.code)
+		if health != c.health || reason != c.reason || summary != c.summary {
+			t.Errorf("%q (%s, %d): %s, %q, %q; want %s, %q, %q", tail(c.text), c.err, c.code, health, reason, summary, c.health, c.reason, c.summary)
 		}
 	}
 }

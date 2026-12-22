@@ -137,8 +137,12 @@
   saw of `archil-client services`; a change to how the driver uses it is
   checked on Archil, not against the stand-in alone. A stand-in command a
   test needs plays what Archil was seen to do, not what suits the test:
-  its `services stop` disables the service, as Archil's does, so a test
-  that stops it uses a VM no boot follows (vm#294).
+  its `services stop` disables the service, as Archil's does, so no
+  later boot of that VM, or of a copy of it, runs systemd (vm#294).
+- **Exit 1 from `services get` does not prove the service is missing.**
+  Archil's client also exits 1 when it cannot reach the supervisor (vm#383).
+  A caller may give up a VM's root on `machine.ErrGuestInitMissing`, so only
+  the client's `service not found` may lead to it (`serviceMissing`).
 - **A command entered into systemd's namespaces stays in its nsenter's
   process group.** Archil's kill SIGKILLs the group (seen 2026-11-21: no
   trap ran, and nothing was left), and that is what ends a killed command

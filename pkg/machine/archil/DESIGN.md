@@ -78,9 +78,15 @@ nothing on the host, and the guest runs systemd (ADR 26-11-20-447):
   systemd's first boot perhaps not done, as any stop may find it: systemd commits the machine ID only
   once a first boot completes, so the next boot, of the VM or of a copy, is
   a first boot again and does what was left. Only Create registers, where
-  `services get` says there is none (exit 1; any other answer fails, rather
+  `services get` says there is none (exit 1; any other exit code fails, rather
   than risk a second systemd): Start installs and registers nothing, and
-  leaves a VM whose systemd is not launched within a minute stopped. No VM from before
+  leaves a VM whose systemd is not launched within a minute stopped. Once
+  that minute has passed, and before the stop, Start asks the supervisor for
+  the service. A caller that gave up sooner gets no such answer, since the
+  supervisor may not have read its services yet. If the supervisor
+  does not have it, Start's error wraps `machine.ErrGuestInitMissing`:
+  Archil lost the root and booted a blank one, or something in the guest
+  deleted the service. No VM from before
   this exists to migrate. The guest's root is made shared and
   systemd's mounts its slaves, so a disk Archil mounts after systemd starts
   reaches its units.
@@ -114,7 +120,11 @@ nothing on the host, and the guest runs systemd (ADR 26-11-20-447):
   and a detail is of its JSON type only as the supervisor answers a
   service it has, all of it JSON; otherwise `text/plain`. They run at once, each within `supervisorWait`. The
   health is `get`'s `state.status`: `active` ok, `activating` degraded,
-  anything else down, no service (exit 1) down, unreadable unknown.
+  anything else down, unreadable unknown. A service the supervisor does not
+  have is down with the reason `machine.ReasonInitMissing`. Archil's client
+  exits 1 both for a missing service and when it cannot reach the supervisor,
+  so `serviceMissing` also requires the client's `service not found`. Any
+  other exit 1 is unreadable.
 - **The guest's operations are Archil's process API** (`process.go`,
   `guest.go`), ported from Archil's MIT TypeScript SDK, since the protocol is
   not in its OpenAPI document: a WebSocket per process, stdin as binary

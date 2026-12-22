@@ -95,7 +95,7 @@ func (d *Driver) Report(ctx context.Context, inst machine.Instance) (machine.Rep
 		}
 	}
 	component := machine.Component{Kind: machine.ComponentGuestInit, Name: systemdService, Details: details}
-	component.Health, component.Summary = guestInitHealth(details[0], codes[0])
+	component.Health, component.Reason, component.Summary = guestInitHealth(details[0], codes[0])
 	return machine.Report{Components: []machine.Component{component}}, nil
 }
 
@@ -113,17 +113,27 @@ func isJSON(text string, lines bool) bool {
 	return true
 }
 
+// serviceMissing says whether state, what `services get` answered with exit
+// code code, is Archil's supervisor saying it has no such service. Archil's
+// client also exits 1 when it cannot reach the supervisor ("connect
+// management socket: ..."), which says nothing of the service, so the code
+// alone does not tell (both seen on Archil, 2026-12-22).
+func serviceMissing(state machine.Detail, code int) bool {
+	return code == 1 && strings.Contains(state.Text, "service not found")
+}
+
 // guestInitHealth reads the health of systemdService from the supervisor's
 // state (`services get`, exit code code): its JSON's state.status, active
 // ok, activating degraded, any other down, as Archil answers (seen
-// 2026-12-09); a service the supervisor does not have (exit 1) down; and a
-// state that could not be read unknown.
-func guestInitHealth(state machine.Detail, code int) (machine.Health, string) {
+// 2026-12-09); a service the supervisor does not have (serviceMissing) down,
+// with the reason machine.ReasonInitMissing; and a state that could not be
+// read unknown.
+func guestInitHealth(state machine.Detail, code int) (machine.Health, machine.Reason, string) {
 	switch {
-	case code == 1:
-		return machine.HealthDown, "Archil's supervisor has no service " + systemdService + ", so nothing runs systemd"
+	case serviceMissing(state, code):
+		return machine.HealthDown, machine.ReasonInitMissing, "Archil's supervisor has no service " + systemdService + ", so nothing runs systemd"
 	case state.Error != "":
-		return machine.HealthUnknown, "Archil's supervisor's state of " + systemdService + " could not be read: " + state.Error
+		return machine.HealthUnknown, "", "Archil's supervisor's state of " + systemdService + " could not be read: " + state.Error
 	}
 	var got struct {
 		Enabled *bool `json:"enabled"`
@@ -133,7 +143,7 @@ func guestInitHealth(state machine.Detail, code int) (machine.Health, string) {
 		} `json:"state"`
 	}
 	if err := json.Unmarshal([]byte(state.Text), &got); err != nil || got.State.Status == "" {
-		return machine.HealthUnknown, "Archil's supervisor's state of " + systemdService + " has no status"
+		return machine.HealthUnknown, "", "Archil's supervisor's state of " + systemdService + " has no status"
 	}
 	summary := "systemd's service is " + got.State.Status
 	if got.Enabled != nil && !*got.Enabled {
@@ -144,11 +154,11 @@ func guestInitHealth(state machine.Detail, code int) (machine.Health, string) {
 	}
 	switch got.State.Status {
 	case "active":
-		return machine.HealthOK, summary
+		return machine.HealthOK, "", summary
 	case "activating":
-		return machine.HealthDegraded, summary
+		return machine.HealthDegraded, "", summary
 	default:
-		return machine.HealthDown, summary
+		return machine.HealthDown, "", summary
 	}
 }
 

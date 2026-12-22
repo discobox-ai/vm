@@ -2598,7 +2598,8 @@ func redactURL(u string, cred *machine.Credential) string {
 
 // checkReport fails t unless every component of report the driver named
 // driver gave has a kind, the seam's or one of the driver's own
-// (driver.<kind>), and a health the seam names.
+// (driver.<kind>), a health the seam names, and a reason the seam names or
+// none.
 func checkReport(t *testing.T, driver string, report machine.Report, of string) {
 	t.Helper()
 	for _, c := range report.Components {
@@ -2607,6 +2608,9 @@ func checkReport(t *testing.T, driver string, report machine.Report, of string) 
 		}
 		if !c.Health.Known() {
 			t.Fatalf("report of %s: component %s %q of health %q", of, c.Kind, c.Name, c.Health)
+		}
+		if !c.Reason.Known() {
+			t.Fatalf("report of %s: component %s %q of reason %q", of, c.Kind, c.Name, c.Reason)
 		}
 	}
 }

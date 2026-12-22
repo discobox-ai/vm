@@ -95,6 +95,16 @@ var ErrPaused = errors.New("machine: the instance is paused; start it to resume 
 // stopped: the machine runs, and its guest needs a restart, or repair.
 var ErrGuestNotRunning = errors.New("machine: the guest's init is not running")
 
+// ErrGuestInitMissing reports a Driver.Boot or Start that failed because the
+// guest no longer has the service that runs its init. The driver registers
+// that service on the guest's root disk at Create and never removes it.
+// Either the provider lost the disk and booted a blank one, or something in
+// the guest deleted the service, so a caller checks which before it gives up
+// the root. Starting the VM again does not help. An init that has its service and exits is not this error. Only a
+// driver that registers such a service (archil) returns it. A running
+// instance's report says the same with ReasonInitMissing.
+var ErrGuestInitMissing = errors.New("machine: the guest has no service to run its init")
+
 // ErrUnreachable reports a guest operation that failed before its guest
 // answered anything, because the guest, or the provider that reaches it,
 // could not be reached. What it asked may not have run, or may have run in
@@ -1156,6 +1166,10 @@ type Component struct {
 	Name string `json:"name,omitempty"`
 	// Health is the component's health as the driver reads it.
 	Health Health `json:"health"`
+	// Reason is why the health is what it is, where the driver knows a
+	// cause that a caller acts on (ReasonInitMissing). It is empty for any
+	// other cause.
+	Reason Reason `json:"reason,omitempty"`
 	// Summary is one line for a person.
 	Summary string `json:"summary,omitempty"`
 	// Details are what a person needs to see why.
@@ -1191,6 +1205,18 @@ func (h Health) Known() bool {
 	}
 	return false
 }
+
+// Reason is a cause of a component's health that a caller can act on
+// without reading the summary.
+type Reason string
+
+// ReasonInitMissing is the reason of a ComponentGuestInit that is
+// HealthDown because the guest has no service to run its init. A Start of
+// the same guest fails with ErrGuestInitMissing.
+const ReasonInitMissing Reason = "init-missing"
+
+// Known reports whether r is a reason the machine package names, or empty.
+func (r Reason) Known() bool { return r == "" || r == ReasonInitMissing }
 
 // ReportDetailLimit is the most of a detail's text a Detail holds: its last
 // bytes.
