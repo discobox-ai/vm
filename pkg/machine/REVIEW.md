@@ -92,9 +92,11 @@
   reaper contract.** The pool does, and so does a region (boxd's,
   archil's, and daytona's `region`): a driver lists only its region's VMs, so a reaper that
   lists with another region, or none, never sees them and they are billed
-  forever. A new setting that narrows what `Instances` returns updates the
+  forever. A credential can narrow the listing as a setting does: a boxd `org`
+  key does not see a `member` key's machines. A new setting, or a new kind of
+  credential, that narrows what `Instances` returns updates the
   reaping paragraph of `pkg/engine/DESIGN.md` in the same change. A review
-  found the region added without it. Such a setting never defaults to
+  found the region added without it, and then the `org` key. Such a setting never defaults to
   something the provider can change or a credential may not read (boxd's
   org default region): a driver that followed it would list somewhere other
   than where it made its VMs. Make it required instead. A change proposed

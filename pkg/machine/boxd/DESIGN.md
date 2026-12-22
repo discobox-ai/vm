@@ -193,6 +193,28 @@ machines and snapshots (the root
   management (`ErrCannotIssue`). A shared machine's token is `org`-scoped,
   which has no `Whoami`, snapshots or egress fence, so a pool cannot run on
   one. A configured key is used as before, and the adapter never asked.
+- **The key's kind decides whether machines are private or shared** (ADR
+  26-12-22-440). boxd has `member` keys, which act as a person, and `org`
+  keys, which act for no one and reach only machines shared with the org.
+  `readKind` lists the org's secrets (`ListVars`). boxd answers a `member`
+  key, and refuses an `org` key `PermissionDenied`. The refusal counts only
+  when it came over gRPC, because gRPC reports a proxy's plain HTTP 403 as
+  `PermissionDenied` too. Any other error says
+  nothing about the kind, so the operation fails with it. A token whose
+  `scope_kind` claim disagrees with the listing is an error too. The kind is
+  kept for the credential it was read with. `Check` always reads it. `Create`
+  and the key operations read it when it is not known.
+  With an `org` key `Create` sets `CreateVm`'s `shared`, reads `GetVm`'s
+  `org` after a fresh create and after a restore, and destroys a machine boxd
+  does not report shared. If boxd hides a private machine from the key,
+  `Create` cannot destroy it and fails, naming the machine as possibly left.
+  Neither was seen on boxd, which shared every machine the `org` key made.
+  `CreateVm` and `CreateVmFromSnapshot` are made with the credential whose
+  kind was read, even if the key is replaced meanwhile. `Capabilities.Keys` is none, the key operations are
+  `ErrCannotIssue`, and `Capabilities.InMachine` is false. `Capabilities`
+  makes no calls, so it reports a `member` key's values until the kind is
+  read. Everything else is the same for both kinds: boxd let an `org` key
+  commit, pause, fence, and use networks (fra and nyc, 2026-12-22).
 - **An issued key is a `member` API key** named `dvm-<pool>--<name>`,
   fenced to the engine's key's org (boxd resolves an empty org to it), with
   boxd's expiry. It reaches all its maker's machines in that org: scope
@@ -219,8 +241,10 @@ machines and snapshots (the root
   `Instance.Egress` is `egress_allow`, nil for none. `SetEgress` uses
   the same write and read-back on the pool's existing machine ID. It
   changes only the allowlist.
-- **`Check` reads the org's machine limit and refuses host-bound secrets**
-  (ADR 26-11-15-274). The limit (`GetOrgMachineLimit`'s `max_vms`) counts
+- **`Check` reads the org's machine limit, and refuses a `member` key whose
+  machines a host-bound secret reaches** (ADR 26-11-15-274). boxd does not
+  let an `org` key list secrets, so with one `Check` passes without knowing
+  whether the org has such a secret (ADR 26-12-22-440 §5). The limit (`GetOrgMachineLimit`'s `max_vms`) counts
   every machine billed to the org, stopped and every member's, and boxd
   refuses a create past it, so it is `MaxMachines[linux]`, kept from the
   last `Check` and none before; `MaxRunning` is unset. A create boxd refuses

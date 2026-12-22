@@ -49,7 +49,7 @@ func (d *Driver) atLimit(ctx context.Context) (*boxdapi.GetOrgMachineLimitRespon
 }
 
 // reachingScopes are the scopes of a secret that reach a private machine of
-// the key's owner, which every machine of the driver's is: the org's "all"
+// the key's owner, which every machine a member key makes is: the org's "all"
 // ones and the owner's "private" ones (docs.boxd.sh/guides/env-secrets).
 // "shared" reaches the org's shared machines alone, and "unattached" and
 // "private-unattached" only a machine whose spec lists the secret, which the
@@ -59,20 +59,17 @@ func (d *Driver) atLimit(ctx context.Context) (*boxdapi.GetOrgMachineLimitRespon
 // fence open unseen, so the error says to set the scope explicitly.
 var reachingScopes = []string{"all", "private", ""}
 
-// hostBoundSecrets fails when a host-bound secret would reach the driver's
-// machines: boxd lets a machine reach its hosts whatever its egress
-// allowlist says, so the fence holds only without one. It lists the secrets
-// with no org, which boxd resolves as it does a create's, which names none
-// either: to the org a key or a machine's token is fenced to, and for a login
-// to its own scope. It names each secret, its scope, and its hosts; boxd
-// never returns a value. org names the org in the error, when known.
-func hostBoundSecrets(ctx context.Context, account boxdapi.BoxdApiClient, org string) error {
-	vars, err := account.ListVars(ctx, &boxdapi.ListVarsRequest{Kind: "secret"})
-	if err != nil {
-		return fmt.Errorf("boxd: list the secrets: %w", err)
-	}
+// hostBoundSecrets fails when one of a member key's secrets is host-bound and
+// would reach the driver's machines: boxd lets a machine reach its hosts
+// whatever its egress allowlist says, so the fence holds only without one.
+// The secrets are those readKind listed with no org, which boxd resolves as
+// it does a create's, which names none either: to the org a key or a
+// machine's token is fenced to, and for a login to its own scope. It names
+// each secret, its scope, and its hosts; boxd never returns a value. org
+// names the org in the error, when known.
+func hostBoundSecrets(vars []*boxdapi.VarItem, org string) error {
 	var found []string
-	for _, v := range vars.GetVars() {
+	for _, v := range vars {
 		if len(v.GetDomains()) == 0 || !slices.Contains(reachingScopes, v.GetScope()) {
 			continue
 		}
@@ -89,6 +86,6 @@ func hostBoundSecrets(ctx context.Context, account boxdapi.BoxdApiClient, org st
 	if org != "" {
 		where = "org " + org
 	}
-	return fmt.Errorf("boxd: host-bound secrets of %s reach every machine of this key's, and boxd lets a machine reach their hosts whatever its egress allowlist says: %s; move each to scope shared or unattached, or bind it to no hosts",
+	return fmt.Errorf("boxd: host-bound secrets of %s reach every machine of this member key's, and boxd lets a machine reach their hosts whatever its egress allowlist says: %s; move each to scope shared or unattached, or bind it to no hosts",
 		where, strings.Join(found, "; "))
 }

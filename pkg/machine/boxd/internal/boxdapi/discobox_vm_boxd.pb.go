@@ -108,6 +108,10 @@ type CreateVmRequest struct {
 	RestartPolicy string                 `protobuf:"bytes,7,opt,name=restart_policy,json=restartPolicy,proto3" json:"restart_policy,omitempty"` // "always" | "never"
 	Config        *VmConfig              `protobuf:"bytes,8,opt,name=config,proto3" json:"config,omitempty"`
 	Org           string                 `protobuf:"bytes,9,opt,name=org,proto3" json:"org,omitempty"`
+	// Shares the machine with the whole org, whose every member can then open a
+	// shell on it. False is private to the creator, but an org key's machine is
+	// shared either way (fra and nyc, 2026-12-22).
+	Shared bool `protobuf:"varint,10,opt,name=shared,proto3" json:"shared,omitempty"`
 	// Network tags: east-west reachability within the org. Empty = the org's
 	// implicit default network; naming one opts out of it.
 	Networks []string `protobuf:"bytes,11,rep,name=networks,proto3" json:"networks,omitempty"`
@@ -182,6 +186,13 @@ func (x *CreateVmRequest) GetOrg() string {
 		return x.Org
 	}
 	return ""
+}
+
+func (x *CreateVmRequest) GetShared() bool {
+	if x != nil {
+		return x.Shared
+	}
+	return false
 }
 
 func (x *CreateVmRequest) GetNetworks() []string {
@@ -1093,11 +1104,13 @@ type GetVmResponse struct {
 	ImageRef      string                 `protobuf:"bytes,3,opt,name=image_ref,json=imageRef,proto3" json:"image_ref,omitempty"`
 	Status        string                 `protobuf:"bytes,5,opt,name=status,proto3" json:"status,omitempty"`
 	RestartPolicy string                 `protobuf:"bytes,6,opt,name=restart_policy,json=restartPolicy,proto3" json:"restart_policy,omitempty"`
-	Vcpu          uint32                 `protobuf:"varint,15,opt,name=vcpu,proto3" json:"vcpu,omitempty"`
-	MemoryBytes   uint64                 `protobuf:"varint,16,opt,name=memory_bytes,json=memoryBytes,proto3" json:"memory_bytes,omitempty"`
-	CreatedAt     int64                  `protobuf:"varint,17,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"` // epoch seconds
-	Networks      []string               `protobuf:"bytes,25,rep,name=networks,proto3" json:"networks,omitempty"`
-	Isolated      bool                   `protobuf:"varint,26,opt,name=isolated,proto3" json:"isolated,omitempty"`
+	// The org the machine is shared with, by name; empty for a private one.
+	Org         string   `protobuf:"bytes,10,opt,name=org,proto3" json:"org,omitempty"`
+	Vcpu        uint32   `protobuf:"varint,15,opt,name=vcpu,proto3" json:"vcpu,omitempty"`
+	MemoryBytes uint64   `protobuf:"varint,16,opt,name=memory_bytes,json=memoryBytes,proto3" json:"memory_bytes,omitempty"`
+	CreatedAt   int64    `protobuf:"varint,17,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"` // epoch seconds
+	Networks    []string `protobuf:"bytes,25,rep,name=networks,proto3" json:"networks,omitempty"`
+	Isolated    bool     `protobuf:"varint,26,opt,name=isolated,proto3" json:"isolated,omitempty"`
 	// Egress allowlist. Empty = unrestricted; `["none"]` = nothing is
 	// reachable.
 	EgressAllow   []string `protobuf:"bytes,28,rep,name=egress_allow,json=egressAllow,proto3" json:"egress_allow,omitempty"`
@@ -1166,6 +1179,13 @@ func (x *GetVmResponse) GetStatus() string {
 func (x *GetVmResponse) GetRestartPolicy() string {
 	if x != nil {
 		return x.RestartPolicy
+	}
+	return ""
+}
+
+func (x *GetVmResponse) GetOrg() string {
+	if x != nil {
+		return x.Org
 	}
 	return ""
 }
@@ -3768,13 +3788,15 @@ const file_discobox_vm_boxd_proto_rawDesc = "" +
 	"\x04vcpu\x18\x01 \x01(\rR\x04vcpu\x12!\n" +
 	"\fmemory_bytes\x18\x02 \x01(\x04R\vmemoryBytes\x12\x1d\n" +
 	"\n" +
-	"disk_bytes\x18\x03 \x01(\x04R\tdiskBytes\"\xe2\x01\n" +
+	"disk_bytes\x18\x03 \x01(\x04R\tdiskBytes\"\xfa\x01\n" +
 	"\x0fCreateVmRequest\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1b\n" +
 	"\timage_ref\x18\x02 \x01(\tR\bimageRef\x12%\n" +
 	"\x0erestart_policy\x18\a \x01(\tR\rrestartPolicy\x12-\n" +
 	"\x06config\x18\b \x01(\v2\x15.boxd.api.v1.VmConfigR\x06config\x12\x10\n" +
-	"\x03org\x18\t \x01(\tR\x03org\x12\x1a\n" +
+	"\x03org\x18\t \x01(\tR\x03org\x12\x16\n" +
+	"\x06shared\x18\n" +
+	" \x01(\bR\x06shared\x12\x1a\n" +
 	"\bnetworks\x18\v \x03(\tR\bnetworks\x12\x1a\n" +
 	"\bisolated\x18\f \x01(\bR\bisolated\"\xba\x01\n" +
 	"\x10CreateVmResponse\x12\x13\n" +
@@ -3819,13 +3841,15 @@ const file_discobox_vm_boxd_proto_rawDesc = "" +
 	"\ftimeout_secs\x18\x02 \x01(\rR\vtimeoutSecs\"!\n" +
 	"\x1fSetAutoHibernateTimeoutResponse\"#\n" +
 	"\fGetVmRequest\x12\x13\n" +
-	"\x05vm_id\x18\x01 \x01(\tR\x04vmId\"\xc5\x02\n" +
+	"\x05vm_id\x18\x01 \x01(\tR\x04vmId\"\xd7\x02\n" +
 	"\rGetVmResponse\x12\x13\n" +
 	"\x05vm_id\x18\x01 \x01(\tR\x04vmId\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x1b\n" +
 	"\timage_ref\x18\x03 \x01(\tR\bimageRef\x12\x16\n" +
 	"\x06status\x18\x05 \x01(\tR\x06status\x12%\n" +
-	"\x0erestart_policy\x18\x06 \x01(\tR\rrestartPolicy\x12\x12\n" +
+	"\x0erestart_policy\x18\x06 \x01(\tR\rrestartPolicy\x12\x10\n" +
+	"\x03org\x18\n" +
+	" \x01(\tR\x03org\x12\x12\n" +
 	"\x04vcpu\x18\x0f \x01(\rR\x04vcpu\x12!\n" +
 	"\fmemory_bytes\x18\x10 \x01(\x04R\vmemoryBytes\x12\x1d\n" +
 	"\n" +
