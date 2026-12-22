@@ -56,6 +56,32 @@ type fakeAPI struct {
 	// snapshotOnDestroy makes DestroyVm find a ready snapshot of the
 	// machine's name, as a Commit's taken just before the destroy is.
 	snapshotOnDestroy atomic.Bool
+	// deletedGets and deletedLists are how many GetSnapshot and
+	// ListSnapshots reads after a DeleteSnapshot still find the snapshot.
+	// Whether boxd's do is not known.
+	deletedGets, deletedLists int
+	// deleted is the snapshot those reads find.
+	deleted *fakeSnapshot
+	// snapshotsUnseen is how many GetSnapshot reads to come answer NotFound
+	// for a snapshot that is there.
+	snapshotsUnseen int
+	// snapshotDeletesUnseen is how many DeleteSnapshots to come answer
+	// NotFound for a snapshot that is there, and keep it.
+	snapshotDeletesUnseen int
+	// snapshotOnDelete, when set, is there once the next DeleteSnapshot has
+	// answered, as one another Commit takes under the deleted one's name.
+	snapshotOnDelete *fakeSnapshot
+	// deletedElsewhere makes a DeleteSnapshot that deletes a snapshot answer
+	// NotFound, as when another caller deleted it just before.
+	deletedElsewhere bool
+	// snapshotDeletes counts the DeleteSnapshot calls.
+	snapshotDeletes int
+	// destroyedGets and destroyedLists are how many GetVm and ListVms reads
+	// after a DestroyVm still find the machine. Whether boxd's do is not
+	// known.
+	destroyedGets, destroyedLists int
+	// destroyed is the machine those reads find, as it was before.
+	destroyed *boxdapi.GetVmResponse
 	// proxyErr, when set, is SetProxyPort's answer.
 	proxyErr error
 	// restoreErr, when set, is CreateVmFromSnapshot's answer.
@@ -625,6 +651,10 @@ func (f *fakeAPI) GetVm(_ context.Context, req *boxdapi.GetVmRequest) (*boxdapi.
 	defer f.mu.Unlock()
 	f.called("GetVm")
 	v, err := f.vm(req.GetVmId())
+	if old := f.destroyed; err != nil && old != nil && f.destroyedGets > 0 && (old.GetName() == req.GetVmId() || old.GetVmId() == req.GetVmId()) {
+		f.destroyedGets--
+		return old, nil
+	}
 	if err != nil && f.snapshotIDRefused.Load() {
 		for _, snap := range f.snapshots {
 			if snap.id == req.GetVmId() {
@@ -693,6 +723,10 @@ func (f *fakeAPI) ListVms(ctx context.Context, _ *boxdapi.ListVmsRequest) (*boxd
 			out.Vms = append(out.Vms, f.info(v))
 		}
 	}
+	if f.destroyed != nil && f.destroyedLists > 0 {
+		f.destroyedLists--
+		out.Vms = append(out.Vms, f.destroyed)
+	}
 	return out, nil
 }
 
@@ -706,6 +740,7 @@ func (f *fakeAPI) DestroyVm(_ context.Context, req *boxdapi.DestroyVmRequest) (*
 	if err != nil {
 		return nil, err
 	}
+	f.destroyed = f.info(v)
 	f.halt(v)
 	// boxd finishes a pending snapshot of a machine it destroys: one taken
 	// of a machine then destroyed was ready a moment later (2026-11-15).
@@ -976,6 +1011,14 @@ func (f *fakeAPI) GetSnapshot(_ context.Context, req *boxdapi.GetSnapshotRequest
 	defer f.mu.Unlock()
 	f.called("GetSnapshot")
 	snap, err := f.snapshot(req.GetName())
+	if f.snapshotsUnseen > 0 {
+		f.snapshotsUnseen--
+		return nil, status.Errorf(codes.NotFound, "no snapshot %q", req.GetName())
+	}
+	if old := f.deleted; err != nil && old != nil && f.deletedGets > 0 && (old.name == req.GetName() || old.id == req.GetName()) {
+		f.deletedGets--
+		snap, err = old, nil
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -995,18 +1038,40 @@ func (f *fakeAPI) ListSnapshots(context.Context, *boxdapi.ListSnapshotsRequest) 
 			SnapshotId: snap.id, Name: snap.name, Version: 1, Status: snap.state(), Vcpu: snap.vcpu, MemoryBytes: snap.memory,
 		})
 	}
+	if snap := f.deleted; snap != nil && f.deletedLists > 0 {
+		f.deletedLists--
+		out.Snapshots = append(out.Snapshots, &boxdapi.SnapshotInfo{
+			SnapshotId: snap.id, Name: snap.name, Version: 1, Status: snap.state(), Vcpu: snap.vcpu, MemoryBytes: snap.memory,
+		})
+	}
 	return out, nil
 }
 
 func (f *fakeAPI) DeleteSnapshot(_ context.Context, req *boxdapi.DeleteSnapshotRequest) (*boxdapi.DeleteSnapshotResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.snapshotDeletes++
 	snap, err := f.snapshot(req.GetName())
 	if err != nil {
 		return nil, err
 	}
+	if f.snapshotDeletesUnseen > 0 {
+		f.snapshotDeletesUnseen--
+		return nil, status.Errorf(codes.NotFound, "no snapshot %q", req.GetName())
+	}
 	delete(f.snapshots, snap.name)
-	return &boxdapi.DeleteSnapshotResponse{}, os.RemoveAll(snap.dir)
+	f.deleted = snap
+	if f.snapshotOnDelete != nil {
+		f.snapshots[f.snapshotOnDelete.name] = f.snapshotOnDelete
+		f.snapshotOnDelete = nil
+	}
+	if err := os.RemoveAll(snap.dir); err != nil {
+		return nil, err
+	}
+	if f.deletedElsewhere {
+		return nil, status.Errorf(codes.NotFound, "no snapshot %q", req.GetName())
+	}
+	return &boxdapi.DeleteSnapshotResponse{}, nil
 }
 
 func (f *fakeAPI) Exec(stream grpc.BidiStreamingServer[boxdapi.ExecChunk, boxdapi.ExecChunk]) error {

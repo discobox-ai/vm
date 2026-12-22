@@ -965,6 +965,195 @@ func TestDestroyRemovesItsMachinesSnapshot(t *testing.T) {
 	}
 }
 
+// TestDestroyedCommittedVMIsNotFound checks that a committed VM is not found
+// once its Destroy has returned, though boxd's reads still find its snapshot
+// for a few reads after the delete, or do not find it just before.
+func TestDestroyedCommittedVMIsNotFound(t *testing.T) {
+	for _, tc := range []struct {
+		name                string
+		gets, lists, unseen int
+	}{
+		{name: "read by name after the delete", gets: 3},
+		{name: "listed after the delete", lists: 3},
+		{name: "not found before the delete", unseen: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, fake := fakeDriver(t, t.TempDir())
+			ctx := context.Background()
+			fake.mu.Lock()
+			fake.snapshots["dvm-default--base"] = &fakeSnapshot{id: "snap_base", name: "dvm-default--base", dir: t.TempDir()}
+			fake.mu.Unlock()
+			base, err := d.Instance(ctx, "base")
+			if err != nil {
+				t.Fatal(err)
+			}
+			fake.mu.Lock()
+			fake.deletedGets, fake.deletedLists, fake.snapshotsUnseen = tc.gets, tc.lists, tc.unseen
+			fake.mu.Unlock()
+			if err := d.Destroy(ctx, base); err != nil {
+				t.Fatal(err)
+			}
+			if found, err := d.Instance(ctx, "base"); !errors.Is(err, machine.ErrNotFound) {
+				t.Fatalf("a removed committed VM: found %+v, %v; want ErrNotFound", found, err)
+			}
+		})
+	}
+}
+
+// TestDestroyedMachineIsNotFound checks that a machine is not found once its
+// Destroy has returned, though boxd's reads still find it for a few reads
+// after DestroyVm answered.
+func TestDestroyedMachineIsNotFound(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		gets, lists int
+	}{
+		{name: "read by name", gets: 3},
+		{name: "listed", lists: 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, fake := fakeDriver(t, t.TempDir())
+			ctx := context.Background()
+			inst, err := d.Create(ctx, machine.InstanceSpec{Name: "build"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			fake.mu.Lock()
+			fake.destroyedGets, fake.destroyedLists = tc.gets, tc.lists
+			fake.mu.Unlock()
+			if err := d.Destroy(ctx, inst); err != nil {
+				t.Fatal(err)
+			}
+			if found, err := d.Instance(ctx, "build"); !errors.Is(err, machine.ErrNotFound) {
+				t.Fatalf("a removed VM: found %+v, %v; want ErrNotFound", found, err)
+			}
+		})
+	}
+}
+
+// committedBase puts a ready snapshot of the default pool's VM base in the
+// fake, and returns it as a VM.
+func committedBase(t *testing.T, d *Driver, fake *fakeAPI) machine.Instance {
+	t.Helper()
+	fake.mu.Lock()
+	fake.snapshots["dvm-default--base"] = &fakeSnapshot{id: "snap_base", name: "dvm-default--base", dir: t.TempDir()}
+	fake.mu.Unlock()
+	base, err := d.Instance(context.Background(), "base")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return base
+}
+
+// TestDestroyDeletesAgainWhatNotFoundLeft checks that a DeleteSnapshot
+// answered NotFound for a snapshot boxd still finds is made again.
+func TestDestroyDeletesAgainWhatNotFoundLeft(t *testing.T) {
+	d, fake := fakeDriver(t, t.TempDir())
+	base := committedBase(t, d, fake)
+	fake.mu.Lock()
+	fake.snapshotDeletesUnseen = 1
+	fake.mu.Unlock()
+	if err := d.Destroy(context.Background(), base); err != nil {
+		t.Fatal(err)
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if len(fake.snapshots) != 0 || fake.snapshotDeletes != 2 {
+		t.Fatalf("%d snapshots left after %d deletes, want none after 2", len(fake.snapshots), fake.snapshotDeletes)
+	}
+}
+
+// TestDestroyFailsWhileItsSnapshotIsFound checks that a Destroy whose
+// snapshot boxd goes on finding fails once its limit has passed, naming the
+// snapshot and its ID, and asks for the delete boxd answered only once.
+func TestDestroyFailsWhileItsSnapshotIsFound(t *testing.T) {
+	defer func(limit, every time.Duration) { goneLimit, goneEvery = limit, every }(goneLimit, goneEvery)
+	goneLimit, goneEvery = 200*time.Millisecond, 10*time.Millisecond
+	d, fake := fakeDriver(t, t.TempDir())
+	base := committedBase(t, d, fake)
+	fake.mu.Lock()
+	fake.deletedGets = 1 << 30
+	fake.mu.Unlock()
+	err := d.Destroy(context.Background(), base)
+	if err == nil || !strings.Contains(err.Error(), "snapshot dvm-default--base (snap_base)") {
+		t.Fatalf("a Destroy whose snapshot is still found = %v, want a failure naming it", err)
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if fake.snapshotDeletes != 1 {
+		t.Fatalf("the snapshot was deleted %d times, want once", fake.snapshotDeletes)
+	}
+}
+
+// TestDestroyLeavesANewSnapshotOfItsName checks that a snapshot taken under
+// the name of the one a Destroy deletes, just after the delete, is neither
+// waited for nor deleted: when boxd answers the delete, and when another
+// caller made it first, so boxd answers NotFound while a read still lists the
+// old snapshot and Destroy deletes again.
+func TestDestroyLeavesANewSnapshotOfItsName(t *testing.T) {
+	for _, elsewhere := range []bool{false, true} {
+		t.Run(fmt.Sprintf("deleted elsewhere %v", elsewhere), func(t *testing.T) {
+			d, fake := fakeDriver(t, t.TempDir())
+			base := committedBase(t, d, fake)
+			fake.mu.Lock()
+			fake.snapshotOnDelete = &fakeSnapshot{id: "snap_new", name: "dvm-default--base", dir: t.TempDir()}
+			fake.deletedElsewhere, fake.deletedLists = elsewhere, 1
+			fake.mu.Unlock()
+			if err := d.Destroy(context.Background(), base); err != nil {
+				t.Fatal(err)
+			}
+			got, err := d.Instance(context.Background(), "base")
+			if err != nil || got.ID != "snap_new" {
+				t.Fatalf("the VM committed under the removed one's name = %+v, %v; want snap_new", got, err)
+			}
+		})
+	}
+}
+
+// TestDestroyRemovesALeftMachineNotListed checks that removing a committed
+// VM also destroys the machine its Commit left when GetVm finds it and
+// ListVms does not.
+func TestDestroyRemovesALeftMachineNotListed(t *testing.T) {
+	d, fake := fakeDriver(t, t.TempDir())
+	ctx := context.Background()
+	if _, err := d.Create(ctx, machine.InstanceSpec{Name: "base"}); err != nil {
+		t.Fatal(err)
+	}
+	base := committedBase(t, d, fake)
+	fake.unlisted.Store(1)
+	if err := d.Destroy(ctx, base); err != nil {
+		t.Fatal(err)
+	}
+	if found, err := d.Instance(ctx, "base"); !errors.Is(err, machine.ErrNotFound) {
+		t.Fatalf("a removed committed VM: found %+v, %v; want ErrNotFound", found, err)
+	}
+}
+
+// TestDestroyOfAMachineKeepsACommitNotFoundAtFirst checks that destroying a
+// machine keeps the ready snapshot of its name though GetSnapshot answers
+// NotFound for it at first: taken for none, it would be deleted after as one
+// its Commit made meanwhile.
+func TestDestroyOfAMachineKeepsACommitNotFoundAtFirst(t *testing.T) {
+	d, fake := fakeDriver(t, t.TempDir())
+	ctx := context.Background()
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "base"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	committedBase(t, d, fake)
+	fake.mu.Lock()
+	fake.snapshotsUnseen = 1
+	fake.mu.Unlock()
+	if err := d.Destroy(ctx, inst); err != nil {
+		t.Fatal(err)
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if len(fake.snapshots) != 1 || len(fake.vms) != 0 {
+		t.Fatalf("snapshots kept: %d, machines left: %d; want 1 and 0", len(fake.snapshots), len(fake.vms))
+	}
+}
+
 // TestDestroyRemovesASnapshotTakenMeanwhile checks that a snapshot of the
 // machine's name that appears while Destroy destroys it, its Commit's, goes
 // too.

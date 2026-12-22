@@ -69,6 +69,13 @@ var (
 	appearEvery = 250 * time.Millisecond
 )
 
+// goneLimit bounds a Destroy's wait for boxd's reads to stop finding what it
+// deleted, and goneEvery is how often it reads again.
+var (
+	goneLimit = time.Minute
+	goneEvery = 250 * time.Millisecond
+)
+
 // waitEvery is how often a wait for a machine's state asks for it: a boot
 // is about a second (2026-11-16, nyc and fra), so a second's poll cost up
 // to one again.
@@ -834,13 +841,16 @@ func (d *Driver) Commit(ctx context.Context, inst machine.Instance) (machine.Ins
 // appears while the machine is destroyed is deleted after. A Commit racing
 // its own VM's Destroy fails, or, in the moment between its snapshot's
 // ready and the delete, reports a VM the Destroy has removed.
+//
+// Destroy returns once none of the reads Instance makes finds what it
+// removed (untilGone).
 func (d *Driver) Destroy(ctx context.Context, inst machine.Instance) error {
 	api, err := d.api.API(ctx)
 	if err != nil {
 		return err
 	}
 	name := d.machineName(inst.Name)
-	before, err := snapshotNamed(ctx, api, name)
+	before, err := d.snapshotFound(ctx, api, name)
 	if err != nil {
 		return err
 	}
@@ -849,42 +859,137 @@ func (d *Driver) Destroy(ctx context.Context, inst machine.Instance) error {
 		if err != nil {
 			return fmt.Errorf("boxd: list machines: %w", err)
 		}
+		var left []string
 		for _, vm := range listed.GetVms() {
-			if vm.GetName() != name {
-				continue
-			}
-			if _, err := api.DestroyVm(ctx, &boxdapi.DestroyVmRequest{VmId: vm.GetVmId()}); err != nil && !isNotFound(err) {
-				return fmt.Errorf("boxd: destroy %s: %w", name, err)
+			if vm.GetName() == name {
+				left = append(left, vm.GetVmId())
 			}
 		}
-		return deleteSnapshot(ctx, api, name)
+		// Instance would find a machine that only GetVm finds.
+		vm, err := machineNamed(ctx, api, name)
+		if err != nil {
+			return err
+		}
+		if vm != nil && !slices.Contains(left, vm.GetVmId()) {
+			left = append(left, vm.GetVmId())
+		}
+		for _, id := range left {
+			if err := removeMachine(ctx, api, name, id); err != nil {
+				return err
+			}
+		}
+		return d.deleteSnapshot(ctx, api, before)
 	}
 	finished := before.GetStatus() == "ready"
 	if before != nil && !finished {
-		if err := deleteSnapshot(ctx, api, name); err != nil {
+		if err := d.deleteSnapshot(ctx, api, before); err != nil {
 			return err
 		}
 	}
-	if _, err := api.DestroyVm(ctx, &boxdapi.DestroyVmRequest{VmId: inst.ID}); err != nil && !isNotFound(err) {
-		return fmt.Errorf("boxd: destroy %s: %w", name, err)
+	if err := removeMachine(ctx, api, name, inst.ID); err != nil {
+		return err
 	}
 	if finished {
 		return nil
 	}
-	after, err := snapshotNamed(ctx, api, name)
+	after, err := d.snapshotFound(ctx, api, name)
 	if err != nil || after == nil {
 		return err
 	}
-	return deleteSnapshot(ctx, api, name)
+	return d.deleteSnapshot(ctx, api, after)
 }
 
-// deleteSnapshot deletes the snapshot of a name; one already gone is not an
-// error.
-func deleteSnapshot(ctx context.Context, api boxdapi.BoxdApiClient, name string) error {
-	if _, err := api.DeleteSnapshot(ctx, &boxdapi.DeleteSnapshotRequest{Name: name}); err != nil && !isNotFound(err) {
-		return fmt.Errorf("boxd: delete snapshot %s: %w", name, err)
+// snapshotFound is boxd's snapshot of a name, whatever its status, as
+// snapshotNamed reads it, or else as ListSnapshots lists it: a Destroy that
+// took a wrong NotFound for no snapshot would leave a committed VM, or
+// delete a finished Commit's as its machine's.
+func (d *Driver) snapshotFound(ctx context.Context, api boxdapi.BoxdApiClient, name string) (*boxdapi.SnapshotInfo, error) {
+	snap, err := snapshotNamed(ctx, api, name)
+	if err != nil || snap != nil {
+		return snap, err
 	}
-	return nil
+	snaps, err := d.snapshots(ctx, api)
+	if err != nil {
+		return nil, err
+	}
+	for _, snap := range snaps {
+		if snap.GetName() == name {
+			return snap, nil
+		}
+	}
+	return nil, nil
+}
+
+// deleteSnapshot deletes a snapshot, and waits until neither GetSnapshot nor
+// ListSnapshots finds it; one already gone is not an error. It is deleted and
+// looked for by its ID, so that another taken under its name meanwhile is
+// neither deleted nor waited for.
+func (d *Driver) deleteSnapshot(ctx context.Context, api boxdapi.BoxdApiClient, snap *boxdapi.SnapshotInfo) error {
+	name, id := snap.GetName(), snap.GetSnapshotId()
+	return untilGone(ctx, fmt.Sprintf("snapshot %s (%s)", name, id), func(ctx context.Context) error {
+		_, err := api.DeleteSnapshot(ctx, &boxdapi.DeleteSnapshotRequest{Name: id})
+		return err
+	}, func(ctx context.Context) (bool, error) {
+		got, err := snapshotNamed(ctx, api, name)
+		if err != nil || got.GetSnapshotId() == id {
+			return true, err
+		}
+		snaps, err := d.snapshots(ctx, api)
+		return slices.ContainsFunc(snaps, func(s *boxdapi.SnapshotInfo) bool { return s.GetSnapshotId() == id }), err
+	})
+}
+
+// removeMachine destroys the machine of a name and ID, and waits until
+// neither GetVm nor ListVms finds it, or finds it destroying; one already
+// gone is not an error.
+func removeMachine(ctx context.Context, api boxdapi.BoxdApiClient, name, id string) error {
+	return untilGone(ctx, fmt.Sprintf("machine %s (%s)", name, id), func(ctx context.Context) error {
+		_, err := api.DestroyVm(ctx, &boxdapi.DestroyVmRequest{VmId: id})
+		return err
+	}, func(ctx context.Context) (bool, error) {
+		vm, err := machineNamed(ctx, api, name)
+		if err != nil || vm.GetVmId() == id {
+			return true, err
+		}
+		state, err := listedState(ctx, api, id)
+		return state != "" && state != "destroying", err
+	})
+}
+
+// untilGone removes something of boxd's, and returns once found no longer
+// finds it, or fails after goneLimit, naming it. boxd's answer to the removal
+// is not enough: a committed VM was once still found just after its Destroy
+// (nyc, 2026-12-22, vm#409), whether because a read lagged the delete or
+// because the delete was never made is not known. A removal answered
+// NotFound is made again while found still finds it, since boxd has answered
+// NotFound for a machine that was there; one answered OK is not.
+func untilGone(ctx context.Context, what string, remove func(context.Context) error, found func(context.Context) (bool, error)) error {
+	ctx, cancel := context.WithTimeout(ctx, goneLimit)
+	defer cancel()
+	for removed := false; ; {
+		if !removed {
+			err := remove(ctx)
+			if err != nil && !isNotFound(err) {
+				return fmt.Errorf("boxd: remove %s: %w", what, err)
+			}
+			removed = err == nil
+		}
+		there, err := found(ctx)
+		switch {
+		case err != nil:
+			return fmt.Errorf("boxd: %s may be left: %w", what, err)
+		case !there:
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			if !removed {
+				return fmt.Errorf("boxd: %s is left: boxd answers NotFound to its removal, and still finds it: %w", what, ctx.Err())
+			}
+			return fmt.Errorf("boxd: %s was removed, and boxd still finds it: %w", what, ctx.Err())
+		case <-time.After(goneEvery):
+		}
+	}
 }
 
 // waitSnapshot waits until a snapshot can be restored. One that is gone once

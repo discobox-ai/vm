@@ -127,6 +127,16 @@ type BoxdApiClient interface {
 	GetSnapshot(ctx context.Context, in *GetSnapshotRequest, opts ...grpc.CallOption) (*GetSnapshotResponse, error)
 	// Deletes a pending snapshot too, at once: GetSnapshot answered NOT_FOUND
 	// straight after, and still did seconds later (region fra, 2026-11-15).
+	// A committed VM removed with this call was once still found by a lookup
+	// of its name just after (region nyc, 2026-12-22, vm#409). Which read found
+	// it, and whether it was the snapshot, was not recorded, so the cause is
+	// not confirmed. It was not seen again: after each of 60 deletes (nyc,
+	// 2026-12-22), GetSnapshot and ListSnapshots, called for 2 seconds on 5
+	// connections, never found the snapshot.
+	// A snapshot's ID deletes it as its name does. An ID already deleted is
+	// NOT_FOUND, though its name has a new snapshot. A snapshot taken after the
+	// delete has a new ID, and one taken over an existing one keeps the ID and
+	// has the next version (nyc, 2026-12-22).
 	DeleteSnapshot(ctx context.Context, in *DeleteSnapshotRequest, opts ...grpc.CallOption) (*DeleteSnapshotResponse, error)
 	// Every snapshot in the caller's context, with no paging.
 	ListSnapshots(ctx context.Context, in *ListSnapshotsRequest, opts ...grpc.CallOption) (*ListSnapshotsResponse, error)
@@ -590,6 +600,16 @@ type BoxdApiServer interface {
 	GetSnapshot(context.Context, *GetSnapshotRequest) (*GetSnapshotResponse, error)
 	// Deletes a pending snapshot too, at once: GetSnapshot answered NOT_FOUND
 	// straight after, and still did seconds later (region fra, 2026-11-15).
+	// A committed VM removed with this call was once still found by a lookup
+	// of its name just after (region nyc, 2026-12-22, vm#409). Which read found
+	// it, and whether it was the snapshot, was not recorded, so the cause is
+	// not confirmed. It was not seen again: after each of 60 deletes (nyc,
+	// 2026-12-22), GetSnapshot and ListSnapshots, called for 2 seconds on 5
+	// connections, never found the snapshot.
+	// A snapshot's ID deletes it as its name does. An ID already deleted is
+	// NOT_FOUND, though its name has a new snapshot. A snapshot taken after the
+	// delete has a new ID, and one taken over an existing one keeps the ID and
+	// has the next version (nyc, 2026-12-22).
 	DeleteSnapshot(context.Context, *DeleteSnapshotRequest) (*DeleteSnapshotResponse, error)
 	// Every snapshot in the caller's context, with no paging.
 	ListSnapshots(context.Context, *ListSnapshotsRequest) (*ListSnapshotsResponse, error)
