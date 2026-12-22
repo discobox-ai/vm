@@ -425,8 +425,9 @@ type Config struct {
 	Base string
 	// Dir is where a driver whose provider is this host's disk (hcs, vz,
 	// fake) keeps its VMs and the media it downloads. Empty is DefaultDir().
-	// A driver whose provider is a service (boxd, docker) keeps nothing on
-	// the host and ignores it.
+	// A driver whose provider is a service (boxd, docker) writes nothing on
+	// the host itself, and ignores it. The token boxd exchanges its key for
+	// goes to Tokens.
 	Dir string
 	// ShimCommand starts the process that holds a running instance, for a
 	// driver whose machine dies with the process that booted it (vz) or
@@ -445,6 +446,12 @@ type Config struct {
 	// command line passes KeyFromEnv; nothing else reads the environment
 	// for a key.
 	Keys KeySource
+	// Tokens keeps the token a driver exchanges its key for (boxd), so
+	// processes that share a cache share one exchange. The key itself is
+	// never given to it. Nil keeps the token in the driver's memory alone.
+	// The command line passes a cache of files. A driver that sends its key
+	// as it is ignores Tokens.
+	Tokens TokenCache
 	// DriverConfig is the driver's own configuration: a JSON object whose
 	// fields its Definition describes (DefinitionOf) and its Validator
 	// checks, which no other driver shares. Empty is the driver's defaults.
