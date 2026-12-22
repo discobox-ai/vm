@@ -7,10 +7,21 @@
   Reading one as a kind would make a private machine shared with every member
   of the org, or skip the host-bound secret check for a `member` key. The
   first version of this check took a proxy's 403 for boxd's.
+- **What boxd says about a key is remembered for the token it judged, never
+  for the key's text.** Only the exchanged token itself is kept by the key's
+  text (`client.exchange`). That is safe because the token's kind is kept with
+  the token, so the two never disagree. An embedder
+  may hand the driver a stand-in, and the real key behind it can change while
+  the text stays the same. Remember nothing for a token the key source
+  answered. The kind was first
+  remembered by the text, so a `member` key that replaced an `org` key behind
+  a stand-in went on making machines shared with the whole org.
 - **A call that depends on the key's kind is made with the credential the kind
   was read for** (`withBearer`). The key may be replaced between two calls. A
   `member` key must not send `CreateVm` with `shared` because an `org` key was
-  in use a moment before.
+  in use a moment before. `withBearer` fixes only the text, which for a token
+  the key source answered may stand for another token on the next call, so
+  `Create` also reads that token's kind again after the create.
 
 - **An empty `org` on an API key or a machine's token is the org it is
   fenced to, never the personal scope.** boxd's credential fence resolves
@@ -25,7 +36,9 @@
   failed on a refused `GetOrgMachineLimit` would have broken every
   in-machine driver.)
 - **A NotFound for a machine the driver has just made, or is cleaning up
-  after, is not proof that it is gone.** boxd answered one to a call on a
+  after, is not proof that it is gone.** Nor is a listing without it, to a key
+  that replaced the one that made it: an `org` key finds no private machine,
+  and an undo that trusted it left one running and billed, named nowhere. boxd answered one to a call on a
   machine `CreateVm` had just made (region fra, 2026-11-15), so a create
   that counted it final, or a cleanup that counted a destroy's NotFound as
   done, left the machine running unseen with its default proxy open. Retry

@@ -331,12 +331,12 @@ func (c *client) secret(ctx context.Context) (string, error) {
 
 // credential is what a call is made with.
 type credential struct {
-	// id tells one credential from another: the key's secret, whatever token
-	// it is exchanged for, or an in-machine token itself, since the machine
-	// may have been shared, or made private, since the last was minted.
-	id string
 	// bearer is the token a call carries.
 	bearer string
+	// given is whether the key source answered the token itself. It may be
+	// a stand-in, whose real token an embedder swaps in on the way out, so
+	// the same text may be another token on the next call.
+	given bool
 }
 
 // credential is the credential for the next call. An API key (bxd_...) is exchanged for
@@ -346,17 +346,17 @@ type credential struct {
 func (c *client) credential(ctx context.Context) (credential, error) {
 	if c.vm != nil {
 		token, err := c.vm.get(ctx)
-		return credential{id: token, bearer: token}, err
+		return credential{bearer: token}, err
 	}
 	secret, err := c.secret(ctx)
 	if err != nil {
 		return credential{}, err
 	}
 	if !strings.HasPrefix(secret, apiKeyPrefix) {
-		return credential{id: secret, bearer: secret}, nil
+		return credential{bearer: secret, given: true}, nil
 	}
 	token, err := c.exchange(ctx, secret)
-	return credential{id: secret, bearer: token}, err
+	return credential{bearer: token}, err
 }
 
 // exchange is the JWT of an API key: the one kept for it, or a new one when
