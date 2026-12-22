@@ -131,9 +131,16 @@ var ErrUnreachable = errors.New("machine: the guest is not reachable yet")
 // the service refused every URL it had just signed for one (archil). What was
 // asked may not have been done, may have been done in part or whole, or may
 // still be running, so a caller asks again only what it can repeat, and never
-// reads it as the operation having failed. A failure to reach the service
-// with a call is otherwise its transport's own error (a net.Error), and any
-// other answer is never ErrUnavailable: the service answered.
+// reads it as the operation having failed.
+//
+// State and Attach also return it for a machine that its provider still
+// reports as starting or resuming when the driver stops waiting for it
+// (archil). The service did answer, but the machine may yet run, so a caller
+// never reads the error as the machine being stopped.
+//
+// A failure to reach the service with a call is otherwise its transport's own
+// error (a net.Error), and any other answer is never ErrUnavailable: the
+// service answered.
 var ErrUnavailable = errors.New("machine: the driver's service is unavailable")
 
 // ErrStale reports a running instance held by a process of another build
