@@ -589,10 +589,14 @@ tasks:
   # from a fresh VM of DISCO_VM_ARCHIL_IMAGE and of debian:sid (or
   # DISCO_VM_E2E_IMAGE's). Both make billable sandboxes and disks,
   # and remove them. A fresh VM fenced to nothing can't install systemd, so
-  # machinetest needs DISCO_VM_ARCHIL_IMAGE to name a base with systemd;
-  # internal/e2e's fenced VMs are copies of e2e-base, which has it.
+  # machinetest needs DISCO_VM_ARCHIL_IMAGE to name a base with systemd. Its
+  # fence probe runs bash, timeout, and getent in the guest, and asks https
+  # targets only where the guest has curl. Discobox's sandbox base,
+  # ghcr.io/discobox-ai/discobox-sandbox-base:v0.19.5, has them all;
+  # debian:sid has no systemd and no curl. internal/e2e's
+  # fenced VMs are copies of e2e-base, which has systemd.
   test:archil:
-    desc: Run the archil conformance suite and internal/e2e against Archil itself (needs ARCHIL_API_KEY, ARCHIL_REGION, and DISCO_VM_ARCHIL_IMAGE, a base with systemd)
+    desc: Run the archil conformance suite and internal/e2e against Archil itself (needs ARCHIL_API_KEY, ARCHIL_REGION, and DISCO_VM_ARCHIL_IMAGE, a base with systemd and curl such as ghcr.io/discobox-ai/discobox-sandbox-base:v0.19.5)
     deps:
       - mod:download
       - build
@@ -602,7 +606,7 @@ tasks:
       - sh: '[ -n "${ARCHIL_REGION}" ]'
         msg: set ARCHIL_REGION to the Archil region to run VMs in, such as aws-us-east-1
       - sh: '[ -n "${DISCO_VM_ARCHIL_IMAGE}" ]'
-        msg: set DISCO_VM_ARCHIL_IMAGE to a base with systemd, which the conformance suite's VM fenced to nothing can't install
+        msg: set DISCO_VM_ARCHIL_IMAGE to a base with systemd, bash, timeout, and getent, which the conformance suite's VM fenced to nothing can't install, and with curl, without which the suite leaves the fence on https untested, such as ghcr.io/discobox-ai/discobox-sandbox-base:v0.19.5
     env:
       DISCO_VM_TEST_BINARY: '{{.ROOT_DIR}}/{{.BINARY}}'
     cmds:
