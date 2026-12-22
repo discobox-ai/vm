@@ -191,6 +191,78 @@ func TestAPendingSandboxStoppedElsewhereIsWaitedFor(t *testing.T) {
 	}
 }
 
+// TestAPendingSandboxThatPausesReadsPausedAndStops: a sandbox that the driver
+// reads as pending, then pausing, then paused is paused to State and Attach. A
+// stop resumes it, halts its guest, and stops it. Archil pauses a sandbox only
+// once it runs, so the driver sees this when the sandbox ran only between two
+// of its reads.
+func TestAPendingSandboxThatPausesReadsPausedAndStops(t *testing.T) {
+	f := newFakeAPI(t, t.TempDir())
+	d := f.driver(t, "pauses", "debian:sid")
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "vm", Start: &machine.BootOptions{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.Destroy(context.Background(), inst) })
+	f.mu.Lock()
+	s := f.sandboxes[0]
+	f.mu.Unlock()
+	// pause plays the sandbox pending, then pausing, then paused. Each of the
+	// first two lasts longer than the driver waits between its reads.
+	pause := func() {
+		move := func(from, to string) bool {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			if s.status != from {
+				return false
+			}
+			s.status = to
+			return true
+		}
+		f.mu.Lock()
+		s.status = "pending"
+		f.mu.Unlock()
+		time.AfterFunc(1500*time.Millisecond, func() {
+			if move("pending", "pausing") {
+				time.AfterFunc(1500*time.Millisecond, func() { move("pausing", "paused") })
+			}
+		})
+	}
+	waitPaused := func() {
+		if _, err := d.api.waitFor(ctx, s.id, "paused"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	pause()
+	if got, err := d.State(ctx, inst); err != nil || got != machine.StatePaused {
+		t.Errorf("the state of a pending sandbox that pauses: %q, %v; want paused", got, err)
+	}
+	waitPaused()
+
+	pause()
+	if _, err := d.Attach(ctx, inst); !errors.Is(err, machine.ErrPaused) {
+		t.Errorf("an attach to a pending sandbox that pauses: %v; want ErrPaused", err)
+	}
+	waitPaused()
+
+	pause()
+	if err := (&engine.Engine{Driver: d, Pool: "pauses"}).Stop(ctx, inst, 10*time.Second); err != nil {
+		t.Fatalf("a stop of a pending sandbox that pauses: %v", err)
+	}
+	f.mu.Lock()
+	got := s.status
+	f.mu.Unlock()
+	if got != "stopped" {
+		t.Fatalf("the stop returned with the sandbox %s; want stopped", got)
+	}
+	if got, err := os.ReadFile(filepath.Join(s.root, fakeStops)); err != nil || string(got) != "halt\nstop\n" {
+		t.Fatalf("before the stop: %q, %v; want the guest halted, then stopped", got, err)
+	}
+}
+
 // TestAttachTakesItsWaitOffTheKill: the time Attach waits for a pending
 // sandbox comes off the machine's killLimit, so a stop is not held longer
 // than it was before Attach waited.
