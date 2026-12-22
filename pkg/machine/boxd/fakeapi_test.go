@@ -146,6 +146,9 @@ type fakeAPI struct {
 	// addr and tokenURL are where the API and its token exchange are
 	// served.
 	addr, tokenURL string
+	// tokens is the cache each driver of the fake shares, as processes on
+	// one host do. Nil gives each driver its own memory, as an embedder's.
+	tokens machine.TokenCache
 
 	// region is the region this API serves, and regions every region boxd
 	// has, as ListRegions answers them on the home endpoint.

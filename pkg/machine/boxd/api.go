@@ -1,12 +1,9 @@
 package boxd
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -48,8 +45,7 @@ var errNoCredentials = fmt.Errorf("boxd: no credentials: set %s to an API key fr
 // endpoint, where calls on machines and snapshots go. Construction touches
 // nothing, so `disco-vm info` can list the driver on a host with no account.
 type client struct {
-	addr     string
-	tokenURL string
+	addr string
 	// region is the boxd region ID the driver's machines and snapshots live
 	// in, which the configuration requires.
 	region string
@@ -65,20 +61,14 @@ type client struct {
 	creds    credentials.TransportCredentials
 	connect  func(context.Context, string) (net.Conn, error)
 	proxyErr error
-	// http makes the token exchange (machine.Config.HTTPTransport).
-	http *http.Client
+	// tokens exchanges an API key for the token calls carry.
+	tokens *tokens
 
 	dialMu sync.Mutex
 	// conns are the endpoints dialed, by address.
 	conns map[string]*grpc.ClientConn
 	// regional is the region's endpoint, once ListRegions has named it.
 	regional boxdapi.BoxdApiClient
-
-	mu sync.Mutex
-	// jwt is exchanged from the API key jwtFor, and lives until expires.
-	jwt     string
-	jwtFor  string
-	expires time.Time
 }
 
 // newClient is a client of the cluster conf names, calling it with
@@ -88,12 +78,11 @@ type client struct {
 // ALL_PROXY honored too.
 func newClient(conf Config, cfg machine.Config) *client {
 	c := &client{
-		addr:     conf.Addr,
-		tokenURL: conf.TokenURL,
-		region:   conf.Region,
-		keys:     cfg.Keys,
-		creds:    credentials.NewTLS(cfg.TLSConfig()),
-		http:     &http.Client{Transport: cfg.HTTPTransport()},
+		addr:   conf.Addr,
+		region: conf.Region,
+		keys:   cfg.Keys,
+		creds:  credentials.NewTLS(cfg.TLSConfig()),
+		tokens: newTokens(conf.TokenURL, &http.Client{Transport: cfg.HTTPTransport()}, cfg.Tokens),
 	}
 	if c.keys == nil && conf.InMachine {
 		c.vm = newVMToken(cfg)
@@ -230,67 +219,121 @@ func (c *client) dial(addr string) (boxdapi.BoxdApiClient, error) {
 	return boxdapi.NewBoxdApiClient(conn), nil
 }
 
-// authOptions have every call carry a JWT, exchanged from the API key and
+// authOptions have every call carry a token, exchanged from the API key and
 // renewed before it expires. They are interceptors, not per-RPC credentials,
 // whose errors gRPC flattens to a status: a key that is missing or refused
 // reaches the caller as errNoCredentials or machine.ErrUnauthorized, and so
 // does boxd's Unauthenticated answer to a call.
+//
+// A unary call that boxd refuses for a token another process saved is made
+// once more with a new one (ADR 26-12-21-618 §5). boxd did not authenticate
+// the first, so it did not run it. A stream is not made again: the caller may
+// have sent some of it. Nor is a call whose credential is pinned
+// (withCredential).
 func (c *client) authOptions() []grpc.DialOption {
 	return []grpc.DialOption{
 		grpc.WithChainUnaryInterceptor(func(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn, invoker grpc.UnaryInvoker, opts ...grpc.CallOption) error {
-			ctx, err := c.authorize(ctx)
+			started := time.Now()
+			cred, pinned, err := c.authorize(ctx, tokenWait)
 			if err != nil {
 				return err
 			}
-			return c.refused(invoker(ctx, method, req, reply, cc, opts...))
+			// What the first wait left is all the second has.
+			left := tokenWait - time.Since(started)
+			err = c.refused(cred, invoker(cred.on(ctx), method, req, reply, cc, opts...))
+			if pinned || !cred.saved || status.Code(err) != codes.Unauthenticated {
+				return err
+			}
+			if cred, err = c.credential(ctx, left); err != nil {
+				return err
+			}
+			return c.refused(cred, invoker(cred.on(ctx), method, req, reply, cc, opts...))
 		}),
 		grpc.WithChainStreamInterceptor(func(ctx context.Context, desc *grpc.StreamDesc, cc *grpc.ClientConn, method string, streamer grpc.Streamer, opts ...grpc.CallOption) (grpc.ClientStream, error) {
-			ctx, err := c.authorize(ctx)
+			cred, _, err := c.authorize(ctx, tokenWait)
 			if err != nil {
 				return nil, err
 			}
-			stream, err := streamer(ctx, desc, cc, method, opts...)
+			stream, err := streamer(cred.on(ctx), desc, cc, method, opts...)
 			if err != nil {
-				return nil, c.refused(err)
+				return nil, c.refused(cred, err)
 			}
-			return &refusedStream{ClientStream: stream, c: c}, nil
+			return &refusedStream{ClientStream: stream, c: c, cred: cred}, nil
 		}),
 	}
 }
 
-// bearerKey is the context key of withBearer's token.
-type bearerKey struct{}
-
-// withBearer has the calls made with ctx carry bearer, not the token of
-// whatever key the source answers when they are made.
-func withBearer(ctx context.Context, bearer string) context.Context {
-	return context.WithValue(ctx, bearerKey{}, bearer)
+// credential is what a call is made with, and where it came from.
+type credential struct {
+	// bearer is the token a call carries.
+	bearer string
+	// given is whether the key source answered the token itself. It may be
+	// a stand-in, whose real token an embedder swaps in on the way out, so
+	// the same text may be another token on the next call.
+	given bool
+	// entry is the cache entry of the API key the token was exchanged for,
+	// empty for a token given as the key and for an in-machine token.
+	entry string
+	// saved says that the token was read from the cache, where another
+	// process saved it.
+	saved bool
 }
 
-// authorize is ctx carrying the bearer of the key's JWT, or withBearer's.
-func (c *client) authorize(ctx context.Context) (context.Context, error) {
-	token, ok := ctx.Value(bearerKey{}).(string)
-	if !ok {
-		cred, err := c.credential(ctx)
-		if err != nil {
-			return nil, err
-		}
-		token = cred.bearer
+// on is ctx carrying the credential's bearer.
+func (cred credential) on(ctx context.Context) context.Context {
+	return metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+cred.bearer)
+}
+
+// pinnedKey is the context key of withCredential's credential.
+type pinnedKey struct{}
+
+// withCredential has the calls made with ctx carry cred, not the token of
+// whatever key the source answers when they are made. boxd refusing it fails
+// the call: another token may be of a key of the other kind.
+func withCredential(ctx context.Context, cred credential) context.Context {
+	return context.WithValue(ctx, pinnedKey{}, cred)
+}
+
+// credential is the credential for the next call. An API key (bxd_...) is
+// exchanged for a token that lives an hour, again whenever the key changes,
+// waiting at most wait for one; anything else is taken to be a token already.
+// With no key source and inMachine, it is the machine's in-machine token.
+func (c *client) credential(ctx context.Context, wait time.Duration) (credential, error) {
+	if c.vm != nil {
+		token, err := c.vm.get(ctx)
+		return credential{bearer: token}, err
 	}
-	return metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+token), nil
+	secret, err := c.secret(ctx)
+	if err != nil {
+		return credential{}, err
+	}
+	if !strings.HasPrefix(secret, apiKeyPrefix) {
+		return credential{bearer: secret, given: true}, nil
+	}
+	return c.tokens.get(ctx, secret, wait)
+}
+
+// authorize is the credential a call made with ctx carries: withCredential's,
+// which is pinned, or else the next call's.
+func (c *client) authorize(ctx context.Context, wait time.Duration) (cred credential, pinned bool, err error) {
+	if cred, pinned = ctx.Value(pinnedKey{}).(credential); pinned {
+		return cred, true, nil
+	}
+	cred, err = c.credential(ctx, wait)
+	return cred, false, err
 }
 
 // refused marks boxd's Unauthenticated answer as machine.ErrUnauthorized,
-// keeping its status, and drops the JWT it was sent with, so the next call
+// keeping its status, and drops the token it was sent with, so the next call
 // exchanges the key, or mints an in-machine token, again rather than resend
-// a JWT boxd no longer takes.
-func (c *client) refused(err error) error {
+// a token boxd no longer takes.
+func (c *client) refused(cred credential, err error) error {
 	if status.Code(err) != codes.Unauthenticated {
 		return err
 	}
-	c.mu.Lock()
-	c.jwt = ""
-	c.mu.Unlock()
+	if cred.entry != "" {
+		c.tokens.drop(cred)
+	}
 	if c.vm != nil {
 		c.vm.drop()
 	}
@@ -301,16 +344,17 @@ func (c *client) refused(err error) error {
 // on a message rather than at its start, is marked as a call's is.
 type refusedStream struct {
 	grpc.ClientStream
-	c *client
+	c    *client
+	cred credential
 }
 
-func (s *refusedStream) RecvMsg(m any) error { return s.c.refused(s.ClientStream.RecvMsg(m)) }
-func (s *refusedStream) SendMsg(m any) error { return s.c.refused(s.ClientStream.SendMsg(m)) }
-func (s *refusedStream) CloseSend() error    { return s.c.refused(s.ClientStream.CloseSend()) }
+func (s *refusedStream) RecvMsg(m any) error { return s.c.refused(s.cred, s.ClientStream.RecvMsg(m)) }
+func (s *refusedStream) SendMsg(m any) error { return s.c.refused(s.cred, s.ClientStream.SendMsg(m)) }
+func (s *refusedStream) CloseSend() error    { return s.c.refused(s.cred, s.ClientStream.CloseSend()) }
 
 func (s *refusedStream) Header() (metadata.MD, error) {
 	md, err := s.ClientStream.Header()
-	return md, s.c.refused(err)
+	return md, s.c.refused(s.cred, err)
 }
 
 // secret is the key's secret for the next call.
@@ -327,88 +371,6 @@ func (c *client) secret(ctx context.Context) (string, error) {
 		return "", errNoCredentials
 	}
 	return secret, nil
-}
-
-// credential is what a call is made with.
-type credential struct {
-	// bearer is the token a call carries.
-	bearer string
-	// given is whether the key source answered the token itself. It may be
-	// a stand-in, whose real token an embedder swaps in on the way out, so
-	// the same text may be another token on the next call.
-	given bool
-}
-
-// credential is the credential for the next call. An API key (bxd_...) is exchanged for
-// a JWT that lives an hour, again whenever the key changes; anything else is
-// taken to be a JWT already. With no key source and inMachine, it is the
-// machine's in-machine token.
-func (c *client) credential(ctx context.Context) (credential, error) {
-	if c.vm != nil {
-		token, err := c.vm.get(ctx)
-		return credential{bearer: token}, err
-	}
-	secret, err := c.secret(ctx)
-	if err != nil {
-		return credential{}, err
-	}
-	if !strings.HasPrefix(secret, apiKeyPrefix) {
-		return credential{bearer: secret, given: true}, nil
-	}
-	token, err := c.exchange(ctx, secret)
-	return credential{bearer: token}, err
-}
-
-// exchange is the JWT of an API key: the one kept for it, or a new one when
-// that has under five minutes left.
-func (c *client) exchange(ctx context.Context, secret string) (string, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.jwt != "" && c.jwtFor == secret && time.Until(c.expires) > 5*time.Minute {
-		return c.jwt, nil
-	}
-	body, err := json.Marshal(map[string]string{"api_key": secret})
-	if err != nil {
-		return "", err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.tokenURL, bytes.NewReader(body))
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	started := time.Now()
-	resp, err := c.http.Do(req)
-	machine.DebugCall(started, err, "boxd POST %s", c.tokenURL)
-	if err != nil {
-		return "", fmt.Errorf("boxd: exchange API key: %w", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		err := fmt.Errorf("boxd: exchange API key: %s: %s", resp.Status, bytes.TrimSpace(msg))
-		switch resp.StatusCode {
-		case http.StatusUnauthorized, http.StatusForbidden:
-			err = fmt.Errorf("%w: %w", err, machine.ErrUnauthorized)
-		case http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
-			// boxd's console, or its gateway, cannot serve the exchange for
-			// now (it answers 504 while it cannot reach the home region). A
-			// 500 or a 429 is boxd answering, and stays its own error.
-			err = fmt.Errorf("%w: %w", err, machine.ErrUnavailable)
-		}
-		return "", err
-	}
-	var out struct {
-		Token     string `json:"token"`
-		ExpiresAt int64  `json:"expires_at"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-		return "", fmt.Errorf("boxd: exchange API key: %w", err)
-	}
-	if out.Token == "" {
-		return "", errors.New("boxd: exchange API key: no token in the answer")
-	}
-	c.jwt, c.jwtFor, c.expires = out.Token, secret, time.Unix(out.ExpiresAt, 0)
-	return c.jwt, nil
 }
 
 // socksDialer honors a SOCKS5 ALL_PROXY (socks5:// or socks5h://), as curl

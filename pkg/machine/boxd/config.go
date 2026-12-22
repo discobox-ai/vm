@@ -74,7 +74,7 @@ func Definition() machine.Definition {
 			Key: "apiKey", Label: "API Key", Type: machine.ConfigSecret, Env: []string{APIKeyEnv, TokenEnv}, Placeholder: "bxd_...",
 			Description: "A boxd API key (bxd_...), from `boxd auth keys create`, which the driver exchanges for a token at tokenUrl; or a token, which it sends as it is. A member key makes machines private to its owner. An org key (`--kind org`) makes machines shared with the org. Every member of the org can open a shell on each of them, and reach each committed VM, which keeps what is on its disk after the machine is gone. The org must hold no host-bound secret (one with hosts) that reaches the machines, because boxd lets a machine reach such a secret's hosts whatever its egress allowlist says. For a member key those are secrets of scope all or private, and the owner's personal ones, and the check refuses the key while there is one. For an org key those are secrets of scope all or shared, and the check cannot see them. An org key makes no VM that reaches one VM alone, because it has not been shown on boxd that the limit holds with one. A pool keeps the kind of key it was made with: remove its VMs before changing to a key of the other kind.",
 			Sends: []machine.SecretSend{
-				// An API key goes only to the token exchange (client.exchange).
+				// An API key goes only to the token exchange (tokens.exchange).
 				{Prefix: apiKeyPrefix, Endpoint: "tokenUrl", Protocol: machine.SendHTTPS, Method: "POST", JSONField: "api_key"},
 				// A token is every call's bearer (client.authorize), at the
 				// home endpoint and the region's, which ListRegions names.

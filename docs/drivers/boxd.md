@@ -59,7 +59,9 @@ the `boxd` CLI and SDKs also use. The parts that matter here:
   `https://app.boxd.sh/api/v1/auth/token` for a JWT that lives an hour, or,
   on a machine that is not isolated, with `inMachine`, a JWT its metadata
   adapter mints
-  ([On a boxd machine](#on-a-boxd-machine)).
+  ([On a boxd machine](#on-a-boxd-machine)). boxd allows 30 exchanges in 60
+  seconds from one IP address
+  ([The exchanged token](#the-exchanged-token)).
 
 ## How the seam maps
 
@@ -90,8 +92,9 @@ shutdown hook in `/usr/lib/systemd/system-shutdown/disco-vm`; nothing reads
 either, and they do no harm. A VM committed from a fresh VM of boxd's default
 image has neither.
 
-Nothing is kept on the host: every name carries what disco-vm knows, and the
-API reports the rest, so any host with the account's key sees the same VMs.
+No fact about a VM is kept on the host: every name carries what disco-vm
+knows, and the API reports the rest, so any host with the account's key sees
+the same VMs.
 What disco-vm made before ADR 26-11-03-606 is not read (as ADR
 26-10-23-417): an image's snapshot, `dvm-<pool>--<64-digit ID>`, a tag's,
 with `--t-` in its name, and a snapshot named before pools
@@ -128,8 +131,8 @@ echo hello | ./disco-vm exec -i dev cat                 # stdin, piped
 Each VM is a machine named `dvm-default--<name>` in `boxd ls`, and each
 committed VM a snapshot of the same name in `boxd snap ls` (`--pool`
 names the pool). `rm` destroys the machine, or deletes a committed VM's
-snapshot; a VM created from it keeps running. disco-vm keeps nothing on the
-host, so every host with the account's key sees the same VMs. A fresh VM is
+snapshot; a VM created from it keeps running. disco-vm keeps no fact
+about a VM on the host, so every host with the account's key sees the same VMs. A fresh VM is
 made from the driver's base, `machine.Config.Base`, or boxd's default image
 when it has none (ADR 26-11-03-606): a caller never names the image at
 `create`, and a snapshot the account made by hand is not one disco-vm
@@ -228,6 +231,29 @@ host running the pool's machines with the key it issued. Nor whether
 boxd stops honoring the JWT an issued key was exchanged for (an hour's)
 once the key is revoked or expires: until that is shown, a holder who
 exchanged it may keep working for up to that hour, whatever the TTL.
+
+## The exchanged token
+
+boxd answers an API key with a JWT that lives an hour, and refuses more than
+30 exchanges in 60 seconds from one IP address with a 429. The driver saves
+the JWT in `machine.Config.Tokens`, which for the command line is a directory
+of files (ADR 26-12-21-618):
+
+- **Commands with one key and one root share the JWT.** It is renewed five
+  minutes before it expires. Commands started at the same time make one
+  exchange between them.
+- **A 429 is shared too.** No command exchanges the key again before the time
+  in `Retry-After`, or 60 seconds without one. A command that still has a JWT
+  uses it until it expires. A command with none waits, for at most 90 seconds,
+  and then fails with boxd's 429.
+- **A saved JWT that boxd refuses is replaced.** The driver exchanges the key
+  and makes the call once more.
+- **A JWT given in `BOXD_TOKEN` is not saved,** nor is an in-machine token. To
+  keep boxd's credentials off the disk, use one of them.
+
+A saved JWT is a live credential. Whether boxd still takes it after its API key
+is revoked is not known, so after revoking a key, delete
+`cache/cli/tokens` under the root as well.
 
 ## With an org key
 

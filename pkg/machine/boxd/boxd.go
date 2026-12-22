@@ -4,7 +4,7 @@
 //
 // boxd has no disk images to hand out, only machines and snapshots of them,
 // and keeps no labels on either, so the driver maps the seam's VMs (ADR
-// 26-11-03-606) onto their names and keeps nothing on the host (ADR
+// 26-11-03-606) onto their names and keeps no fact about them on the host (ADR
 // 26-10-23-417):
 //
 //   - A VM is a boxd machine named dvm-<pool>--<name>: fresh, made from
@@ -188,11 +188,7 @@ func (d *Driver) Check(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	cred, err := d.api.credential(ctx)
-	if err != nil {
-		return err
-	}
-	kind, secrets, err := d.readKind(ctx, cred)
+	_, kind, secrets, err := d.readCurrentKind(ctx)
 	if err != nil {
 		return err
 	}
@@ -292,7 +288,7 @@ func (d *Driver) Create(ctx context.Context, spec machine.InstanceSpec) (machine
 	// replaced meanwhile by one of the other kind does not make it. A
 	// stand-in token may still be another token by then, so the kind of a
 	// token the key source answered is read again below.
-	making := withBearer(ctx, cred.bearer)
+	making := withCredential(ctx, cred)
 	made := &maker{cred: cred, kind: kind}
 	// Which URLs a machine has depends on the kind, so they are checked by the
 	// kind of the key that makes this one, not by the last one read.
@@ -983,16 +979,26 @@ func syncDisks(ctx context.Context, api boxdapi.BoxdApiClient, vm string) error 
 // source answered may stand for another by now, so its kind is read again.
 // One of the same kind and another person's cannot be told apart, and a
 // machine it does not find is taken as gone. A nil by is the current key.
+//
+// The minute to destroy the machine as the current key starts once the driver
+// has a token for it, so a wait for one takes nothing from that minute (ADR
+// 26-12-21-618 §7). The maker's token is at hand, and waits for none.
 func (d *Driver) destroyVM(vm string, seen bool, by *maker) error {
+	asMaker, refused := by != nil && !by.cred.given, false
+	if !asMaker {
+		if err := d.awaitToken(); err != nil {
+			return fmt.Errorf("boxd: machine %s is left: %w", vm, err)
+		}
+	}
 	current, cancel := context.WithTimeout(context.Background(), appearLimit)
 	defer cancel()
 	api, err := d.api.API(current)
 	if err != nil {
 		return fmt.Errorf("boxd: machine %s is left: %w", vm, err)
 	}
-	ctx, asMaker, refused := current, by != nil && !by.cred.given, false
+	ctx := current
 	if asMaker {
-		ctx = withBearer(current, by.cred.bearer)
+		ctx = withCredential(current, by.cred)
 	}
 	for {
 		_, err := api.DestroyVm(ctx, &boxdapi.DestroyVmRequest{VmId: vm})
@@ -1000,7 +1006,13 @@ func (d *Driver) destroyVM(vm string, seen bool, by *maker) error {
 		case err == nil:
 			return nil
 		case asMaker && errors.Is(err, machine.ErrUnauthorized):
-			ctx, asMaker, refused = current, false, true
+			if err := d.awaitToken(); err != nil {
+				return fmt.Errorf("boxd: machine %s is left: %w", vm, err)
+			}
+			// Once at most: the call is the maker's no more.
+			renewed, stop := context.WithTimeout(context.Background(), appearLimit)
+			defer stop()
+			ctx, asMaker, refused = renewed, false, true
 			continue
 		case !isNotFound(err):
 			return fmt.Errorf("boxd: machine %s is left: destroy: %w", vm, err)
@@ -1015,7 +1027,7 @@ func (d *Driver) destroyVM(vm string, seen bool, by *maker) error {
 			return fmt.Errorf("boxd: machine %s may be left: boxd refuses the token that made it, and the current key does not find it", vm)
 		case state == "" && seen && by != nil && by.cred.given:
 			// The key source may have answered another token since.
-			now, err := d.api.credential(ctx)
+			now, err := d.api.credential(ctx, tokenWait)
 			if err == nil {
 				err = d.checkKind(ctx, now, by.kind)
 			}
@@ -1032,6 +1044,15 @@ func (d *Driver) destroyVM(vm string, seen bool, by *maker) error {
 		case <-time.After(appearEvery):
 		}
 	}
+}
+
+// awaitToken waits until the driver has a token for its current key, for at
+// most tokenWait.
+func (d *Driver) awaitToken() error {
+	ctx, cancel := context.WithTimeout(context.Background(), tokenWait)
+	defer cancel()
+	_, err := d.api.credential(ctx, tokenWait)
+	return err
 }
 
 // maker is the credential a machine was made with, and its kind then.

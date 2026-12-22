@@ -922,7 +922,7 @@ func fakeKeyed(t *testing.T, home *fakeAPI, pool string, keys machine.KeySource)
 // and through no proxy.
 func fakeIn(t *testing.T, home *fakeAPI, region, pool string, keys machine.KeySource) *Driver {
 	t.Helper()
-	c := &client{addr: home.addr, tokenURL: home.tokenURL, region: region, keys: keys, creds: insecure.NewCredentials(), http: http.DefaultClient}
+	c := &client{addr: home.addr, region: region, keys: keys, creds: insecure.NewCredentials(), tokens: newTokens(home.tokenURL, http.DefaultClient, home.tokens)}
 	t.Cleanup(func() {
 		c.dialMu.Lock()
 		defer c.dialMu.Unlock()
