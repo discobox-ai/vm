@@ -37,11 +37,10 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o <its own dir>/disco-vm ./cmd/d
   `discobox-access run --use <id> -- disco-vm ...`. Each run gets a sentinel
   that lives five minutes. A stand-in that starts `bxd_` is an API key,
   which the driver sends only in the JSON body of a POST to `tokenUrl`
-  (`app.boxd.sh`), so ask for `app.boxd.sh` too; and if the egress does
-  not swap a JSON body, every call stops at `exchange API key: 401`
-  (`discobox-access audit` shows the POST), and boxd cannot be driven from
-  the box (2026-11-12): don't retry, report boxd itself unverified (⬜ in
-  the proof table). A stand-in that is a token, not a `bxd_` key, goes as
+  (`app.boxd.sh`), so ask for `app.boxd.sh` too. The egress swaps it
+  there (2026-12-22). If it does not, every call stops at `exchange API
+  key: 401` (`discobox-access audit` shows the POST): don't retry, report
+  boxd itself unverified (⬜ in the proof table). A stand-in that is a token, not a `bxd_` key, goes as
   the gRPC bearer header instead, which a header swap covers; whether one
   can be asked for is unchecked. Spell commands as the use names them: `ps`, not
   its alias `ls`, and no `--debug`, or the judge may refuse the run.
@@ -50,6 +49,14 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o <its own dir>/disco-vm ./cmd/d
   makes only `dvm-*` machines gets a name refused unless the VM's name
   starts with `dvm-` too (`run dvm-dev`), although the machine is named
   `dvm-<pool>--...` either way.
+- Check the key's kind before a run that is meant to prove one: `disco-vm
+  info` reports `keys.mode` `none` and `inMachine` `false` for an `org` key.
+- boxd exchanges at most 30 API keys a minute from one address, and every CLI
+  command exchanges the key again. `internal/e2e` with `BOXD_API_KEY` fails
+  with 429s from a fast box. Exchange the key once (POST `{"api_key": ...}` to
+  `https://app.boxd.sh/api/v1/auth/token`), then run with that token as
+  `BOXD_TOKEN` and with `BOXD_API_KEY` unset. The token lives an hour. Keep it
+  in a file only you can read, outside the repository, and delete it after.
 - Isolate state: `export DISCO_VM_POOL=<a scratch pool, e.g. vtest>
   DISCO_VM_DRIVER=boxd BOXD_REGION=fra` (or `nyc`: the region is required). boxd keeps
   everything (ADR 26-10-23-417): a committed VM is a snapshot and a VM a
