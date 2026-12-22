@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"slices"
 	"syscall"
 	"text/tabwriter"
@@ -15,6 +16,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
+	"github.com/discobox-ai/vm/internal/tokenfile"
 	"github.com/discobox-ai/vm/internal/version"
 	"github.com/discobox-ai/vm/pkg/engine"
 	"github.com/discobox-ai/vm/pkg/machine"
@@ -42,6 +44,9 @@ type globals struct {
 	config string
 	// driverFlags are the flags of every driver's fields (addDriverFlags).
 	driverFlags []driverFlag
+	// tokens keeps, between commands, the token a driver exchanges its key
+	// for.
+	tokens machine.TokenCache
 	// opened is the engine a command opened.
 	opened *engine.Engine
 	// carried is the agents this disco-vm carries (Main), and agents what
@@ -50,7 +55,8 @@ type globals struct {
 	agents  map[machine.OS]string
 }
 
-// dir is where a driver on this host's disk keeps its state.
+// dir is where a driver on this host's disk keeps its state, and where the
+// command line keeps its own cache.
 func (g *globals) dir() string {
 	if g.root != "" {
 		return g.root
@@ -77,7 +83,12 @@ func (g *globals) newDriver(name, pool string) (machine.Driver, error) {
 		// command line refuses rather than drop the fence unseen.
 		return nil, fmt.Errorf("$%s is set, but a pool no longer has a host, and its VMs would be made with no fence to one: unset it", retiredPoolHostEnv)
 	}
-	return machine.New(name, machine.Config{Dir: g.dir(), Pool: pool, Base: os.Getenv(BaseEnv), Keys: machine.KeyFromEnv(name), DriverConfig: config})
+	if g.tokens == nil {
+		g.tokens = tokenfile.New(filepath.Join(g.dir(), "cache", "cli", "tokens"), func(err error) {
+			fmt.Fprintf(stderr, "disco-vm: warning: the provider's token is not kept for the next command: %v\n", err)
+		})
+	}
+	return machine.New(name, machine.Config{Dir: g.dir(), Pool: pool, Base: os.Getenv(BaseEnv), Keys: machine.KeyFromEnv(name), Tokens: g.tokens, DriverConfig: config})
 }
 
 // retiredPoolHostEnv named a pool's host, which the command line no
@@ -123,7 +134,7 @@ variables, and --driver-config keys are shown by --help=DRIVER, such as
 			machine.SetDebug(os.Stderr)
 		}
 	}
-	root.PersistentFlags().StringVar(&g.root, "root", "", "where a driver on this host's disk (hcs, vz, fake) keeps its VMs (default $"+machine.DirEnv+" or the per-OS data directory)")
+	root.PersistentFlags().StringVar(&g.root, "root", "", "where a driver on this host's disk (hcs, vz, fake) keeps its VMs, and where disco-vm keeps its cache, such as boxd's token for up to an hour (default $"+machine.DirEnv+" or the per-OS data directory)")
 	root.PersistentFlags().StringVar(&g.pool, "pool", envOr("DISCO_VM_POOL", machine.DefaultPool), "pool that scopes every VM and driver resource (also $DISCO_VM_POOL)")
 	root.PersistentFlags().StringVar(&g.driver, "driver", os.Getenv("DISCO_VM_DRIVER"), "hypervisor driver (default "+machine.DefaultName()+"; also $DISCO_VM_DRIVER)")
 	root.PersistentFlags().StringVar(&g.config, "driver-config", "", driverConfigUsage)
