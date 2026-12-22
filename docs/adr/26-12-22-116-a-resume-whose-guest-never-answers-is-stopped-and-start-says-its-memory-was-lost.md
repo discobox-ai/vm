@@ -121,8 +121,7 @@ paused.
 The hang is a fault in Daytona's service, so we report it. The driver never
 sends a report itself.
 
-- **Who.** Someone with access to the Daytona organization sends it. The
-  sponsor of vm#336 has a key for that organization.
+- **Who.** Someone the owner names sends it.
 - **What.** The report gives the region, the sandbox IDs, the UTC time of each
   resume, the calls that hung, the status Daytona reported, and the counts from
   Context. It asks whether a deaf sandbox can be detected through the API, and
@@ -159,7 +158,12 @@ through every resume. A driver that always loses memory therefore fails.
 
 **Against Daytona itself.** `TestConformance/pause-and-resume` passes 20 times
 in a row. The runs count resumes and deaf resumes separately, which gives the
-rate that Context lacks. If no resume goes deaf in those runs, a loop of pauses
+rate that Context lacks.
+
+These runs use the company's Daytona account. The owner agrees to that use
+before they start, and the implementing PR links to the agreement.
+
+If no resume goes deaf in those runs, a loop of pauses
 and resumes continues until one does, up to 200 resumes. The proof table in the
 root `DESIGN.md` records the counts. If no deaf resume was seen, it says that
 this outcome is proven only on the fake.
@@ -214,7 +218,8 @@ this outcome is proven only on the fake.
   without reading the error's text.
 - discobox freezes sleeping sandboxes on drivers that can pause. Before it
   uses the daytona driver, it should handle `ErrMemoryLost` by starting the
-  machine again as a new boot. That work belongs to discobox.
+  machine again as a new boot. discobox-ai/discobox#2362, which links the
+  daytona driver into discobox's pools, is where discobox does that.
 - When this is accepted, the status of ADR 26-11-21-438 notes that §4 here
   replaces part of its §6.
 
