@@ -141,8 +141,10 @@
   later boot of that VM, or of a copy of it, runs systemd (vm#294).
 - **Exit 1 from `services get` does not prove the service is missing.**
   Archil's client also exits 1 when it cannot reach the supervisor (vm#383).
-  A caller may give up a VM's root on `machine.ErrGuestInitMissing`, so only
-  the client's `service not found` may lead to it (`serviceMissing`).
+  `machine.ErrGuestInitMissing` tells a caller that the root does not boot as
+  it is, so only the client's `service not found` may lead to it
+  (`serviceMissing`). The error does not say that the root's data is gone. A
+  caller keeps the root for repair and does not discard it on this error.
 - **A command entered into systemd's namespaces stays in its nsenter's
   process group.** Archil's kill SIGKILLs the group (seen 2026-11-21: no
   trap ran, and nothing was left), and that is what ends a killed command

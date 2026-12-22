@@ -85,8 +85,8 @@ nothing on the host, and the guest runs systemd (ADR 26-11-20-447):
   the service. A caller that gave up sooner gets no such answer, since the
   supervisor may not have read its services yet. If the supervisor
   does not have it, Start's error wraps `machine.ErrGuestInitMissing`:
-  Archil lost the root and booted a blank one, or something in the guest
-  deleted the service. No VM from before
+  Archil lost the root and booted a blank one, something in the guest deleted
+  the service, or Create was cut short before it registered the service. No VM from before
   this exists to migrate. The guest's root is made shared and
   systemd's mounts its slaves, so a disk Archil mounts after systemd starts
   reaches its units.
@@ -121,7 +121,9 @@ nothing on the host, and the guest runs systemd (ADR 26-11-20-447):
   service it has, all of it JSON; otherwise `text/plain`. They run at once, each within `supervisorWait`. The
   health is `get`'s `state.status`: `active` ok, `activating` degraded,
   anything else down, unreadable unknown. A service the supervisor does not
-  have is down with the reason `machine.ReasonInitMissing`. Archil's client
+  have is down with the reason `machine.ReasonInitMissing`. A report read while
+  Create installs systemd says so too, since the sandbox runs and Create
+  registers the service last. Archil's client
   exits 1 both for a missing service and when it cannot reach the supervisor,
   so `serviceMissing` also requires the client's `service not found`. Any
   other exit 1 is unreadable.

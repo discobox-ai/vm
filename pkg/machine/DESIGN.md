@@ -43,10 +43,12 @@ where the process had started, never an exit status a command could have
 returned; it does not wrap `ErrNotRunning`, and served carries it as
 `guest-not-running`. Why is in the instance's report
 ([below](#a-driver-reports-an-instance-as-typed-components)). A Boot or
-Start that fails because the guest no longer has the service that runs its
-init returns `ErrGuestInitMissing` (`guest-init-missing`). Either the
-provider lost the root disk and booted a blank one, or something in the guest
-deleted the service. Another start does not help. Only archil returns it,
+Start that fails because the guest has no service that runs its
+init returns `ErrGuestInitMissing` (`guest-init-missing`). The provider
+lost the root disk and booted a blank one, something in the guest deleted the
+service, or Create was cut short before it registered the service. Another
+start does not help. The error does not say that the root's data is gone, so a
+caller keeps the root for repair and does not discard it. Only archil returns it,
 since only archil registers such a service. A running `Machine` is the
 guest's operations (`machine.Guest`: Exec with stdio,
 a user, environment, and directory; CopyTo and CopyFrom, as tar; Info;
@@ -534,7 +536,10 @@ stopped one's report. archil reports its systemd's service as a
 `guest-init`, and daytona the toolbox process that runs its systemd;
 served carries none. The one `Reason` is `ReasonInitMissing`
 (`init-missing`): a `guest-init` is `down` because the guest has no service
-to run its init, which a Start reports as `ErrGuestInitMissing`.
+to run its init when the report is read. The reason can be temporary on a
+healthy instance, while it is being created or started. Only
+`ErrGuestInitMissing` from a Boot or Start called after Create has succeeded
+is a settled answer.
 
 ## Every copy is cold, and a VM is made fast by what is in it
 
