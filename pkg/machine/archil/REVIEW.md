@@ -191,6 +191,11 @@
   a pause up, and a wait that named only `paused` held `Start` for its
   caller's 10 minutes (vm#387). A stop waits through `pauseEnded` before it
   decides whether to run `haltScript`, since the guest may be running again.
+- **`State` and `Attach` never answer that a `pending` sandbox is stopped.**
+  `Engine.Stop` reports success on that answer, and the sandbox then runs
+  (vm#362). Both read the sandbox through `settledSandbox`. When you change
+  what `State` answers, check every caller of `Engine.State`: `Start`,
+  `Remove`, and `Commit` each decide by it.
 - **A stop the driver waits on is bounded by `stopLimit`, not `waitLimit`.**
   A sandbox that took its stop and runs on held a create in "starting" for
   minutes (vm#295). A new wait for a stop the driver asked goes through

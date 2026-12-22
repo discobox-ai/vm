@@ -213,6 +213,24 @@ nothing on the host, and the guest runs systemd (ADR 26-11-20-447):
   the machine may still be running, with the status the watcher last read
   from Archil; the driver has no logger, and that error is how a sandbox
   stuck in a state shows.
+- **A pending sandbox is not a stopped one** (vm#362). Archil reports
+  `pending` while a start or a resume is under way. `State` and `Attach` read
+  a pending sandbox again until it runs, pauses, or stops, and then answer for
+  that status (`settledSandbox`). They wait up to `pendingLimit` (1 min). A
+  sandbox that by then neither runs, is paused, nor has stopped is
+  `machine.ErrUnavailable`. The driver used to
+  answer that a pending sandbox was not running. `Engine.Stop` takes that
+  answer as already stopped, so it reported success, and the sandbox went on
+  to run. `State` waits as well as `Attach` because the served client's
+  `Attach` goes by the server's `State`. `Attach` takes the time it waited off
+  the machine's `killLimit`, so a stop made in the driver's own process holds
+  its caller no longer than before. The served client's wait is added to its
+  stop, a minute at most. `Destroy` does not wait: it asks Archil to stop a
+  pending sandbox at once. `Engine.Remove` with force reads `State`, stops the
+  VM, and reads `State` again before it calls `Destroy`, so for a sandbox that
+  never leaves `pending` it reaches `Destroy` after about 3 minutes.
+  `Engine.Start` of a pending sandbox that goes on to run fails with "already
+  running", as it does for any VM that `State` reads as running.
 - **Power is Archil's.** Start resumes a sandbox Archil paused at its 24-hour
   limit, or that `Pause` paused: Archil's caller pause (`POST .../pause`),
   which snapshots its memory and processes and is waited out to `paused`
