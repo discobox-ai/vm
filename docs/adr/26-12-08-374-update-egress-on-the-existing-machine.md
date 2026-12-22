@@ -1,6 +1,6 @@
 # 26-12-08-374 — Update egress on the existing machine
 
-- **Status**: Accepted (its pool member and pool host parts withdrawn by vm#350, with the pool host design)
+- **Status**: Superseded by [26-12-17-180](26-12-17-180-an-instances-egress-is-open-or-reaches-one-instance-and-allowlists-networks-and-forwards-leave-the-seam.md) (its pool member and pool host parts were withdrawn before that by vm#350, with the pool host design)
 - **Date**: 2026-12-08
 - Accepted with #282
 

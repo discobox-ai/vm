@@ -5,7 +5,10 @@
   [26-11-11-215](26-11-11-215-a-driver-declares-and-validates-its-own-configuration-and-reads-no-environment-for-it.md);
   §5's kernel built in a stage of the guest image's build, and §9's libkrun
   CI job booting a runtime and a kernel built in the same run, superseded by
-  [26-12-15-101](26-12-15-101-ci-takes-the-krun-kernel-and-runtime-prebuilt-by-the-hash-of-their-inputs-and-only-main-publishes-them.md))
+  [26-12-15-101](26-12-15-101-ci-takes-the-krun-kernel-and-runtime-prebuilt-by-the-hash-of-their-inputs-and-only-main-publishes-them.md);
+  §7's `Forwards` and `none` egress rows,
+  superseded by
+  [26-12-17-180](26-12-17-180-an-instances-egress-is-open-or-reaches-one-instance-and-allowlists-networks-and-forwards-leave-the-seam.md))
 - **Date**: 2026-11-03
 
 Accepted by the owner by merging #40, 2026-11-03.

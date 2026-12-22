@@ -1,6 +1,9 @@
 # 26-12-03-271 — A daytona VM is a Daytona v2 Linux sandbox, a Firecracker VM, running systemd as archil's does
 
-- **Status**: Accepted (§7, the header token, and the deferred signed preview URLs superseded by [26-12-10-803](26-12-10-803-daytonas-service-urls-are-signed-preview-urls-that-last-an-hour.md); §5's copies as tar over a process the driver runs superseded by [26-12-10-283](26-12-10-283-copy-is-a-capability-and-the-core-copies-over-exec-for-a-driver-without-it.md))
+- **Status**: Accepted (§7, the header token, and the deferred signed preview URLs superseded by [26-12-10-803](26-12-10-803-daytonas-service-urls-are-signed-preview-urls-that-last-an-hour.md); §5's copies as tar over a process the driver runs superseded by [26-12-10-283](26-12-10-283-copy-is-a-capability-and-the-core-copies-over-exec-for-a-driver-without-it.md);
+  §6, the none and allow fence, and §7's pool URL,
+  superseded by
+  [26-12-17-180](26-12-17-180-an-instances-egress-is-open-or-reaches-one-instance-and-allowlists-networks-and-forwards-leave-the-seam.md))
 - **Date**: 2026-12-03
 - Accepted with #288
 

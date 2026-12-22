@@ -5,7 +5,10 @@
   selection order, and host relay; and 26-10-29-129 §1, the names `URL` and
   `PrivateURL`; §1's ingress with no credential of the driver's, §2's
   archil row, and §6's archil always giving ingress, superseded by
-  [26-11-17-311](26-11-17-311-a-driver-can-fence-a-machine-at-its-providers-edge-and-its-urls-answer-only-a-credential-it-mints-for-its-caller.md))
+  [26-11-17-311](26-11-17-311-a-driver-can-fence-a-machine-at-its-providers-edge-and-its-urls-answer-only-a-credential-it-mints-for-its-caller.md);
+  §1's audience of the pool URL, §2's pool column, §4, and §6's pool socket on hcs,
+  superseded by
+  [26-12-17-180](26-12-17-180-an-instances-egress-is-open-or-reaches-one-instance-and-allowlists-networks-and-forwards-leave-the-seam.md))
 - **Date**: 2026-11-14
 - **Supersedes in part**: 26-11-12-604 §1 and §2, their three scope names
   (internal, private, public), §2's reach table, and that a URL on the
