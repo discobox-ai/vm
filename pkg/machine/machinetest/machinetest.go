@@ -219,6 +219,11 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 		if len(caps.Install) > 0 && !caps.Commit {
 			t.Fatalf("the driver installs %v, and does not report Commit", caps.Install)
 		}
+		// The machine's own token is used only through the setting the
+		// definition declares.
+		if caps.InMachine && def.InMachine == nil {
+			t.Fatal("the driver reports InMachine, and its definition declares no in-machine auth")
+		}
 	})
 
 	suite := t

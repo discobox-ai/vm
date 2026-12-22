@@ -162,6 +162,7 @@ func (s *server) capabilities() machine.Capabilities {
 		// A kill on the client is the driver's, through the server, so the
 		// client's engine waits as long for it.
 		KillLimit: caps.KillLimit,
+		InMachine: caps.InMachine,
 	}
 	switch {
 	case caps.Bare == machine.BareAlways:
