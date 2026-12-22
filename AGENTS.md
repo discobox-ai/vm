@@ -50,6 +50,9 @@ share, their configuration, keys, and runs against the real provider, is in
   `machinetest` the conformance suite.
 - `pkg/guest`: the guest agent.
 - `internal/cli`: the command line. `internal/e2e`: the CLI lifecycle test.
+- `internal/tokenfile`: the command line's cache of the token a driver
+  exchanges its key for, in files only their user can open (ADR
+  26-12-21-618).
 - `internal/release`: what a release publishes beside its binaries (checksums,
   the stamped `install.sh` and `install.ps1`, the Homebrew formula), and
   `internal/cmd/disco-vm-release`, the repo-only tool that publishes it.
