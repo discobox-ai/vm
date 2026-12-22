@@ -23,6 +23,8 @@ vm#335 measured deaf sandboxes on Daytona on 2026-12-11. The results are in
 - A healthy toolbox answered within 2 seconds. A deaf one stayed silent for
   9 minutes in the longest watch.
 - Pausing and resuming a deaf sandbox did not bring it back, in 5 of 5 tries.
+  All 5 came from one run, and some of those sandboxes had gone deaf at a boot
+  and not at a resume. The notes record no try after a long pause.
 - A restart brought back 4 of 6 within 15 seconds. The other 2 were still deaf
   after 3 minutes.
 - Several sandboxes went deaf in the same second, so the cause may be a
@@ -72,9 +74,20 @@ All of these must be true before the driver gives up the guest's memory:
   name lookup, or any HTTP response is not silence.
 - After the wait, Daytona's API answers and reports the sandbox `running`.
 
-If any of these is false, `Start` behaves as it does today. A sandbox this call
-resumed is paused again with its memory kept. In particular, a caller that
-cancels, or whose own deadline passes, never costs a VM its memory.
+If any of these is false, the driver does not stop the sandbox. If this call
+resumed the sandbox and it still runs, `Start` pauses it again, as it does
+today, which keeps its memory.
+
+The daytona driver's `Start` therefore never stops a sandbox because its caller
+cancelled, or because the caller's own deadline passed. That promise covers this
+one method only. docker's `Start` stops a container it unpaused when the caller
+cancels before the agent answers. `Engine.Start` stops a VM it resumed, on every
+driver, when the caller cancels before the service file is written. This ADR
+does not change when those two stop a VM.
+
+A sandbox can also stop by itself after the resume, before `Start` returns. Its
+memory is already gone, so there is nothing to pause. When Daytona reports the
+resumed sandbox `stopped`, `Start` returns `ErrMemoryLost` (§3).
 
 `Start` of a VM that was already running does not change. If its toolbox is
 silent, `Start` fails and leaves the VM running.
@@ -82,27 +95,36 @@ silent, `Start` fails and leaves the VM running.
 ### 3. `machine.ErrMemoryLost` tells the caller
 
 `pkg/machine` gains an error value, `ErrMemoryLost`. It means that `Start`
-resumed a paused VM, could not use it, and stopped it. The guest's memory and
-processes are gone, the VM is stopped, and another `Start` boots it from its
-disk.
+resumed a paused VM and that the VM is now stopped, because `Start` stopped it
+or because it stopped by itself. The guest's memory and processes are gone, and
+another `Start` boots the VM from its disk.
 
-- **It is returned only after the stop is confirmed.** If the stop fails, the
-  error says that the VM may still be running, and does not wrap
-  `ErrMemoryLost`.
+- **It is returned only after the provider confirms that the VM is stopped.** If
+  the stop fails, the error says that the VM may still be running, and does not
+  wrap `ErrMemoryLost`.
+- **An error without it does not promise that the memory was kept.** A caller
+  that needs to know reads `Driver.State`. `paused` means that the memory was
+  kept. `stopped` means that it was lost. `running` means that the VM could not
+  be paused or stopped, and it may still stop later. If it does, the next
+  `Start` boots the VM and succeeds, and no `ErrMemoryLost` reports the loss,
+  because disco-vm keeps no record of the earlier call.
 - **Every driver uses it for this outcome.** docker's `Start` and
   `Engine.Start` return it in the two cases described in Context. Any other
-  driver whose `Start` resumes a VM and then stops it returns it too.
+  driver whose `Start` resumes a VM and then stops it returns it too. archil's
+  `Start` can do so, and ignores an error from that stop today. It has to check
+  the stop first.
 - **It crosses the wire.** `pkg/machine/errors.go` gives it a code, so a client
   of a served driver sees the same error. The code takes precedence over any
   other machine error in the same chain.
-- **The message is for a person.** It says that the VM resumed but did not
-  answer, that it was stopped, that its running processes were lost, and that
-  starting it again boots it. The daytona error also names the sandbox ID and
+- **The message is for a person.** It says that the VM resumed, why it
+  could not be used, that it is now stopped, that its running processes were
+  lost, and that starting it again boots it. The daytona error also names the sandbox ID and
   what Daytona reported, so that it can be passed on to Daytona.
 
 `Capabilities.Pause` stays a yes or no. Its comment, and the comment on
 `Driver.Start`, say that a resume either keeps every process or returns an
-error, and that `ErrMemoryLost` is the error when the processes are gone.
+error, that `ErrMemoryLost` means the processes are gone, and that any other
+error leaves the caller to read `Driver.State`.
 
 ### 4. `Engine.Stop` of a paused VM that is deaf ends with the VM stopped
 
@@ -113,8 +135,9 @@ is stopped but was not shut down in order. It already reports a VM that it had
 to force off as an error, for the same reason.
 
 ADR 26-11-21-438 §6 says that when the resume fails, the VM stays paused. That
-is replaced for `ErrMemoryLost` only. For every other error the VM still stays
-paused.
+is replaced. After `ErrMemoryLost` the VM is stopped. After any other error it is
+usually still paused, but it may be running or stopped, as §3 says.
+`Engine.Stop` then reads the state, and its error says which one it found.
 
 ### 5. A person reports the hang to Daytona, once
 
@@ -140,7 +163,9 @@ Tests cover:
 
 - a deaf resume, which returns `ErrMemoryLost`, leaves the VM stopped, and
   boots on the next `Start` with its disk intact;
-- each condition in §2 being false, which keeps the memory;
+- each condition in §2 being false while the sandbox runs, which pauses it again;
+- a sandbox that stops by itself after the resume, which returns
+  `ErrMemoryLost`;
 - a stop that fails, which does not return `ErrMemoryLost`;
 - `Engine.Stop` and `Engine.Remove` with force on a deaf paused VM;
 - the error crossing a served driver.
@@ -163,13 +188,26 @@ and resumes continues until one does, up to 200 resumes. The proof table in the
 root `DESIGN.md` records the counts. If no deaf resume was seen, it says that
 this outcome is proven only on the fake.
 
-The 20 runs and the loop use the company's Daytona account. The owner agrees to
-that use before they start, and the implementing PR links to the agreement.
+**A long pause is tried before the change ships.** A probe that calls Daytona's
+API directly takes a sandbox that went deaf at a resume, keeps it paused for at
+least an hour, and resumes it. If its toolbox then answers with its processes
+still running, §1 is wrong to discard the memory, and this ADR is revised before
+the code merges. If no deaf resume turns up to try this on, the implementing PR
+says so.
+
+The 20 runs, the loop, and the probe use the company's Daytona account. The
+owner agrees to that use before they start, and the implementing PR links to the
+agreement.
 
 ### Left to implementation, open
 
 - The name of the `machinetest` setting.
-- How the driver tells silence from the other failures in §2.
+- How the driver tells silence from the other failures in §2. Its `errDeaf`
+  can't be the only test, because a cancelled caller gets it too.
+- What `Engine.Start` returns when it could not read the state before it called
+  the driver, and so does not know that the VM was paused.
+- How `TestPause` in `internal/e2e` handles `ErrMemoryLost` against Daytona. It
+  requires two resumes to succeed, so a deaf resume fails it today.
 - The timeout of the live conformance run. It must be long enough for the
   driver's full repair of a deaf boot, which 5 minutes may not be.
 - How the report reaches Daytona. We found no documented address for one.
@@ -219,7 +257,8 @@ that use before they start, and the implementing PR links to the agreement.
   machine again as a new boot. discobox-ai/discobox#2362, which links the
   daytona driver into discobox's pools, is where discobox does that.
 - When this is accepted, the status of ADR 26-11-21-438 notes that §4 here
-  replaces part of its §6.
+  replaces part of its §6, and that §6 here lets a live run against Daytona
+  repeat the check in its §8 that a process survives a resume.
 
 ## Deferred
 
