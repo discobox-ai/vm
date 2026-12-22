@@ -44,6 +44,17 @@ func sharedMachines(fake *fakeAPI) (all, shared int) {
 	return all, shared
 }
 
+// forgetToken has d exchange its key again on its next call, as when the
+// token it holds is about to expire. boxd still takes that token.
+func forgetToken(d *Driver) {
+	t := d.api.tokens
+	t.mu.Lock()
+	name := t.heldName
+	t.held = machine.SavedToken{}
+	t.mu.Unlock()
+	t.cache.Update(name, func(machine.SavedToken) machine.SavedToken { return machine.SavedToken{} })
+}
+
 // TestConformanceFakeAPIOrgKey runs the conformance suite with an org key,
 // whose machines are all shared.
 func TestConformanceFakeAPIOrgKey(t *testing.T) {
@@ -250,9 +261,7 @@ func TestTheKindFollowsTheKeyBehindAStandIn(t *testing.T) {
 				}
 				fake.mu.Unlock()
 				if standIn == "API key" {
-					d.api.mu.Lock()
-					d.api.expires = time.Now()
-					d.api.mu.Unlock()
+					forgetToken(d)
 				}
 				create("after", replacement.ID, second)
 				if got := d.kind.last(); string(got) != second {
@@ -395,9 +404,7 @@ func TestAnUndoIsMadeAsTheMaker(t *testing.T) {
 			if tc.other {
 				current.Store(&org)
 			}
-			d.api.mu.Lock()
-			d.api.expires = time.Now()
-			d.api.mu.Unlock()
+			forgetToken(d)
 			err = d.destroyVM(inst.ID, !tc.unseen, by)
 			if tc.left != (err != nil && strings.Contains(err.Error(), "may be left") && strings.Contains(err.Error(), inst.ID)) || (!tc.left && err != nil) {
 				t.Errorf("the undo: %v, want left %v", err, tc.left)

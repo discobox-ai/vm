@@ -4,15 +4,18 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
+	"github.com/discobox-ai/vm/pkg/machine"
 	"github.com/discobox-ai/vm/pkg/machine/boxd/internal/boxdapi"
 )
 
@@ -60,9 +63,9 @@ func (k *kindCache) known() bool {
 // its token, or else read now. The kind of a token the key source answered
 // (credential.given) is always read, since its text says nothing of which
 // token boxd gets. The key may be replaced at any time, so a call that
-// depends on the kind is made with this credential (withBearer).
+// depends on the kind is made with this credential (withCredential).
 func (d *Driver) keyKind(ctx context.Context) (credential, keyKind, error) {
-	cred, err := d.api.credential(ctx)
+	cred, err := d.api.credential(ctx, tokenWait)
 	if err != nil {
 		return credential{}, "", err
 	}
@@ -72,8 +75,30 @@ func (d *Driver) keyKind(ctx context.Context) (credential, keyKind, error) {
 	if kind != "" && !cred.given && bearer == cred.bearer {
 		return cred, kind, nil
 	}
-	kind, _, err = d.readKind(ctx, cred)
+	cred, kind, _, err = d.readCurrentKind(ctx)
 	return cred, kind, err
+}
+
+// readCurrentKind is readKind for the driver's current credential, which it
+// returns. A token another process saved may be one boxd no longer takes, so
+// where boxd refuses it the kind is read once more, with a new token (ADR
+// 26-12-21-618 §5). readKind pins its credential, so the call itself is not
+// made again.
+func (d *Driver) readCurrentKind(ctx context.Context) (credential, keyKind, []*boxdapi.VarItem, error) {
+	started := time.Now()
+	cred, err := d.api.credential(ctx, tokenWait)
+	if err != nil {
+		return credential{}, "", nil, err
+	}
+	left := tokenWait - time.Since(started)
+	kind, secrets, err := d.readKind(ctx, cred)
+	if cred.saved && errors.Is(err, machine.ErrUnauthorized) {
+		if cred, err = d.api.credential(ctx, left); err != nil {
+			return credential{}, "", nil, err
+		}
+		kind, secrets, err = d.readKind(ctx, cred)
+	}
+	return cred, kind, secrets, err
 }
 
 // checkKind reads the kind of cred again, after a create made for a key of the
@@ -108,7 +133,7 @@ func (d *Driver) readKind(ctx context.Context, cred credential) (keyKind, []*box
 	// The call is made with this credential, even if the key is replaced
 	// meanwhile, so the answer is about the one it is kept for.
 	var header, trailer metadata.MD
-	vars, err := account.ListVars(withBearer(ctx, cred.bearer), &boxdapi.ListVarsRequest{Kind: "secret"},
+	vars, err := account.ListVars(withCredential(ctx, cred), &boxdapi.ListVarsRequest{Kind: "secret"},
 		grpc.Header(&header), grpc.Trailer(&trailer))
 	kind := kindMember
 	switch {
