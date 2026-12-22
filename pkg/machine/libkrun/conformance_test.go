@@ -126,17 +126,24 @@ func TestRelayEndsWhenTheTargetCloses(t *testing.T) {
 	target := start(machine.InstanceSpec{Name: "relay-target"})
 	m := start(machine.InstanceSpec{Name: "relay-eof", Egress: &machine.EgressTo{Instance: "relay-target"}})
 	var out bytes.Buffer
-	// Each connection to the service is a unit that writes and exits.
-	serve := []string{"systemd-run", "--unit=relay-hello", "--socket-property=ListenStream=vsock::7302", "--socket-property=Accept=yes", "-p", "StandardOutput=socket", "/bin/echo", "hello from the target"}
+	// Each connection to the service is a unit that writes and exits, which
+	// systemd starts of a template (Accept=yes): systemd-run makes none.
+	serve := []string{"/bin/sh", "-ec", `
+printf '[Socket]\nListenStream=vsock::7302\nAccept=yes\n' > /run/systemd/system/relay-hello.socket
+printf '[Service]\nExecStart=/bin/echo hello from the target\nStandardOutput=socket\n' > /run/systemd/system/relay-hello@.service
+systemctl daemon-reload
+systemctl start relay-hello.socket`}
 	if code, err := machine.Run(ctx, target, machine.ExecRequest{Argv: serve}, nil, &out, &out); err != nil || code != 0 {
 		t.Fatalf("serve in the target: exit %d, %v\n%s", code, err, out.String())
 	}
 	out.Reset()
-	script := `s=$(date +%s); sleep 10 | { /run/disco-vm/disco-vm dial-host 7303; echo "returned after $(( $(date +%s) - s ))s"; }`
+	// Well under the 10 seconds its input stays open, and enough for a slow
+	// host to start the service.
+	script := `s=$(date +%s); sleep 10 | { /run/disco-vm/disco-vm dial-host 7303; [ $(( $(date +%s) - s )) -lt 5 ] && echo "returned at once"; }`
 	if code, err := machine.Run(ctx, m, machine.ExecRequest{Argv: []string{"/bin/sh", "-c", script}}, nil, &out, &out); err != nil || code != 0 {
 		t.Fatalf("dial-host: exit %d, %v\n%s", code, err, out.String())
 	}
-	if got := out.String(); !strings.Contains(got, "hello from the target") || !strings.Contains(got, "returned after 0s") && !strings.Contains(got, "returned after 1s") {
+	if got := out.String(); !strings.Contains(got, "hello from the target") || !strings.Contains(got, "returned at once") {
 		t.Fatalf("the guest read %q, want the target's answer and EOF at once", got)
 	}
 }
