@@ -8,7 +8,9 @@ supervisor run in every guest (ADR 26-11-20-447).
 **Done means:**
 
 1. `machinetest.Run` passes against Archil itself: `TestConformance` with
-   `ARCHIL_API_KEY`, `ARCHIL_REGION`, and `DISCO_VM_ARCHIL_IMAGE` set, and
+   `ARCHIL_API_KEY`, `ARCHIL_REGION`, and `DISCO_VM_ARCHIL_IMAGE` set (to a
+   base with systemd and curl, such as
+   `ghcr.io/discobox-ai/discobox-sandbox-base:v0.19.5`), and
    against the fake API (`TestConformanceFakeAPI`) everywhere.
 2. `internal/e2e` passes with `DISCO_VM_DRIVER=archil` (`go tool task
    test:archil` runs both against Archil).

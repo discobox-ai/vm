@@ -75,7 +75,7 @@ no key; they are for a scheduled run where the key is held.
 | Task | Needs | Optional |
 |---|---|---|
 | `go tool task test:boxd` | `BOXD_API_KEY` (or `BOXD_TOKEN`), `BOXD_REGION` | `DISCO_VM_BOXD_FROM`, `DISCO_VM_E2E_IMAGE` |
-| `go tool task test:archil` | `ARCHIL_API_KEY`, `ARCHIL_REGION`, `DISCO_VM_ARCHIL_IMAGE` (a base with systemd) | `DISCO_VM_E2E_IMAGE` |
+| `go tool task test:archil` | `ARCHIL_API_KEY`, `ARCHIL_REGION`, `DISCO_VM_ARCHIL_IMAGE` (a base with systemd and curl, such as `ghcr.io/discobox-ai/discobox-sandbox-base:v0.19.5`) | `DISCO_VM_E2E_IMAGE` |
 | `go tool task test:daytona` | `DAYTONA_API_KEY`, `DAYTONA_REGION`, `DISCO_VM_BASE` (a base with systemd) | `DISCO_VM_E2E_IMAGE` |
 
 Each task checks what it needs before it runs, and its comment in

@@ -18,15 +18,22 @@ import (
 )
 
 // ImageEnv names the OCI image the conformance suite runs on Archil as the
-// driver's base (machine.Config.Base), such as debian:sid.
+// driver's base (machine.Config.Base). The image needs systemd, because a
+// fresh VM fenced to nothing can't install it, and debian:sid has none. It
+// needs bash, timeout, and getent, which the suite's fence probe runs. It
+// should have curl: without it the probe asks no https target, and the suite
+// passes with the fence on https untested.
 const ImageEnv = "DISCO_VM_ARCHIL_IMAGE"
+
+// exampleImage is an image the suite passes with.
+const exampleImage = "ghcr.io/discobox-ai/discobox-sandbox-base:v0.19.5"
 
 // TestConformance exercises root-backed VMs and retention of an
 // unrelated legacy disk on Archil. It needs APIKeyEnv, RegionEnv and ImageEnv.
 func TestConformance(t *testing.T) {
 	image := os.Getenv(ImageEnv)
 	if image == "" || os.Getenv(APIKeyEnv) == "" || os.Getenv(RegionEnv) == "" {
-		t.Skipf("set %s, %s (such as aws-us-east-1), and %s (an image, such as debian:sid) to run the conformance suite against Archil", APIKeyEnv, RegionEnv, ImageEnv)
+		t.Skipf("set %s, %s (such as aws-us-east-1), and %s (an image with systemd and curl, such as %s) to run the conformance suite against Archil", APIKeyEnv, RegionEnv, ImageEnv, exampleImage)
 	}
 	values := machine.ConfigFromEnv("archil")
 	config, err := machine.ConfigFromValues("archil", values)

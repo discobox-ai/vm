@@ -244,3 +244,9 @@
   that cell** (`DESIGN.md`). A dated run proves what ran then: say it ran the
   older code, or mark the new one ⬜. A review found a new row carrying the
   old path's runs as its own.
+- **A live conformance run updates every open cell it proves.** When a change
+  records a `TestConformance` run against a provider in `DESIGN.md`'s proof
+  table, check each ⬜ in that driver's column against the run's `-v` output,
+  not only the suite's own row. Name the commit the run was built from and the
+  subtests it skipped. A run on Archil on 2026-12-18 was recorded in one row,
+  and other rows went on saying the suite had not run there.
