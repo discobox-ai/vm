@@ -202,15 +202,28 @@ machines and snapshots (the root
   `PermissionDenied` too. Any other error says
   nothing about the kind, so the operation fails with it. A token whose
   `scope_kind` claim disagrees with the listing is an error too. The kind is
-  kept for the credential it was read with. `Check` always reads it. `Create`
-  and the key operations read it when it is not known.
+  kept for the token it was read with, never for the API key, because an
+  embedder may hand the driver a stand-in and replace the real key behind it.
+  `Check` always reads it. `Create` and the key operations read it when the
+  token has changed, which is about once an hour with an API key. They read
+  it every time when the key source answers a token instead of an API key,
+  because a stand-in token keeps its text when the real token changes.
   With an `org` key `Create` sets `CreateVm`'s `shared`, reads `GetVm`'s
   `org` after a fresh create and after a restore, and destroys a machine boxd
   does not report shared. If boxd hides a private machine from the key,
   `Create` cannot destroy it and fails, naming the machine as possibly left.
   Neither was seen on boxd, which shared every machine the `org` key made.
   `CreateVm` and `CreateVmFromSnapshot` are made with the credential whose
-  kind was read, even if the key is replaced meanwhile. `Capabilities.Keys` is none, the key operations are
+  kind was read, even if the key is replaced meanwhile. For a token the key
+  source answered, that credential may be a stand-in for another token by
+  then, so `Create` reads the kind again after the create, and fails if the
+  kind changed. A create that fails removes its machine with the token that
+  made it, or with the current key once boxd refuses that token. If the
+  machine may be left, the error names it. There is one exception: when a
+  stand-in token is replaced by another person's `member` token during a
+  create that fails, both have the same text and kind. The driver cannot tell
+  them apart, takes the machine it no longer finds as gone, and does not name
+  it. `Capabilities.Keys` is none, the key operations are
   `ErrCannotIssue`, and `Capabilities.InMachine` is false. `Capabilities`
   makes no calls, so it reports a `member` key's values until the kind is
   read. Everything else is the same for both kinds: boxd let an `org` key

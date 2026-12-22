@@ -127,6 +127,8 @@ type fakeAPI struct {
 	// NotFound, as boxd's SetAutoSuspendTimeout did for a machine CreateVm
 	// had just made (region fra, 2026-11-15). ListVms still lists it.
 	unseen atomic.Int32
+	// unlisted makes the next answers of ListVms list no machine.
+	unlisted atomic.Int32
 	// destroyErr, when set, is DestroyVm's answer, the machine kept.
 	destroyErr error
 	// destroyNotFound makes DestroyVm remove the machine and then answer
@@ -165,8 +167,12 @@ type fakeAPI struct {
 	// privateShown has every call but ListVms serve an org key a private
 	// machine it names (hidden).
 	privateShown atomic.Bool
+	// made is every machine made, those since destroyed too.
+	made []*fakeVM
 	// onVars, when set, is called as ListVars is answered.
 	onVars func()
+	// onGetVM, when set, is called as GetVm answers for a machine, under mu.
+	onGetVM func()
 }
 
 // callerOf is the ID of the key a call is made with, "" for the session.
@@ -438,6 +444,7 @@ func (f *fakeAPI) newVM(name string, vcpu uint32, memory uint64) *fakeVM {
 		v.named = []string{f.namedProxy}
 	}
 	f.vms[id] = v
+	f.made = append(f.made, v)
 	return v
 }
 
@@ -605,6 +612,9 @@ func (f *fakeAPI) GetVm(_ context.Context, req *boxdapi.GetVmRequest) (*boxdapi.
 	if err != nil {
 		return nil, err
 	}
+	if f.onGetVM != nil {
+		f.onGetVM()
+	}
 	info := f.info(v)
 	if v.lagging > 0 {
 		v.lagging--
@@ -637,6 +647,10 @@ func (f *fakeAPI) ListVms(ctx context.Context, _ *boxdapi.ListVmsRequest) (*boxd
 	defer f.mu.Unlock()
 	f.called("ListVms")
 	out := &boxdapi.ListVmsResponse{}
+	if f.unlisted.Load() > 0 {
+		f.unlisted.Add(-1)
+		return out, nil
+	}
 	for _, v := range f.vms {
 		// An org key reaches the org's shared machines alone.
 		if v.shared || !sharedOnly {

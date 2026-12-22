@@ -185,22 +185,234 @@ func TestAMachineIsMadeWithTheKeyWhoseKindWasRead(t *testing.T) {
 				}
 				return keys[first], nil
 			})
-			// The rest of the create is the second key's, and an org key
-			// does not find the member key's machine.
-			if _, err := d.Create(ctx, machine.InstanceSpec{Name: "dev", From: from}); (err != nil) != (first == "member") {
+			// The rest of the create is the second key's. An org key does not
+			// find the member key's machine, so the create is undone.
+			before := len(fake.made)
+			_, err := d.Create(ctx, machine.InstanceSpec{Name: "dev", From: from})
+			if (err != nil) != (first == "member") {
 				t.Errorf("%s replaced, restored %v: %v", first, restored, err)
 			}
 			fake.mu.Lock()
-			for _, v := range fake.vms {
-				if v.maker != keys[first].ID || v.shared != (first == "org") {
-					t.Errorf("%s replaced, restored %v: made by %s, shared %v", first, restored, v.maker, v.shared)
-				}
+			made := fake.made[before:]
+			if len(made) != 1 || made[0].maker != keys[first].ID || made[0].shared != (first == "org") {
+				t.Errorf("%s replaced, restored %v: made %+v, want one machine of the %s key's", first, restored, made, first)
 			}
-			if len(fake.vms) != 1 {
-				t.Errorf("%s replaced, restored %v: %d machines, want 1", first, restored, len(fake.vms))
+			if left := len(fake.vms); (left == 0) != (err != nil) {
+				t.Errorf("%s replaced, restored %v: %d machines left after %v", first, restored, left, err)
 			}
 			fake.mu.Unlock()
 		}
+	}
+}
+
+// TestTheKindFollowsTheKeyBehindAStandIn: an embedder may hand the driver a
+// stand-in, for an API key or for a token, and swap the real one in on the
+// way out. When the real one is replaced by one of the other kind behind the
+// same text, the next create is of the new kind: for an API key once its
+// token is exchanged again, and for a token at once.
+func TestTheKindFollowsTheKeyBehindAStandIn(t *testing.T) {
+	for _, standIn := range []string{"API key", "token"} {
+		for _, first := range []string{"org", "member"} {
+			t.Run(standIn+" of kind "+first, func(t *testing.T) {
+				_, fake := fakeDriver(t, t.TempDir())
+				second := map[string]string{"org": "member", "member": "org"}[first]
+				ctx := t.Context()
+				old, replacement := fakeKeyOfKind(fake, first), fakeKeyOfKind(fake, second)
+				text := old.Secret
+				if standIn == "token" {
+					text = "stand-in-token"
+					fake.mu.Lock()
+					fake.keys.jwts[text] = old.ID
+					fake.mu.Unlock()
+				}
+				d := fakeKeyed(t, fake, machine.DefaultPool, machine.StaticKey(machine.Key{Driver: "boxd", Secret: text}))
+				create := func(name, maker, kind string) {
+					t.Helper()
+					if _, err := d.Create(ctx, machine.InstanceSpec{Name: name}); err != nil {
+						t.Fatal(err)
+					}
+					fake.mu.Lock()
+					defer fake.mu.Unlock()
+					for _, v := range fake.vms {
+						if v.name == d.machineName(name) && (v.maker != maker || v.shared != (kind == "org")) {
+							t.Errorf("%s: made by %s, shared %v, want by the %s key %s", name, v.maker, v.shared, kind, maker)
+						}
+					}
+				}
+				create("before", old.ID, first)
+
+				fake.mu.Lock()
+				if standIn == "token" {
+					fake.keys.jwts[text] = replacement.ID
+				} else {
+					fake.keys.byID[old.ID].secret = "bxd_retired"
+					fake.keys.byID[replacement.ID].secret = text
+				}
+				fake.mu.Unlock()
+				if standIn == "API key" {
+					d.api.mu.Lock()
+					d.api.expires = time.Now()
+					d.api.mu.Unlock()
+				}
+				create("after", replacement.ID, second)
+				if got := d.kind.last(); string(got) != second {
+					t.Errorf("the key reads as %s, want %s", got, second)
+				}
+			})
+		}
+	}
+}
+
+// TestAStandInTokenReplacedDuringACreateUndoesIt: no pin tells which token
+// boxd gets for a stand-in token, so when the real one is replaced by one of
+// the other kind between the kind's reading and the create, the create fails
+// and removes the machine, fresh or restored.
+func TestAStandInTokenReplacedDuringACreateUndoesIt(t *testing.T) {
+	const text = "stand-in-token"
+	for _, first := range []string{"org", "member"} {
+		for _, restored := range []bool{false, true} {
+			_, fake := fakeDriver(t, t.TempDir())
+			ctx := t.Context()
+			second := map[string]string{"org": "member", "member": "org"}[first]
+			old, replacement := fakeKeyOfKind(fake, first), fakeKeyOfKind(fake, second)
+			var from *machine.Instance
+			if restored {
+				base, err := commitFresh(ctx, fakeKeyed(t, fake, machine.DefaultPool, machine.StaticKey(old)), "base")
+				if err != nil {
+					t.Fatal(err)
+				}
+				from = &base
+			}
+			behind := func(id string) {
+				fake.mu.Lock()
+				defer fake.mu.Unlock()
+				fake.keys.jwts[text] = id
+			}
+			behind(old.ID)
+			fake.onVars = func() { behind(replacement.ID) }
+			d := fakeKeyed(t, fake, machine.DefaultPool, machine.StaticKey(machine.Key{Driver: "boxd", Secret: text}))
+			_, err := d.Create(ctx, machine.InstanceSpec{Name: "dev", From: from})
+			if err == nil || !strings.Contains(err.Error(), "replaced") {
+				t.Errorf("%s replaced, restored %v: %v, want an error saying the key was replaced", first, restored, err)
+			}
+			if all, shared := sharedMachines(fake); all != 0 {
+				t.Errorf("%s replaced, restored %v: %d machines left, %d shared", first, restored, all, shared)
+			}
+		}
+	}
+}
+
+// TestAMachineTheNewKeyCannotSeeIsNotCalledGone: a member key replaced by an
+// org key once the machine is fenced cannot find the private machine, which is
+// no proof that it is gone. With an API key the create removes it with the
+// token that made it. With a stand-in token there is no such token any more,
+// so the error names the machine as possibly left.
+func TestAMachineTheNewKeyCannotSeeIsNotCalledGone(t *testing.T) {
+	defer func(limit time.Duration) { appearLimit = limit }(appearLimit)
+	appearLimit = time.Second
+	for _, standIn := range []bool{false, true} {
+		_, fake := fakeDriver(t, t.TempDir())
+		member, org := fakeKeyOfKind(fake, "member"), fakeKeyOfKind(fake, "org")
+		var current atomic.Pointer[machine.Key]
+		current.Store(&member)
+		// The fence is read back first, so boxd has shown the machine.
+		fake.onGetVM = func() { current.Store(&org) }
+		if standIn {
+			text := machine.Key{Driver: "boxd", Secret: "stand-in-token"}
+			current.Store(&text)
+			fake.keys.jwts[text.Secret] = member.ID
+			fake.onGetVM = func() { fake.keys.jwts[text.Secret] = org.ID }
+		}
+		d := fakeKeyed(t, fake, machine.DefaultPool, func(context.Context) (machine.Key, error) { return *current.Load(), nil })
+		_, err := d.Create(t.Context(), machine.InstanceSpec{Name: "dev", Egress: &machine.Egress{}})
+		if err == nil {
+			t.Fatalf("stand-in %v: the create passed", standIn)
+		}
+		all, _ := sharedMachines(fake)
+		if named := strings.Contains(err.Error(), "may be left"); named != standIn || (all != 0) != standIn {
+			t.Errorf("stand-in %v: %d machines left, named %v: %v", standIn, all, named, err)
+		}
+	}
+}
+
+// TestAnUndoIsMadeAsTheMaker: a machine is destroyed with the token that made
+// it, so a token renewed meanwhile changes nothing: a machine boxd has not
+// shown yet is waited for, and one that is gone is gone. Once boxd refuses
+// that token the current key destroys the machine, and when it does not find
+// it, the error names the machine as possibly left.
+func TestAnUndoIsMadeAsTheMaker(t *testing.T) {
+	for _, tc := range []struct {
+		name                         string
+		unseen, gone, refused, other bool
+		left                         bool
+	}{
+		{name: "renewed, not shown yet", unseen: true},
+		{name: "renewed, gone", gone: true},
+		{name: "maker refused", refused: true},
+		{name: "maker refused, replaced by an org key", refused: true, other: true, left: true},
+		{name: "replaced by an org key", other: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, fake := fakeDriver(t, t.TempDir())
+			ctx := t.Context()
+			var current atomic.Pointer[machine.Key]
+			member, org := fakeKeyOfKind(fake, "member"), fakeKeyOfKind(fake, "org")
+			current.Store(&member)
+			d := fakeKeyed(t, fake, machine.DefaultPool, func(context.Context) (machine.Key, error) { return *current.Load(), nil })
+			inst, err := d.Create(ctx, machine.InstanceSpec{Name: "dev"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			cred, kind, err := d.keyKind(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			by := &maker{cred: cred, kind: kind}
+			if tc.gone {
+				if err := d.destroyVM(inst.ID, true, by); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.unseen {
+				fake.unseen.Store(2)
+				fake.unlisted.Store(2)
+			}
+			if tc.refused {
+				fake.mu.Lock()
+				delete(fake.keys.jwts, cred.bearer)
+				fake.mu.Unlock()
+			}
+			if tc.other {
+				current.Store(&org)
+			}
+			d.api.mu.Lock()
+			d.api.expires = time.Now()
+			d.api.mu.Unlock()
+			err = d.destroyVM(inst.ID, !tc.unseen, by)
+			if tc.left != (err != nil && strings.Contains(err.Error(), "may be left") && strings.Contains(err.Error(), inst.ID)) || (!tc.left && err != nil) {
+				t.Errorf("the undo: %v, want left %v", err, tc.left)
+			}
+			if all, _ := sharedMachines(fake); (all != 0) != tc.left {
+				t.Errorf("%d machines left, want left %v", all, tc.left)
+			}
+		})
+	}
+}
+
+// TestTheKindIsReadOncePerToken: creates with the same exchanged token list
+// the secrets once.
+func TestTheKindIsReadOncePerToken(t *testing.T) {
+	_, fake := fakeDriver(t, t.TempDir())
+	var reads atomic.Int32
+	fake.onVars = func() { reads.Add(1) }
+	d := fakeKeyed(t, fake, machine.DefaultPool, machine.StaticKey(fakeKeyOfKind(fake, "org")))
+	for _, name := range []string{"one", "two"} {
+		if _, err := d.Create(t.Context(), machine.InstanceSpec{Name: name}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := reads.Load(); n != 1 {
+		t.Errorf("the secrets were listed %d times, want once", n)
 	}
 }
 

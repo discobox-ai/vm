@@ -29,11 +29,14 @@ const (
 	kindOrg keyKind = "org"
 )
 
-// kindCache is the kind of the credential it was last read with.
+// kindCache is the kind last read, and the token boxd judged it by. It is
+// kept for the token and not for the API key, which may be a stand-in: the
+// real key behind it can be replaced by one of the other kind, and only the
+// token it is exchanged for changes.
 type kindCache struct {
-	mu   sync.Mutex
-	id   string // the credential's (credential.id)
-	kind keyKind
+	mu     sync.Mutex
+	bearer string
+	kind   keyKind
 }
 
 // last is the kind last read, or kindMember when none has been.
@@ -47,7 +50,9 @@ func (k *kindCache) last() keyKind {
 }
 
 // keyKind is the driver's credential and its kind: the one remembered for
-// it, or else read now. The key may be replaced at any time, so a call that
+// its token, or else read now. The kind of a token the key source answered
+// (credential.given) is always read, since its text says nothing of which
+// token boxd gets. The key may be replaced at any time, so a call that
 // depends on the kind is made with this credential (withBearer).
 func (d *Driver) keyKind(ctx context.Context) (credential, keyKind, error) {
 	cred, err := d.api.credential(ctx)
@@ -55,13 +60,27 @@ func (d *Driver) keyKind(ctx context.Context) (credential, keyKind, error) {
 		return credential{}, "", err
 	}
 	d.kind.mu.Lock()
-	id, kind := d.kind.id, d.kind.kind
+	bearer, kind := d.kind.bearer, d.kind.kind
 	d.kind.mu.Unlock()
-	if kind != "" && id == cred.id {
+	if kind != "" && !cred.given && bearer == cred.bearer {
 		return cred, kind, nil
 	}
 	kind, _, err = d.readKind(ctx, cred)
 	return cred, kind, err
+}
+
+// checkKind reads the kind of cred again, after a create made for a key of the
+// given kind, and fails when it is another now: the machine may be shared
+// where it should be private, or private where it should be shared.
+func (d *Driver) checkKind(ctx context.Context, cred credential, kind keyKind) error {
+	now, _, err := d.readKind(ctx, cred)
+	if err != nil {
+		return err
+	}
+	if now != kind {
+		return fmt.Errorf("boxd: the key was replaced during the create: it was a key of kind %s, and is one of kind %s now", kind, now)
+	}
+	return nil
 }
 
 // readKind lists the org's secrets, and learns the credential's kind from
@@ -95,7 +114,7 @@ func (d *Driver) readKind(ctx context.Context, cred credential) (keyKind, []*box
 		return "", nil, fmt.Errorf("boxd: cannot tell the kind of this key: its token says %s, and boxd's answer to listing the secrets says %s", claim, kind)
 	}
 	d.kind.mu.Lock()
-	d.kind.id, d.kind.kind = cred.id, kind
+	d.kind.bearer, d.kind.kind = cred.bearer, kind
 	d.kind.mu.Unlock()
 	return kind, vars.GetVars(), nil
 }

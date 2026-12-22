@@ -286,8 +286,11 @@ func (d *Driver) Create(ctx context.Context, spec machine.InstanceSpec) (machine
 		return machine.Instance{}, err
 	}
 	// The machine is made with the credential whose kind was read, so a key
-	// replaced meanwhile by one of the other kind does not make it.
+	// replaced meanwhile by one of the other kind does not make it. A
+	// stand-in token may still be another token by then, so the kind of a
+	// token the key source answered is read again below.
 	making := withBearer(ctx, cred.bearer)
+	made := &maker{cred: cred, kind: kind}
 	api, err := d.api.API(ctx)
 	if err != nil {
 		return machine.Instance{}, err
@@ -380,6 +383,9 @@ func (d *Driver) Create(ctx context.Context, spec machine.InstanceSpec) (machine
 			return nil
 		})
 	}
+	if err == nil && cred.given {
+		err = d.checkKind(ctx, cred, kind)
+	}
 	if err == nil && kind == kindOrg {
 		// boxd shares an org key's machines, restored ones too (fra and nyc,
 		// 2026-12-22), but does not document it of a restore, which takes no
@@ -423,7 +429,7 @@ func (d *Driver) Create(ctx context.Context, spec machine.InstanceSpec) (machine
 		if kind == kindOrg && !fresh.seen && isNotFound(err) {
 			err = fmt.Errorf("%w (an org key finds only the org's shared machines, so boxd may have made this one private to a person)", err)
 		}
-		if undo := d.destroyVM(vm, fresh.seen); undo != nil {
+		if undo := d.destroyVM(vm, fresh.seen, made); undo != nil {
 			err = errors.Join(err, fmt.Errorf("boxd: undo the create of %s: %w", name, undo))
 		}
 		return machine.Instance{}, err
@@ -432,7 +438,7 @@ func (d *Driver) Create(ctx context.Context, spec machine.InstanceSpec) (machine
 	if err != nil {
 		if spec.Start != nil {
 			// A machine left running is not left behind unlisted.
-			if undo := d.destroyVM(vm, true); undo != nil {
+			if undo := d.destroyVM(vm, true, made); undo != nil {
 				err = errors.Join(err, fmt.Errorf("boxd: undo the create of %s: %w", name, undo))
 			}
 		}
@@ -441,7 +447,7 @@ func (d *Driver) Create(ctx context.Context, spec machine.InstanceSpec) (machine
 	inst := d.instance(info)
 	if restore && spec.Start != nil {
 		if _, err := d.Start(ctx, inst, *spec.Start); err != nil {
-			if undo := d.destroyVM(vm, true); undo != nil {
+			if undo := d.destroyVM(vm, true, made); undo != nil {
 				return machine.Instance{}, fmt.Errorf("boxd: VM %s did not start, and removing it failed, so it may still be there: %w", spec.Name, errors.Join(err, undo))
 			}
 			return machine.Instance{}, fmt.Errorf("boxd: VM %s did not start, so it was removed: %w", spec.Name, err)
@@ -837,7 +843,7 @@ func (d *Driver) Commit(ctx context.Context, inst machine.Instance) (machine.Ins
 	}
 	// The snapshot is the VM now. A machine left by a delete that fails is
 	// removed with it (Destroy).
-	_ = d.destroyVM(ref.ID, true)
+	_ = d.destroyVM(ref.ID, true, nil)
 	return d.committed(snap), nil
 }
 
@@ -988,18 +994,33 @@ func syncDisks(ctx context.Context, api boxdapi.BoxdApiClient, vm string) error 
 // made: a machine DestroyVm does not find is gone only once ListVms does not
 // list it either (or lists it destroying), and a machine no call has found yet
 // (seen false) is waited for until appearLimit.
-func (d *Driver) destroyVM(vm string, seen bool) error {
-	ctx, cancel := context.WithTimeout(context.Background(), appearLimit)
+//
+// Neither answer is proof to a key that replaced the one the machine was made
+// with, since an org key finds no private machine and a person's finds no
+// other person's. So a machine is destroyed as its maker, by, and by the
+// current key only once boxd takes the maker's token no more. A token the key
+// source answered may stand for another by now, so its kind is read again.
+// One of the same kind and another person's cannot be told apart, and a
+// machine it does not find is taken as gone. A nil by is the current key.
+func (d *Driver) destroyVM(vm string, seen bool, by *maker) error {
+	current, cancel := context.WithTimeout(context.Background(), appearLimit)
 	defer cancel()
-	api, err := d.api.API(ctx)
+	api, err := d.api.API(current)
 	if err != nil {
 		return fmt.Errorf("boxd: machine %s is left: %w", vm, err)
+	}
+	ctx, asMaker, refused := current, by != nil && !by.cred.given, false
+	if asMaker {
+		ctx = withBearer(current, by.cred.bearer)
 	}
 	for {
 		_, err := api.DestroyVm(ctx, &boxdapi.DestroyVmRequest{VmId: vm})
 		switch {
 		case err == nil:
 			return nil
+		case asMaker && errors.Is(err, machine.ErrUnauthorized):
+			ctx, asMaker, refused = current, false, true
+			continue
 		case !isNotFound(err):
 			return fmt.Errorf("boxd: machine %s is left: destroy: %w", vm, err)
 		}
@@ -1007,7 +1028,21 @@ func (d *Driver) destroyVM(vm string, seen bool) error {
 		switch {
 		case err != nil:
 			return fmt.Errorf("boxd: machine %s may be left: %w", vm, err)
-		case state == "destroying", state == "" && seen:
+		case state == "destroying":
+			return nil
+		case state == "" && seen && refused:
+			return fmt.Errorf("boxd: machine %s may be left: boxd refuses the token that made it, and the current key does not find it", vm)
+		case state == "" && seen && by != nil && by.cred.given:
+			// The key source may have answered another token since.
+			now, err := d.api.credential(ctx)
+			if err == nil {
+				err = d.checkKind(ctx, now, by.kind)
+			}
+			if err != nil {
+				return fmt.Errorf("boxd: machine %s may be left: the current key does not find it: %w", vm, err)
+			}
+			return nil
+		case state == "" && seen:
 			return nil
 		}
 		select {
@@ -1016,6 +1051,12 @@ func (d *Driver) destroyVM(vm string, seen bool) error {
 		case <-time.After(appearEvery):
 		}
 	}
+}
+
+// maker is the credential a machine was made with, and its kind then.
+type maker struct {
+	cred credential
+	kind keyKind
 }
 
 // listedState is the state ListVms lists a machine in, or "" for none.
