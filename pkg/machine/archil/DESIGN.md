@@ -325,7 +325,8 @@ nothing on the host, and the guest runs systemd (ADR 26-11-20-447):
     allows nothing where the target is gone. If the rewrite fails, Start stops
     a sandbox it started. It leaves one it resumed or found running, under the
     fence that sandbox had. It stops that one too if it had no fence, or if the
-    policy read back is not the one written (`errNotFenced`).
+    policy read back is not the one written (`errNotFenced`). If that stop
+    fails too, the error says that the VM may still be running without that fence.
   - **A labeled sandbox never boots open.** Archil sets a policy on a running
     sandbox alone, and a fork takes its labels before its policy. A `Create`
     cut short between them leaves a sandbox that names a target and is open.

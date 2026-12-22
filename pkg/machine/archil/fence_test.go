@@ -246,6 +246,29 @@ func TestAStartNeverRunsAnUnfencedForkOpen(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// Where Archil refuses the stop too, the error says it may be running.
+	f.hold(t, box.ID, egressPolicy{})
+	refuse(true)
+	refuseStop := func(on bool) {
+		f.mu.Lock()
+		f.refuseStop = on
+		f.mu.Unlock()
+	}
+	refuseStop(true)
+	_, refused = d.Start(ctx, box, machine.BootOptions{})
+	refuse(false)
+	refuseStop(false)
+	if refused == nil || !strings.Contains(refused.Error(), "may still be running") || !errors.Is(refused, errNotFenced) {
+		t.Fatalf("a running VM Archil neither fenced nor stopped: %v", refused)
+	}
+	if apiErr, ok := errors.AsType[*apiError](refused); !ok || apiErr.Status != http.StatusServiceUnavailable {
+		t.Fatalf("the error of the refused fence is lost: %v", refused)
+	}
+	if !strings.Contains(refused.Error(), "stop ") || !strings.Contains(refused.Error(), "sandbox is running") {
+		t.Fatalf("the error of the refused stop is lost: %v", refused)
+	}
+	f.hold(t, box.ID, *policy("elsewhere"))
+
 	if err := m.Pause(ctx); err != nil {
 		t.Fatal(err)
 	}

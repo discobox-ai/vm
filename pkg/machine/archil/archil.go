@@ -667,7 +667,9 @@ func (d *Driver) Start(ctx context.Context, inst machine.Instance, opts machine.
 			if started || errors.Is(err, errNotFenced) {
 				stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
 				defer cancel()
-				_ = d.stopAndWait(stopCtx, sb.ID)
+				if stopErr := d.stopAndWait(stopCtx, sb.ID); stopErr != nil {
+					return nil, fmt.Errorf("archil: %s could not be fenced to its target, and stopping it failed, so it may still be running, without that fence; stop it: %w", inst.Name, errors.Join(err, stopErr))
+				}
 			}
 			return nil, fmt.Errorf("archil: fence %s to its target: %w", inst.Name, err)
 		}
