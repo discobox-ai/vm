@@ -51,12 +51,15 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o <its own dir>/disco-vm ./cmd/d
   `dvm-<pool>--...` either way.
 - Check the key's kind before a run that is meant to prove one: `disco-vm
   info` reports `keys.mode` `none` and `inMachine` `false` for an `org` key.
-- boxd exchanges at most 30 API keys a minute from one address, and every CLI
-  command exchanges the key again. `internal/e2e` with `BOXD_API_KEY` fails
-  with 429s from a fast box. Exchange the key once (POST `{"api_key": ...}` to
-  `https://app.boxd.sh/api/v1/auth/token`), then run with that token as
-  `BOXD_TOKEN` and with `BOXD_API_KEY` unset. The token lives an hour. Keep it
-  in a file only you can read, outside the repository, and delete it after.
+- boxd exchanges at most 30 API keys a minute from one address. Commands that
+  share a root share one exchanged token, saved under `cache/cli/tokens` for up
+  to an hour, so use one `--root` for a whole run. The token is found by the
+  text of the key, so the key must stay the same too, as a placeholder in
+  `BOXD_API_KEY` does. If each command gets a stand-in of its own, run the
+  whole script under one `discobox-access run`. A new root or a new stand-in
+  for each command exchanges the key each time and gets 429s. Start with an
+  empty root after the real key behind a stand-in changes. The saved token
+  is a live credential. Delete the scratch root after the run.
 - Isolate state: `export DISCO_VM_POOL=<a scratch pool, e.g. vtest>
   DISCO_VM_DRIVER=boxd BOXD_REGION=fra` (or `nyc`: the region is required). boxd keeps
   everything (ADR 26-10-23-417): a committed VM is a snapshot and a VM a

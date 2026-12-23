@@ -1,10 +1,12 @@
 # 26-12-21-618 — The command line keeps a driver's exchanged token between commands, and an embedder's stays in memory
 
-- **Status**: Proposed (would supersede in part, since it has shipped:
+- **Status**: Accepted (supersedes in part, since it has shipped:
   [26-10-23-417](26-10-23-417-the-engine-is-stateless-and-a-driver-keeps-its-state-in-its-provider.md)'s
   "boxd and docker keep no file on the host", for the token boxd exchanges
   an API key for, and only when the command line runs the driver)
 - **Date**: 2026-12-21
+
+Accepted by merging #390, 2026-12-22.
 
 ## Context
 

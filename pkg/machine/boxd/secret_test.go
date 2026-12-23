@@ -17,6 +17,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
@@ -282,11 +283,14 @@ func TestAnExchangeTheGatewayCannotServeIsUnavailable(t *testing.T) {
 			home.tokenURL = tokens.URL + "/api/v1/auth/token"
 			home.regions = []*boxdapi.Region{{Id: "fra", ApiEndpoint: home.addr, Home: true, OrgState: "enabled"}}
 			d := fakeKeyed(t, home, machine.DefaultPool, machine.StaticKey(machine.Key{Driver: "boxd", Secret: "bxd_k"}))
-			_, err := d.Instance(t.Context(), "build")
+			// Shorter than a 429's retry time, which is then not waited for.
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			_, err := d.Instance(ctx, "build")
 			if err == nil || errors.Is(err, machine.ErrUnavailable) != tc.want {
 				t.Errorf("Instance: %v, want ErrUnavailable %v", err, tc.want)
 			}
-			_, err = d.Instances(t.Context())
+			_, err = d.Instances(ctx)
 			if err == nil || errors.Is(err, machine.ErrUnavailable) != tc.want {
 				t.Errorf("Instances: %v, want ErrUnavailable %v", err, tc.want)
 			}

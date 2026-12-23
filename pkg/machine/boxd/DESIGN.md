@@ -5,8 +5,8 @@ A committed VM is a snapshot, and the guest is reached through Exec.
 boxd offers machines and snapshots of running machines, not disk images, no
 labels on either, and no socket into a guest. The boxd driver maps the
 seam's VMs (ADR 26-11-03-606) onto what it has, with nothing of disco-vm's
-in the guest and nothing on the host: what it knows is in the names of its
-machines and snapshots (the root
+in the guest and no fact about a VM on the host: what it knows is in the
+names of its machines and snapshots (the root
 [DESIGN.md](../../../DESIGN.md#the-engine-keeps-no-state-and-a-driver-keeps-it-in-its-provider)). See
 [docs/drivers/boxd.md](../../../docs/drivers/boxd.md).
 
@@ -168,6 +168,31 @@ machines and snapshots (the root
   `machine.Config.Keys` answers, asked on every call; an API key (`bxd_`) is
   exchanged for a JWT, again whenever the key changes, and anything else is
   sent as a JWT.
+- **A key is exchanged once for everything that shares `Config.Tokens`**
+  (`tokens.go`, ADR 26-12-21-618). An entry is named by a SHA-256 over the
+  driver, the token URL, and the key. A JWT is renewed five minutes before it
+  expires, under the entry's lock, which is held for one exchange of at most
+  30 seconds and never during a wait. A 429 puts a retry time in the entry
+  (`Retry-After`, at most 60 seconds), and no caller exchanges the key before
+  it. While a renewal is answered 429, 502, 503, or 504, or another caller
+  holds the lock, a JWT that has not expired is used without waiting. A call
+  with no usable JWT waits at most 90 seconds in all, under its own context,
+  and fails at once when the retry time is later than that. `destroyVM` gets
+  its JWT before its minute starts, so a rate limit does not use up the time
+  to destroy a machine. A machine destroyed with the JWT that made it waits
+  for no other JWT, unless boxd refuses that one.
+- **A saved JWT that boxd refuses is replaced within a unary call**, which is
+  made once more: boxd did not authenticate the first, so it did not run it.
+  A call pinned to the credential whose kind was read is not made again,
+  because the new JWT may be of a key of the other kind. When the call that
+  reads the kind is refused, the kind is read again with the new JWT. When
+  `CreateVm` or `CreateVmFromSnapshot` is refused, `Create` reads the kind of
+  the new JWT and sends the create once more as that kind. It checks first that
+  a key of that kind may make the VM, because an `org` key fences no VM and
+  gives no pool URL.
+  A JWT this process exchanged itself, and any refusal on a stream, is the
+  caller's error. A refused JWT is never used again by the process, even
+  where the cache still has it.
 - **With `inMachine` and no key, a boxd machine's own token is the
   credential** (discobox-ai/discobox#1090). The configuration's `inMachine`
   set and `machine.Config.Keys` nil, the driver asks boxd's in-machine
@@ -342,8 +367,8 @@ machines and snapshots (the root
   `machine.ErrUnauthorized`, and drops the cached JWT so the next call
   exchanges the key, or mints an in-machine token, again. An exchange its
   console or gateway cannot serve for now (502, 503, 504) is
-  `machine.ErrUnavailable`; a 500 or a 429 is boxd's own answer, and a
-  failure to reach it is its transport's error. A gRPC call's outage stays
+  `machine.ErrUnavailable`; a 500, or a 429 that outlasts the wait, is
+  boxd's own answer, and a failure to reach it is its transport's error. A gRPC call's outage stays
   gRPC's `Unavailable`, which boxd also answers for a guest it cannot reach
   yet, so it is not marked. `--debug` prints a new key's answer without its
   secret. An issued key outliving its TTL is taken back (`ErrCannotIssue`,

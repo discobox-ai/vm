@@ -100,8 +100,12 @@
   else.** Not from the environment (only `machine.KeyFromEnv`, which the
   command line passes, reads it), and not cached past a call except as the
   provider's own exchange of that same key (boxd's JWT, dropped when the key
-  changes). A `machine.Key` reaching a log or an error prints without its
-  secret; never format `Key.Secret` itself. (ADR 26-10-24-562.)
+  changes). That JWT may outlive the process only in `machine.Config.Tokens`,
+  which holds no key, and a file it is in is one no other user can open
+  (`internal/tokenfile`; ADR 26-12-21-618). An owner and a mode read back prove
+  nothing on a macOS volume that ignores ownership, the default for an external
+  disk, so that is checked too. A review found the first draft without it.
+  A `machine.Key` reaching a log or an error prints without its secret; never format `Key.Secret` itself. (ADR 26-10-24-562.)
 - **An issued key expires and cannot issue keys, or the driver issues
   none.** A provider whose keys could mint more is `ErrCannotIssue`; a
   driver never hands back the caller's own key in place of one it issued.

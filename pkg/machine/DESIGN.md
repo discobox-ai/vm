@@ -307,6 +307,19 @@ The definition does not say whether that works on a machine this driver makes.
 machine reads it after `Check`. When it is false, the embedder gives that driver
 another credential.
 
+`Config.Tokens` keeps the token a driver exchanges its key for (ADR
+26-12-21-618). boxd is the only driver that makes an exchange. The driver
+decides what an entry holds, when it is renewed, and how long a call waits.
+The `TokenCache` decides where entries are kept, and gives one caller at a time
+the entry's lock. `Load` and `Update` never wait and never fail: a cache that
+can't use its place keeps entries in memory. The key is never given to the
+cache, and a `SavedToken` prints, formats, and logs without its token. Nil is
+`NewMemoryTokens`, so an embedder writes no token to disk unless it asks to.
+The command line passes `internal/tokenfile`, a directory of files. Each file
+is checked when it is opened, not by its path: this user must own it, and no
+other user may be able to open it. A directory or file that fails the check
+ends the use of files for that command, with one warning.
+
 `Config.Dial` dials every connection a driver makes to its service (boxd's
 gRPC and token exchange, archil's API and process API, a Docker daemon, the
 registry vz and libkrun pull a base or runtime from, the host vz downloads
