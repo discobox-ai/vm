@@ -83,9 +83,9 @@ type target struct {
 	// archil's exposed port give the same URL as while it runs, and
 	// daytona signs a new one.
 	lastingURL bool
-	// secretURL says a VM's URL holds its credential (boat's, the port's
-	// token, which Boat shares among its holders and revokes for none), so
-	// no failure message prints it.
+	// secretURL says a VM's URL holds its credential (daytona's signed
+	// token, or boat's port token, which Boat shares among its holders and
+	// revokes for none), so no failure message prints it.
 	secretURL bool
 	// noFrom says a VM made from a committed one does not say which (boxd
 	// does not say which snapshot a machine was restored from), so ls and
@@ -195,6 +195,7 @@ func targetFromEnv() target {
 			dir:        "/srv",
 			root:       os.Getenv("DISCO_VM_E2E_ROOT"),
 			lastingURL: true,
+			secretURL:  true,
 		}
 	case "boat":
 		// A fresh VM is Boat's Ubuntu, its one base, the default.

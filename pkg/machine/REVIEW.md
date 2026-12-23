@@ -250,6 +250,10 @@
   that a committed VM answers a token of its own once let a stopped VM's
   `ErrNotRunning` pass, and on boat, the only driver that reaches it,
   checked nothing (vm#290 review): ask a VM that runs.
+- **A driver's URL reach is in two rows of the capability table.** The
+  "pool URL" row and the "URLs" row of [DESIGN.md](DESIGN.md) both say
+  what a driver gives; a change to its `URLs.Pool` changes both, or the
+  table contradicts itself (boat's pool URL, Dec 23, 2026).
 - **A URL capability is checked both ways.** `urlStatus` follows redirects
   with a cookie jar for every driver, so a check made only through it lets
   a driver misreport `URLs.Cookie` either way. credentialed-url asks the

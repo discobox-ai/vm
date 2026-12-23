@@ -90,7 +90,8 @@ which a request does not start. `disco-vm url --credential` prints `(in the
 URL)` and `never` for it. The owner accepted such a token on Dec 9, 2026
 (#290), in place of a credential minted per caller. Boat hosts a port of a
 running sandbox alone, so `url` of a stopped VM is refused as not running.
-The URL is the pool URL, and the ingress URL unless asked off. It is a
+The URL is the ingress URL; a VM whose ingress URL is asked off has none.
+There is no pool URL, as the driver fences no VM to another. The URL is a
 link: Boat's edge answers it with a redirect that drops the token and sets
 a cookie, which a request then needs. The driver reports that
 (`URLs.Cookie`): a client gets the cookie first with a `GET`, as a redirect
@@ -106,7 +107,6 @@ These facts are from Boat's documents and from Boat itself, read and seen on
   policy is refused with 403 `plan_required` (perk `networkControls`, seen
   on the $20 plan on Dec 9, 2026). Waiting on the owner's decision on the
   plan.
-- **An ingress URL asked off.** A VM's one URL is both its ingress and its
-  pool URL, since sandboxes have no path to each other, so both are given
-  always.
+- **A pool URL.** None is given: the driver fences no VM to another, which
+  waits on the egress fences above.
 - **Install, pause.** Refused (`ErrUnsupported`): a fresh VM is Boat's Ubuntu, with nothing to install, and Boat has no pause.

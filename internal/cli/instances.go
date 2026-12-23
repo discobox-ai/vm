@@ -377,12 +377,17 @@ func urlCommand(g *globals) *cobra.Command {
 			"driver mints when asked; each run mints a new one. --credential prints, on a\n" +
 			"second line, archil's as HEADER: TOKEN, which a request carries, or for\n" +
 			"daytona (in the URL): the URL holds the token and is itself the secret,\n" +
-			"with or without --credential. Its expiry is on a third. Elsewhere neither\n" +
-			"scope's URL needs a credential, so the service must authenticate its\n" +
-			"callers.\n\n" +
+			"with or without --credential. Its expiry is on a third. On boat the URL\n" +
+			"holds its port's token, the same at every run and for every caller, with\n" +
+			"no expiry (never): the URL is the secret, until the instance is destroyed.\n" +
+			"Boat answers it with a redirect that sets a cookie, which a client keeps\n" +
+			"and sends after.\n" +
+			"Elsewhere neither scope's URL needs a credential, so the service must\n" +
+			"authenticate its callers.\n\n" +
 			"--scope ingress (the default) prints where you, the instance's caller,\n" +
 			"reach it: on boxd and archil an HTTPS URL, the same across stop and start;\n" +
-			"on daytona a signed HTTPS URL that lasts an hour;\n" +
+			"on daytona a signed HTTPS URL that lasts an hour; on boat its port's\n" +
+			"HTTPS URL, while it runs;\n" +
 			"on docker and fake http://127.0.0.1:PORT while it runs, a new port at each\n" +
 			"start; on vz, libkrun, and hcs a socket only you can open, unix:///PATH (or\n" +
 			"npipe:////./pipe/NAME on Windows), while it runs, e.g.\n" +

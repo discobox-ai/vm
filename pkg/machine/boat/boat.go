@@ -102,10 +102,10 @@ func (*Driver) Capabilities() machine.Capabilities {
 		// The service is at its port's hosted URL, which answers only the
 		// port's token, in the URL: the same for every caller and call, with
 		// no expiry, and revoked by no handle (Service; ADR 26-12-08-916).
-		// No private address reaches the service on the guest's loopback, so
-		// that URL is the pool URL, and the ingress URL unless asked off. A
-		// request needs the cookie Boat's redirect sets (Cookie).
-		URLs: machine.URLCapabilities{Ingress: machine.URLOptional, Pool: machine.URLAlways, Credential: true, Shared: true, Cookie: true},
+		// That URL is the ingress URL, unless asked off. There is no pool
+		// URL, as the driver fences no VM to another (ADR 26-12-17-180 §3).
+		// A request needs the cookie Boat's redirect sets (Cookie).
+		URLs: machine.URLCapabilities{Ingress: machine.URLOptional, Pool: machine.URLNever, Credential: true, Shared: true, Cookie: true},
 		// Kill asks Boat for its forced stop and waits for the sandbox to
 		// stop, all within waitLimit. How long Boat's stop takes has not been
 		// measured; archil's regularly takes more than the engine's default
@@ -246,14 +246,10 @@ func (d *Driver) refuse(spec machine.InstanceSpec) error {
 		return fmt.Errorf("boat: a VM made from %s of pool %s: %w", spec.From.Name, spec.From.Pool, machine.ErrUnsupported)
 	case spec.Start != nil && spec.Start.GUI:
 		return fmt.Errorf("boat: a window on the guest's display: %w", machine.ErrUnsupported)
-	case len(spec.Forwards) > 0:
-		return fmt.Errorf("boat: forwards: %w", machine.ErrUnsupported)
 	case spec.Bare:
 		return fmt.Errorf("boat: a bare machine: %w", machine.ErrUnsupported)
-	case len(spec.Networks) > 0:
-		return fmt.Errorf("boat: networks: %w", machine.ErrUnsupported)
-	case !caps.Fences(spec.Egress):
-		return fmt.Errorf("boat: a fence of %+v: %w", *spec.Egress, machine.ErrUnsupported)
+	case spec.Egress != nil:
+		return fmt.Errorf("boat: egress to one instance: %w", machine.ErrUnsupported)
 	}
 	if err := spec.URLs.Check(caps.URLs); err != nil {
 		return fmt.Errorf("boat: %w", err)
@@ -850,9 +846,10 @@ func (*Driver) Listen(context.Context, machine.Instance) (string, error) {
 }
 
 // Service hosts guest.ServicePort (POST .../host) and gives its URL as the
-// pool URL, since no private address reaches the service on the guest's
-// loopback, and as the ingress URL unless the VM's was asked off
-// (labelIngress), which withholds it and closes nothing. Boat's edge
+// ingress URL. A VM whose ingress URL was asked off (labelIngress) has none,
+// and no port is hosted for it; that withholds the URL and closes nothing.
+// There is no pool URL: the driver fences no VM to another (ADR
+// 26-12-17-180 §3). Boat's edge
 // answers it only with the port's token, in the URL's _token, by a
 // redirect that sets the cookie a request then needs
 // (URLCapabilities.Cookie), and relays it to the guest's loopback
@@ -862,12 +859,15 @@ func (*Driver) Listen(context.Context, machine.Instance) (string, error) {
 // Expires. It ends with the sandbox's deletion, at a destroy; after a
 // commit it reaches only the stopped committed VM, and a copy has its own
 // (ADR 26-12-08-916). Boat hosts a port of a running sandbox alone, so a
-// stopped VM's is ErrNotRunning. The URL is a secret, so no error holds
-// it.
+// stopped VM's is ErrNotRunning, unless its ingress was asked off. The URL
+// is a secret, so no error holds it.
 func (d *Driver) Service(ctx context.Context, inst machine.Instance) (machine.Service, error) {
 	sb, err := d.sandboxOf(ctx, inst)
 	if err != nil {
 		return machine.Service{}, fmt.Errorf("boat: %s's service: %w", inst.Name, err)
+	}
+	if sb.Labels[labelIngress] == "off" {
+		return machine.Service{}, nil
 	}
 	if sb, err = d.settled(ctx, sb); err != nil {
 		return machine.Service{}, fmt.Errorf("boat: %s's service: %w", inst.Name, err)
@@ -886,11 +886,7 @@ func (d *Driver) Service(ctx context.Context, inst machine.Instance) (machine.Se
 	if err != nil {
 		return machine.Service{}, fmt.Errorf("boat: %s's service: %w", inst.Name, err)
 	}
-	service := machine.Service{PoolURL: h.URL, Credential: &machine.Credential{Token: token}}
-	if sb.Labels[labelIngress] != "off" {
-		service.IngressURL = h.URL
-	}
-	return service, nil
+	return machine.Service{IngressURL: h.URL, Credential: &machine.Credential{Token: token}}, nil
 }
 
 // tokenParam is the query parameter of a hosted URL that holds its port's
@@ -933,9 +929,4 @@ func (*Driver) RevokeCredential(context.Context, string) error {
 // nothing of Boat's that reports on it.
 func (*Driver) Report(context.Context, machine.Instance) (machine.Report, error) {
 	return machine.Report{}, nil
-}
-
-// SetEgress is ErrUnsupported: the driver holds no fence yet.
-func (*Driver) SetEgress(context.Context, machine.Instance, machine.Egress) (machine.Egress, error) {
-	return machine.Egress{}, fmt.Errorf("boat: a fence: %w", machine.ErrUnsupported)
 }

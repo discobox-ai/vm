@@ -106,10 +106,11 @@ commit still forked the VM's sandbox and deleted it.
 ## The service's URL
 
 - **The URL is the service port's hosted URL** (`Service`: `POST
-  .../host` with port 7302 and `localhost: true`), given as the pool URL,
-  since no private address reaches the service, and as the ingress URL
-  unless the VM's was asked off (`ai.discobox.vm.ingress=off`, from its
-  own spec), which withholds it and closes nothing. Boat's edge relays it
+  .../host` with port 7302 and `localhost: true`), given as the ingress
+  URL unless the VM's was asked off (`ai.discobox.vm.ingress=off`, from its
+  own spec), which hosts no port and gives no URL, and closes nothing.
+  There is no pool URL: the driver fences no VM to another, and a driver
+  that reports no `EgressTo` gives none (ADR 26-12-17-180 §3). Boat's edge relays it
   to the guest's loopback, where the service listens (`Listen`,
   `127.0.0.1:7302`), so the port is never open on the sandbox's addresses,
   which other sandboxes reach over IPv6 (#289) and its SSH server has.
@@ -127,7 +128,8 @@ commit still forked the VM's sandbox and deleted it.
   loopback, and no error holds the URL.
 - **Boat hosts a port of a running sandbox alone**: `host` on a stopped
   one is `400 machine_not_running`, so `Service` of a stopped VM is
-  `ErrNotRunning`, and the URL is not one that lasts across a stop as
+  `ErrNotRunning` (one asked for no ingress URL is given none, running or
+  not), and the URL is not one that lasts across a stop as
   boxd's or archil's does. Whether it is the same after a start is not
   yet seen on Boat; the fake keeps it.
 - **The URL is a link, not a header's stand-in.** Boat's edge answers a

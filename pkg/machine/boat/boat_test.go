@@ -593,10 +593,10 @@ func TestServiceGivesTheSharedPortToken(t *testing.T) {
 	switch {
 	case c == nil || !c.InURL() || c.ID != "" || !c.Expires.IsZero():
 		t.Fatalf("a credential of %+v: want one in the URL with no ID and no expiry", c)
-	case first.IngressURL == "" || first.PoolURL != first.IngressURL:
-		t.Fatalf("a service of ingress %q and pool %q: want one URL for both", first.IngressURL, first.PoolURL)
-	case c.Check(first.IngressURL, first.PoolURL) != nil:
-		t.Fatalf("a credential its URLs can't carry: %v", c.Check(first.IngressURL, first.PoolURL))
+	case first.IngressURL == "" || first.PoolURL != "":
+		t.Fatalf("a service of ingress %t and pool %t: want the ingress URL alone", first.IngressURL != "", first.PoolURL != "")
+	case c.Check(first.IngressURL) != nil:
+		t.Fatalf("a credential its URL can't carry: %v", c.Check(first.IngressURL))
 	}
 	again, err := d.Service(ctx, inst)
 	if err != nil || again.IngressURL != first.IngressURL || again.Credential == nil || *again.Credential != *c {
@@ -633,7 +633,7 @@ func TestServiceGivesTheSharedPortToken(t *testing.T) {
 }
 
 // TestIngressAskedOffIsTheVMsOwn: a VM whose ingress URL is asked off is
-// given the pool URL alone, and a copy of it, asked nothing, takes its
+// given no URL, and no port is hosted for it, and a copy of it, asked nothing, takes its
 // ingress from its own spec, not its source's label (ADR 26-12-08-916 §8).
 func TestIngressAskedOffIsTheVMsOwn(t *testing.T) {
 	f := newFakeAPI(t, t.TempDir())
@@ -645,6 +645,11 @@ func TestIngressAskedOffIsTheVMsOwn(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = d.Destroy(context.Background(), inst) })
+	// Stopped, it is given no URL either, and no error: there is none to
+	// give, running or not.
+	if s, err := d.Service(ctx, inst); err != nil || s.IngressURL != "" || s.PoolURL != "" {
+		t.Fatalf("service of a stopped VM asked for no ingress URL: ingress %t, pool %t, %v; want none, and no error", s.IngressURL != "", s.PoolURL != "", err)
+	}
 	committed, err := d.Commit(ctx, inst)
 	if err != nil {
 		t.Fatal(err)
@@ -662,11 +667,17 @@ func TestIngressAskedOffIsTheVMsOwn(t *testing.T) {
 	}
 	f.mu.Unlock()
 	s, err := d.Service(ctx, inst)
-	if err != nil || s.IngressURL != "" || s.PoolURL == "" {
-		t.Fatalf("service of a VM asked for no ingress URL: ingress %t, pool %t, %v; want the pool URL alone", s.IngressURL != "", s.PoolURL != "", err)
+	if err != nil || s.IngressURL != "" || s.PoolURL != "" || s.Credential != nil {
+		t.Fatalf("service of a VM asked for no ingress URL: ingress %t, pool %t, credential %t, %v; want none", s.IngressURL != "", s.PoolURL != "", s.Credential != nil, err)
+	}
+	f.mu.Lock()
+	hosted := len(f.hosts)
+	f.mu.Unlock()
+	if hosted != 0 {
+		t.Fatalf("hosted %d ports for a VM asked for no ingress URL, want none", hosted)
 	}
 	s, err = d.Service(ctx, copied)
-	if err != nil || s.IngressURL == "" || s.IngressURL != s.PoolURL {
-		t.Fatalf("service of its copy, asked nothing: ingress %t, pool %t, %v; want both, one URL", s.IngressURL != "", s.PoolURL != "", err)
+	if err != nil || s.IngressURL == "" || s.PoolURL != "" {
+		t.Fatalf("service of its copy, asked nothing: ingress %t, pool %t, %v; want the ingress URL alone", s.IngressURL != "", s.PoolURL != "", err)
 	}
 }
