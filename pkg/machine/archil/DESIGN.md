@@ -309,8 +309,11 @@ nothing on the host, and the guest runs systemd (ADR 26-11-20-447):
     sandbox too. A request with a token starts a stopped sandbox, and while
     nothing in the guest listens on the port, Archil starts it again within a
     second of every stop, after the client has gone, until the token is
-    revoked (seen 2026-12-22). `Kill` and `Shutdown` revoke nothing, so a stop
-    of such a sandbox does not last, and they report it (below). Archil
+    revoked (seen 2026-12-22). Such a sandbox reads `stopping`, then `pending`
+    with a null `running_at` 0.7 s later, then `running` with a later
+    `running_at` 1.4 s after the stop (seen 2026-12-23). `Kill` and `Shutdown`
+    revoke nothing, so a stop of such a sandbox does not last, and they report
+    it (below). Archil
     shows a sandbox's forks only by refusing its delete, and lists no tokens
     of a sandbox deleted, so the revoke comes first (ADR 26-11-17-311 §4): a
     destroy refused for forks leaves the VM as it was but for its
@@ -318,7 +321,12 @@ nothing on the host, and the guest runs systemd (ADR 26-11-20-447):
     request starts the VM, as Archil does.
   - **A stop that did not last is an error** (vm#403). A stop reads the
     sandbox's `running_at` before it asks Archil, trying three times, and
-    asks nothing when it cannot read it. `Kill` then polls the sandbox and
+    asks nothing when it cannot read it. A sandbox still `pending` is waited
+    for first, up to `pendingLimit`, so that the start under way is not taken
+    for a restart. One still `pending` after that is asked to stop all the
+    same, and has no `running_at` to compare with. Once it reads `running`,
+    the stop is asked again, with that `running_at` to compare with. `Kill`
+    then polls the sandbox and
     fails with "running again after its stop" when it reads `running` with a
     later `running_at`. A stop that is only slow keeps the same `running_at`.
     A poll can read `stopped` in the second before Archil starts the sandbox

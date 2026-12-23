@@ -19,6 +19,12 @@
   error, and a `Shutdown` that started the watcher left it polling after it
   gave up (vm#403). Anything a stop reads from Archil, the token listing
   included, takes the caller's ctx.
+- **A `running_at` read from a `pending` sandbox is no baseline for a
+  restart.** Archil sends null (seen 2026-12-23), so the start under way
+  reads as a restart once it ends. A stop waits for the start first
+  (`startEnded`).
+  Archil was seen to accept a stop of a pending sandbox, so the fake's 409
+  hides this unless the test sets `takePendingStop`.
 - **Output waits for its reader, and a kill ends the wait.** A process's
   unread output is bounded (`pipeLimit`), so the WebSocket reader blocks
   behind a slow writer, and `Kill` aborts the buffers so a reader that has

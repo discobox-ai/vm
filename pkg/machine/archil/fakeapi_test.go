@@ -87,6 +87,9 @@ type fakeAPI struct {
 	// slowStop leaves a sandbox running for this long after its stop is
 	// taken.
 	slowStop time.Duration
+	// takePendingStop has a stop of a pending sandbox accepted, as Archil was
+	// seen to, and carried out after slowStop.
+	takePendingStop bool
 	// failReads is how many reads of a sandbox to come are answered 502.
 	failReads int
 	// refuseDials is how many process API handshakes to come are answered
@@ -328,10 +331,15 @@ func (f *fakeAPI) page(r *http.Request, n int) (from, to int, next string, err e
 }
 
 func (s *fakeSandbox) view() map[string]any {
+	// Archil sends a pending sandbox a null running_at (seen 2026-12-23).
+	var running any = s.running
+	if s.status == "pending" {
+		running = nil
+	}
 	return map[string]any{
 		"sandbox_id": s.id, "name": s.name, "status": s.status, "vcpu_count": s.vcpus, "mem_size_mib": s.memMiB,
 		"base_image": s.image, "created_at": s.created, "mounts": s.mounts, "labels": s.labels,
-		"running_at": s.running,
+		"running_at": running,
 	}
 }
 
@@ -624,7 +632,7 @@ func (f *fakeAPI) stopSandbox(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case s == nil:
 		return
-	case s.status != "running" && s.status != "paused", f.refuseStop:
+	case s.status != "running" && s.status != "paused" && (s.status != "pending" || !f.takePendingStop), f.refuseStop:
 		fail(w, http.StatusConflict, "sandbox_invalid_state", "sandbox is "+s.status)
 		return
 	}

@@ -269,3 +269,123 @@ func TestShutdownThatSeesItsStopThroughClosesDone(t *testing.T) {
 		t.Fatal("Done is open after a shutdown that saw the VM stopped")
 	}
 }
+
+// TestAStartUnderWayIsNotARestart: a stop of a sandbox still starting, which
+// Archil takes, waits for the start, and does not take it for a restart.
+func TestAStartUnderWayIsNotARestart(t *testing.T) {
+	t.Parallel()
+	for name, op := range map[string]func(context.Context, machine.Machine) error{
+		"kill":     func(ctx context.Context, m machine.Machine) error { return m.Kill(ctx) },
+		"shutdown": func(ctx context.Context, m machine.Machine) error { return m.Shutdown(ctx, false) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f, e, inst := waitingVM(t)
+			m, err := e.Driver.Attach(context.Background(), inst)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.mu.Lock()
+			f.requestWaits = false
+			f.takePendingStop = true
+			f.slowStop = 4 * time.Second
+			f.sandboxes[0].status = "pending"
+			f.mu.Unlock()
+			started := make(chan struct{})
+			go func() {
+				defer close(started)
+				time.Sleep(time.Second)
+				f.mu.Lock()
+				defer f.mu.Unlock()
+				_ = f.boot(f.sandboxes[0])
+			}()
+			if err := within(t, f, stopLimit, "a "+name, func() error { return op(context.Background(), m) }); err != nil {
+				t.Fatalf("a %s of a starting sandbox: %v", name, err)
+			}
+			<-started
+			if state, err := e.Driver.State(context.Background(), inst); err != nil || state != machine.StateStopped {
+				t.Fatalf("after a %s the VM is %s, %v", name, state, err)
+			}
+		})
+	}
+}
+
+// TestKillOfASandboxThatStaysPendingAsksItsStop: a kill does not wait on a
+// start that never ends.
+func TestKillOfASandboxThatStaysPendingAsksItsStop(t *testing.T) {
+	t.Parallel()
+	f, e, inst := waitingVM(t)
+	m, err := e.Driver.Attach(context.Background(), inst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, ok := m.(*guestMachine)
+	if !ok {
+		t.Fatalf("the machine is %T", m)
+	}
+	g.startLimit = time.Second
+	f.mu.Lock()
+	f.requestWaits = false
+	f.takePendingStop = true
+	f.sandboxes[0].status = "pending"
+	f.mu.Unlock()
+	if err := within(t, f, stopLimit, "a kill", func() error { return m.Kill(context.Background()) }); err != nil {
+		t.Fatalf("a kill of a sandbox that stays pending: %v", err)
+	}
+}
+
+// TestKillSeesARestartOfASandboxAskedToStopWhilePending: a stop asked of a
+// sandbox that stayed pending still tells a restart that follows it.
+func TestKillSeesARestartOfASandboxAskedToStopWhilePending(t *testing.T) {
+	t.Parallel()
+	f, e, inst := waitingVM(t)
+	m, err := e.Driver.Attach(context.Background(), inst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, ok := m.(*guestMachine)
+	if !ok {
+		t.Fatalf("the machine is %T", m)
+	}
+	g.startLimit = time.Second
+	f.mu.Lock()
+	f.takePendingStop = true
+	f.sandboxes[0].status = "pending"
+	f.mu.Unlock()
+	err = within(t, f, stopLimit, "a kill", func() error { return m.Kill(context.Background()) })
+	if !errors.Is(err, errStartedAgain) {
+		t.Fatalf("a kill: %v; want it to say the VM started again", err)
+	}
+}
+
+// TestKillReportsAStopAskedAgainThatFails: the stop asked again of a sandbox
+// that was starting fails the kill with its own error.
+func TestKillReportsAStopAskedAgainThatFails(t *testing.T) {
+	t.Parallel()
+	f, e, inst := waitingVM(t)
+	m, err := e.Driver.Attach(context.Background(), inst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, ok := m.(*guestMachine)
+	if !ok {
+		t.Fatalf("the machine is %T", m)
+	}
+	g.startLimit = time.Second
+	f.mu.Lock()
+	f.takePendingStop = true
+	f.slowStop = time.Hour // the first stop is not carried out
+	f.sandboxes[0].status = "pending"
+	f.mu.Unlock()
+	go func() {
+		time.Sleep(2 * time.Second)
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.refuseStop = true
+		_ = f.boot(f.sandboxes[0])
+	}()
+	err = within(t, f, stopLimit, "a kill", func() error { return m.Kill(context.Background()) })
+	if err == nil || !strings.Contains(err.Error(), "refused") {
+		t.Fatalf("a kill: %v; want the refused stop", err)
+	}
+}

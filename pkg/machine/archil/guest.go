@@ -87,13 +87,15 @@ type guestMachine struct {
 	last atomic.Value
 	// killLimit bounds Kill, from its call until the sandbox has stopped.
 	killLimit time.Duration
+	// startLimit bounds the wait for a start under way before a stop.
+	startLimit time.Duration
 }
 
 var _ machine.Machine = (*guestMachine)(nil)
 
 func newMachine(a *api, id, name string) *guestMachine {
 	ctx, stop := context.WithCancel(context.Background())
-	return &guestMachine{api: a, id: id, name: name, done: make(chan struct{}), ctx: ctx, stop: stop, killLimit: waitLimit}
+	return &guestMachine{api: a, id: id, name: name, done: make(chan struct{}), ctx: ctx, stop: stop, killLimit: waitLimit, startLimit: pendingLimit}
 }
 
 // Exec starts req through the process API. The process is not bound to ctx,
@@ -192,6 +194,9 @@ func (m *guestMachine) Shutdown(ctx context.Context, reboot bool) error {
 		return fmt.Errorf("archil: %s: %w", m.name, err)
 	}
 	if err == nil {
+		if s, err = m.startEnded(ctx, s); err != nil {
+			return err
+		}
 		if s, err = m.api.pauseEnded(ctx, s); err != nil {
 			return err
 		}
@@ -220,15 +225,45 @@ func (m *guestMachine) Shutdown(ctx context.Context, reboot bool) error {
 		if last, _ := m.last.Load().(string); last == "stopped" || last == "exited" {
 			m.finish(nil)
 		}
+	case wait.Err() == nil:
+		// The stop asked again of one that was starting failed.
+		return err
 	}
 	return nil
 }
+
+// startEnded is s, read again once Archil is done starting it, so that a
+// start under way when a stop is asked is not taken for one after it. It waits
+// up to startLimit, and returns a sandbox still pending then, whose stop Archil
+// may still take. A read that fails is tried again.
+func (m *guestMachine) startEnded(ctx context.Context, s sandbox) (sandbox, error) {
+	deadline := time.Now().Add(m.startLimit)
+	for s.Status == "pending" && time.Now().Before(deadline) {
+		select {
+		case <-ctx.Done():
+			return s, fmt.Errorf("archil: %s is still starting: %w", m.name, ctx.Err())
+		case <-time.After(time.Second):
+		}
+		if now, err := m.api.sandbox(ctx, m.id); err == nil {
+			s = now
+		} else if isNotFound(err) {
+			break
+		}
+	}
+	return s, nil
+}
+
+// stillStarting stands for the running_at of a stop asked of a sandbox still
+// starting, which has none to compare with: stopEnded asks the stop again once
+// the sandbox runs.
+var stillStarting time.Time
 
 // stopSandbox asks Archil to stop the sandbox, as it is: running, or
 // paused. One still pausing is waited for, since Archil refuses its stop. A
 // stop Archil refuses, as stopAccepted reads a 409, is an error. It returns
 // when the sandbox had last started running before the ask, which stopEnded
-// needs, so a sandbox that cannot be read is not asked to stop.
+// needs, so a sandbox that cannot be read is not asked to stop. One still
+// starting returns stillStarting.
 func (m *guestMachine) stopSandbox(ctx context.Context) (time.Time, error) {
 	s, err := m.api.sandbox(ctx, m.id)
 	// One bad answer is not a reason to fail a stop, so the read is tried
@@ -250,10 +285,14 @@ func (m *guestMachine) stopSandbox(ctx context.Context) (time.Time, error) {
 	if s, err = m.api.pauseEnded(ctx, s); err != nil {
 		return time.Time{}, err
 	}
+	ran := s.RunningAt
+	if s.Status == "pending" {
+		ran = stillStarting
+	}
 	if err := m.api.stopAccepted(ctx, m.id); err != nil && !isNotFound(err) {
 		return time.Time{}, fmt.Errorf("archil: stop %s: %w", m.name, err)
 	}
-	return s.RunningAt, nil
+	return ran, nil
 }
 
 // errStartedAgain is a stop that did not last.
@@ -279,7 +318,16 @@ func (m *guestMachine) stopEnded(ctx context.Context, ran time.Time) error {
 			m.last.Store(s.Status)
 			switch s.Status {
 			case "running":
-				if s.RunningAt.After(ran) {
+				switch {
+				case ran.Equal(stillStarting):
+					// The start under way has ended, or one since. A stop
+					// asked now has a running_at to judge it by.
+					ran = s.RunningAt
+					m.api.haltQuietly(ctx, m.id, m.name, dataDiskPath)
+					if err := m.api.stopAccepted(ctx, m.id); err != nil && !isNotFound(err) {
+						return fmt.Errorf("archil: stop %s: %w", m.name, err)
+					}
+				case s.RunningAt.After(ran):
 					return m.startedAgain(ctx)
 				}
 			case "stopped", "exited":
@@ -418,6 +466,9 @@ func (m *guestMachine) Kill(ctx context.Context) error {
 		return err
 	}
 	if s, err := m.api.sandbox(ctx, m.id); err == nil {
+		if s, err = m.startEnded(ctx, s); err != nil {
+			return bounded(err)
+		}
 		if s, err = m.api.pauseEnded(ctx, s); err != nil {
 			return bounded(err)
 		}
@@ -438,6 +489,9 @@ func (m *guestMachine) Kill(ctx context.Context) error {
 		return err
 	case parent.Err() != nil:
 		return parent.Err()
+	case ctx.Err() == nil:
+		// The stop asked again of one that was starting failed.
+		return err
 	}
 	last, _ := m.last.Load().(string)
 	if last == "" {
