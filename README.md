@@ -6,8 +6,9 @@ codebase and one command line:
 - **Windows guests on Windows**, through Host Compute Service. There is no
   Hyper-V manager, no Windows Sandbox, and no WSL, so it works on Home.
 - **macOS guests on macOS**, through Virtualization.framework.
-- **Linux guests in the cloud**, on [boxd](https://boxd.sh) microVMs, or
+- **Linux guests in the cloud**, on [boxd](https://boxd.sh) microVMs,
   [Archil](https://archil.com) or [Daytona](https://daytona.com) sandboxes,
+  or [Boat](https://boat.dev) VMs,
   from any host.
 - **Linux guests as Docker containers that look like machines**: systemd is
   their init, and their root is root only over the guest, as an unprivileged
@@ -32,6 +33,12 @@ embeds `pkg/engine` as a library.
 > [docs/drivers/archil.md](docs/drivers/archil.md)). The `daytona` driver
 > runs Linux VMs as Daytona sandboxes (see
 > [docs/drivers/daytona.md](docs/drivers/daytona.md)).
+> The `boat` driver runs Linux VMs as Boat sandboxes, with no egress fence
+> yet. It passed the conformance suite against Boat itself on 2026-12-08
+> and 2026-12-09, before its copies moved to tar over its exec and its
+> URLs were added; those pass against a fake of Boat's API, and its URLs
+> were checked by hand on Boat itself (see
+> [docs/drivers/boat.md](docs/drivers/boat.md)).
 
 List the drivers compiled into the current binary, then select one with the
 global `--driver` flag (or `DISCO_VM_DRIVER`):
@@ -129,7 +136,7 @@ go test ./...          # includes the full CLI lifecycle on the fake driver
 | path | what |
 |---|---|
 | `cmd/disco-vm` | the one binary: CLI, guest agent (`guest`), per-VM supervisor (`shim`) |
-| `pkg/machine` | the driver seam; `archil`, `boxd`, `daytona`, `docker`, `fake`, `hcs` (windows), `vz` (darwin); `local`, the store and shim of the drivers on this host's disk; `machinetest` conformance suite |
+| `pkg/machine` | the driver seam; `archil`, `boat`, `boxd`, `daytona`, `docker`, `fake`, `hcs` (windows), `vz` (darwin); `local`, the store and shim of the drivers on this host's disk; `machinetest` conformance suite |
 | `pkg/engine` | VMs, their lifecycle, install, and commit, kept by the driver |
 | `pkg/guest` | agent protocol, server, and host client |
 | `internal/e2e` | the CLI end to end |

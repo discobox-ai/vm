@@ -91,6 +91,7 @@ func TestEveryDriverDecodesItsDefinition(t *testing.T) {
 func TestPrivileged(t *testing.T) {
 	want := map[string][]string{
 		"archil":  {"baseUrl"},
+		"boat":    {"baseUrl"},
 		"boxd":    {"addr", "inMachine", "tokenUrl"},
 		"daytona": {"baseUrl"},
 		"docker":  {"agent", "host"},
@@ -130,11 +131,12 @@ func TestPrivileged(t *testing.T) {
 // takes one is in this list or argued out of it. libkrun's and vz's base is
 // a registry reference too, but to a Linux guest image's artifacts (a
 // kernel, an initrd, a root), not a container image; boxd's is boxd's own
-// image name; fake's a name; hcs takes none.
+// image name; boat's names Boat's one Ubuntu; fake's a name; hcs takes none.
 func TestBaseFormat(t *testing.T) {
 	// Every driver is listed, "" for one that takes no base format.
 	want := map[string]machine.ImageFormat{
 		"archil":  machine.OCIImage,
+		"boat":    "",
 		"boxd":    "",
 		"daytona": machine.OCIImage,
 		"docker":  machine.OCIImage,

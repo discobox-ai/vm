@@ -52,7 +52,7 @@ driver's `Kill` waits on, `Stop` returns at most that long after the earlier
 of its timeout and its ctx's end. The budget is the driver's
 `Capabilities.KillLimit`, or a minute for a driver that reports none. A
 driver whose `Kill` asks its provider to stop the machine and waits for it
-(boxd, archil, daytona) reports more than its `Kill`'s own bound, so the
+(boxd, archil, daytona, boat) reports more than its `Kill`'s own bound, so the
 engine does not cut that bound short. Archil's stop regularly takes more than
 a minute, and an engine that gave up at one left the sandbox running
 (vm#385). The engine waits for the
@@ -118,11 +118,15 @@ answers where the driver's URLs answer only one (`URLs.Credential`, archil;
 ADR 26-11-17-311 §3), which `Service` mints at each call. A holder keeps it
 until it expires rather than asking per request; `disco-vm url --credential`
 prints it as `HEADER: TOKEN` and its expiry, or `(in the URL)` where the
-token is part of the URL (ADR 26-12-04-945). Elsewhere no URL takes a
-credential, so the service authenticates its callers. Both are refused
-while the instance is not running (but on boxd and archil, whose URLs last;
-a request to archil's with its credential starts a stopped instance, and one
-without is refused at the edge), and an instance with no URL in the scope
+token is part of the URL (ADR 26-12-04-945), and `never` for the expiry of
+a shared credential, which has none (boat; ADR 26-12-08-916), whose
+URL a client follows to the cookie Boat's edge sets (`URLs.Cookie`). Elsewhere
+no URL takes a credential, so the service authenticates its callers. Both
+are refused while the instance is not running, where the driver's
+`Service` says so (`ErrNotRunning`, boat's too: Boat hosts a port of a
+running sandbox alone), but on boxd, archil and daytona, whose URLs last (a request to archil's with its credential starts a
+stopped instance, and one without is refused at the edge), and an instance
+with no URL in the scope
 asked is `machine.ErrUnsupported`. A start writes the guest's service file
 from `Driver.Listen`, never `Service`, so it mints nothing.
 

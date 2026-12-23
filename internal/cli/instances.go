@@ -377,12 +377,17 @@ func urlCommand(g *globals) *cobra.Command {
 			"driver mints when asked; each run mints a new one. --credential prints, on a\n" +
 			"second line, archil's as HEADER: TOKEN, which a request carries, or for\n" +
 			"daytona (in the URL): the URL holds the token and is itself the secret,\n" +
-			"with or without --credential. Its expiry is on a third. Elsewhere neither\n" +
-			"scope's URL needs a credential, so the service must authenticate its\n" +
-			"callers.\n\n" +
+			"with or without --credential. Its expiry is on a third. On boat the URL\n" +
+			"holds its port's token, the same at every run and for every caller, with\n" +
+			"no expiry (never): the URL is the secret, until the instance is destroyed.\n" +
+			"Boat answers it with a redirect that sets a cookie, which a client keeps\n" +
+			"and sends after.\n" +
+			"Elsewhere neither scope's URL needs a credential, so the service must\n" +
+			"authenticate its callers.\n\n" +
 			"--scope ingress (the default) prints where you, the instance's caller,\n" +
 			"reach it: on boxd and archil an HTTPS URL, the same across stop and start;\n" +
-			"on daytona a signed HTTPS URL that lasts an hour;\n" +
+			"on daytona a signed HTTPS URL that lasts an hour; on boat its port's\n" +
+			"HTTPS URL, while it runs;\n" +
 			"on docker and fake http://127.0.0.1:PORT while it runs, a new port at each\n" +
 			"start; on vz, libkrun, and hcs a socket only you can open, unix:///PATH (or\n" +
 			"npipe:////./pipe/NAME on Windows), while it runs, e.g.\n" +
@@ -414,16 +419,16 @@ func urlCommand(g *globals) *cobra.Command {
 				// A token in the URL is printed with it already; there is
 				// no header to send.
 				if u.Credential.InURL() {
-					fmt.Printf("(in the URL)\n%s\n", u.Credential.Expires.UTC().Format(time.RFC3339))
+					fmt.Printf("(in the URL)\n%s\n", expiry(u.Credential))
 				} else {
-					fmt.Printf("%s: %s\n%s\n", u.Credential.Header, u.Credential.Token, u.Credential.Expires.UTC().Format(time.RFC3339))
+					fmt.Printf("%s: %s\n%s\n", u.Credential.Header, u.Credential.Token, expiry(u.Credential))
 				}
 			}
 			return nil
 		},
 	}
 	cmd.Flags().StringVar(&scope, "scope", string(machine.URLIngress), "the URL's audience: ingress (you) or pool (the instances fenced to it, and the one it is fenced to)")
-	cmd.Flags().BoolVar(&credential, "credential", false, "also print the credential the URL answers, where the driver mints one, as HEADER: TOKEN (or \"(in the URL)\" where the URL holds it), then when it expires")
+	cmd.Flags().BoolVar(&credential, "credential", false, "also print the credential the URL answers, where the driver mints one, as HEADER: TOKEN (or \"(in the URL)\" where the URL holds it), then when it expires (\"never\" for a token with no expiry)")
 	return cmd
 }
 
@@ -635,4 +640,13 @@ func parseURLRequests(values []string) (machine.URLRequests, error) {
 		seen[scope] = true
 	}
 	return urls, nil
+}
+
+// expiry is when c expires, as RFC 3339, or "never" for a token with no
+// expiry (a shared credential, machine.URLCapabilities.Shared).
+func expiry(c *machine.Credential) string {
+	if c.Expires.IsZero() {
+		return "never"
+	}
+	return c.Expires.UTC().Format(time.RFC3339)
 }

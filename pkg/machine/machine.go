@@ -247,7 +247,7 @@ type Capabilities struct {
 	// with no earlier deadline: the engine waits that long for a forced stop
 	// before it says the machine may still be running. Zero is the engine's
 	// default, a minute. A driver whose Kill asks its provider to stop the
-	// machine and waits for it to report stopped (boxd, archil, daytona)
+	// machine and waits for it to report stopped (boxd, archil, daytona, boat)
 	// reports more than Kill's own bound on that wait and the requests
 	// before it.
 	KillLimit time.Duration `json:"killLimit,omitempty"`
@@ -330,6 +330,24 @@ type URLCapabilities struct {
 	// the guest's root cannot loosen or answer it, and refuses a request
 	// without it before the guest sees it.
 	Credential bool `json:"credential,omitempty"`
+	// Shared reports that the credential is the service's own rather than
+	// minted for each caller (Boat's port token; ADR 26-12-08-916): every
+	// Service call gives the same token, with no ID (RevokeCredential is
+	// ErrUnsupported, which here means it ends only with its machine, not
+	// that it expires) and no expiry (Credential.Expires is zero). Only the
+	// machine's destroy retires it; after a commit it reaches only the
+	// stopped committed VM. Set only with Credential.
+	Shared bool `json:"shared,omitempty"`
+	// Cookie reports that a URL's credential, in the URL, earns a redirect
+	// from the provider's edge that sets a cookie, and only a request
+	// carrying that cookie reaches the guest (Boat; ADR 26-12-08-916 §9). A
+	// client gets the cookie first, with a GET whose redirect it follows,
+	// since a redirect drops a POST's body, sends later requests with the
+	// cookie, and gets it again when a request is redirected again. It
+	// follows the edge's redirect alone, told by its Location (the URL with
+	// its token removed) and the cookie it sets, never a guest's. Set only
+	// with Credential.
+	Cookie bool `json:"cookie,omitempty"`
 }
 
 // Of is the reach of scope.
@@ -843,7 +861,8 @@ type Service struct {
 	// Credential is what every URL above answers, on a driver that reports
 	// URLCapabilities.Credential, and nil on any other. Each call to
 	// Service mints a new one, which the driver neither keeps nor puts in
-	// the guest (ADR 26-11-17-311 §§3-4).
+	// the guest (ADR 26-11-17-311 §§3-4); on a driver that reports
+	// URLCapabilities.Shared it is the service's own, the same at each call.
 	Credential *Credential `json:"credential,omitempty"`
 }
 
@@ -860,7 +879,8 @@ func (s Service) URL(scope URLScope) string {
 // header Header names, or, where Header is empty, in the URL itself (a
 // signed URL), so a request carries nothing more (ADR 26-12-04-945). A
 // holder keeps it until Expires, and asks Service for a new one before
-// then, rather than one per request.
+// then, rather than one per request; one with no Expires, while the machine
+// lasts.
 type Credential struct {
 	// ID is the credential's handle: what RevokeCredential takes to revoke
 	// this credential alone, where the driver can. It is no secret, so a
@@ -880,7 +900,8 @@ type Credential struct {
 	// API.
 	Token string `json:"token"`
 	// Expires is when Token stops opening connections. A connection
-	// already open is not cut.
+	// already open is not cut. Zero is a token that does not expire, the
+	// service's own on a driver that reports URLCapabilities.Shared.
 	Expires time.Time `json:"expires"`
 }
 
@@ -1084,7 +1105,8 @@ type Driver interface {
 	// ErrNotRunning. A URL that outlives a stop (boxd's, archil's) is the
 	// same across stop and start. A driver that reports
 	// URLCapabilities.Credential mints a credential at each call, so only a
-	// caller that means to reach the service calls it.
+	// caller that means to reach the service calls it; one that also
+	// reports URLCapabilities.Shared gives the service's own instead.
 	Service(ctx context.Context, inst Instance) (Service, error)
 	// IssueKey makes the narrowest key the driver can for another host to
 	// run this pool's machines with. An issued key expires, and cannot
