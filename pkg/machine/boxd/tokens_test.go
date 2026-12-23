@@ -542,3 +542,71 @@ func TestTheMakerWaitsForNoToken(t *testing.T) {
 		}
 	}
 }
+
+// A saved token boxd refuses once its kind has been read made no machine, so
+// the create is sent again as the kind of the key's new token, which may be
+// another where the key was replaced behind a stand-in.
+func TestACreateRefusedAfterItsKindIsSentAgain(t *testing.T) {
+	for _, restored := range []bool{false, true} {
+		_, fake := fakeDriver(t, t.TempDir())
+		fake.tokens = machine.NewMemoryTokens()
+		member, org := fakeKeyOfKind(fake, "member"), fakeKeyOfKind(fake, "org")
+		keys := machine.StaticKey(member)
+		first := fakeKeyed(t, fake, machine.DefaultPool, keys)
+		spec := machine.InstanceSpec{Name: "dev"}
+		if restored {
+			base, err := commitFresh(t.Context(), first, "base")
+			if err != nil {
+				t.Fatal(err)
+			}
+			spec.From = &base
+		} else if _, err := first.Instances(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		var once sync.Once
+		fake.onVars = func() {
+			once.Do(func() {
+				fake.revokeTokens()
+				fake.mu.Lock()
+				defer fake.mu.Unlock()
+				fake.keys.byID[member.ID].secret = "bxd_retired"
+				fake.keys.byID[org.ID].secret = member.Secret
+			})
+		}
+		if _, err := fakeKeyed(t, fake, machine.DefaultPool, keys).Create(t.Context(), spec); err != nil {
+			t.Fatalf("restored %v: %v", restored, err)
+		}
+		if all, shared := sharedMachines(fake); all != 1 || shared != 1 {
+			t.Errorf("restored %v: %d machines, %d shared, want the org key's one", restored, all, shared)
+		}
+	}
+}
+
+// Reading the kind waits for a token, and for the one that replaces it, no
+// longer than one call does in all.
+func TestReadingTheKindWaitsNoLongerThanACall(t *testing.T) {
+	was := tokenWait
+	tokenWait = 3 * time.Second
+	t.Cleanup(func() { tokenWait = was })
+	fake, keys, _ := keyedFake(t, func() string { return "2" })
+	fake.tokens = machine.NewMemoryTokens()
+	d := fakeKeyed(t, fake, machine.DefaultPool, keys)
+	key, err := keys(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Another process was answered a 429, and then saves a token boxd
+	// refuses, which the first wait ends with.
+	save(fake.tokens, d.api.tokens, key.Secret, machine.SavedToken{RetryAt: time.Now().Add(2 * time.Second)})
+	time.AfterFunc(time.Second, func() {
+		save(fake.tokens, d.api.tokens, key.Secret, machine.SavedToken{Token: "stale", Expires: time.Now().Add(time.Hour)})
+	})
+	started := time.Now()
+	_, _, err = d.keyKind(t.Context())
+	if err == nil || !strings.Contains(err.Error(), "429") {
+		t.Errorf("%v, want boxd's 429", err)
+	}
+	if took := time.Since(started); took > tokenWait+500*time.Millisecond {
+		t.Errorf("waited %s, want at most %s", took, tokenWait)
+	}
+}
