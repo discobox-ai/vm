@@ -543,9 +543,7 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 		if err := driver.Destroy(ctx, inst); err != nil {
 			t.Fatalf("destroy again: %v", err)
 		}
-		if _, err := driver.Instance(ctx, inst.Name); !errors.Is(err, machine.ErrNotFound) {
-			t.Fatalf("a destroyed instance: %v, want ErrNotFound", err)
-		}
+		checkGone(t, driver, inst)
 	})
 
 	// A fresh VM is made from the driver's base, and runs a guest OS it
@@ -1505,9 +1503,7 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 		if err := driver.Destroy(ctx, inst); err != nil {
 			t.Fatalf("destroy a paused instance: %v", err)
 		}
-		if _, err := driver.Instance(ctx, inst.Name); !errors.Is(err, machine.ErrNotFound) {
-			t.Fatalf("a paused instance destroyed: %v, want ErrNotFound", err)
-		}
+		checkGone(t, driver, inst)
 	})
 
 	// A driver that reports Capabilities.Pause pauses a running machine
@@ -1590,9 +1586,7 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 		if err := driver.Destroy(ctx, inst); err != nil {
 			t.Fatalf("destroy a paused instance: %v", err)
 		}
-		if _, err := driver.Instance(ctx, inst.Name); !errors.Is(err, machine.ErrNotFound) {
-			t.Fatalf("a paused instance destroyed: %v, want ErrNotFound", err)
-		}
+		checkGone(t, driver, inst)
 	})
 
 	// A paused machine keeps its memory on its host, so it holds its slot
@@ -1810,9 +1804,7 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 		case err != nil:
 			t.Fatalf("remove %s: %v", committed.Name, err)
 		default:
-			if _, err := driver.Instance(ctx, committed.Name); !errors.Is(err, machine.ErrNotFound) {
-				t.Fatalf("a removed committed VM: %v, want ErrNotFound", err)
-			}
+			checkGone(t, driver, committed)
 		}
 		m = boot(t, create(t, of(second)))
 		if got := readMarker(t, m, marker+"/proof.txt"); got != "committed" {
@@ -1822,6 +1814,16 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 			t.Fatalf("a VM of the second committed VM reads %q from its own", got)
 		}
 	})
+}
+
+// checkGone fails the test if the driver still finds a VM its Destroy has
+// removed, by its name. It prints both IDs, which tell the removed VM from
+// another of its name.
+func checkGone(t *testing.T, driver machine.Driver, removed machine.Instance) {
+	t.Helper()
+	if found, err := driver.Instance(context.Background(), removed.Name); !errors.Is(err, machine.ErrNotFound) {
+		t.Fatalf("VM %s (ID %q), removed, is looked up: found %+v, %v; want ErrNotFound", removed.Name, removed.ID, found, err)
+	}
 }
 
 // startSleeper starts a process in the guest that outlives the exec that
