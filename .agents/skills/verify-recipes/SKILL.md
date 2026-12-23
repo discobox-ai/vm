@@ -56,11 +56,13 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o <its own dir>/disco-vm ./cmd/d
 - With a `BOXD_API_KEY` inside a discobox, ask `discobox-access` for it with
   the one route `POST app.boxd.sh/api/v1/auth/token body=/api_key`. Say in
   the justification that it must be of a throwaway org. Then run
-  `eval "$(discobox-access env)"`, and run the CLI and the suites directly.
+  `eval "$(discobox-access env)"`, and run the CLI and `TestConformance`
+  directly. For `internal/e2e`, exchange the key once first (below).
   If every call stops at `exchange API key: 401`, look at the POST in
   `discobox-access audit`, and check that the route has `body=`.
-- With a `BOXD_TOKEN` that is a token and not a `bxd_` key (host `boxd.sh`),
-  ask for a use naming disco-vm and boxd broadly, and run every command as
+- With a stand-in from `discobox-access` in `BOXD_TOKEN` that is a token and
+  not a `bxd_` key (host `boxd.sh`), ask for a use naming disco-vm and boxd
+  broadly, and run every command as
   `discobox-access run --use <id> -- disco-vm ...`. Each run gets a sentinel
   that lives five minutes, which is too short for the suites. The token goes
   as the gRPC bearer header, which a header swap covers; whether one can be
@@ -79,6 +81,7 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o <its own dir>/disco-vm ./cmd/d
   `https://app.boxd.sh/api/v1/auth/token`), then run with that token as
   `BOXD_TOKEN` and with `BOXD_API_KEY` unset. The token lives an hour. Keep it
   in a file only you can read, outside the repository, and delete it after.
+  This is a real token, so the safety rules above apply to it.
 - Isolate state: `export DISCO_VM_POOL=<a scratch pool, e.g. vtest>
   DISCO_VM_DRIVER=boxd BOXD_REGION=fra` (or `nyc`: the region is required). boxd keeps
   everything (ADR 26-10-23-417): a committed VM is a snapshot and a VM a
