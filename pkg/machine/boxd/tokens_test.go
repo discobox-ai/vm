@@ -582,6 +582,54 @@ func TestACreateRefusedAfterItsKindIsSentAgain(t *testing.T) {
 	}
 }
 
+// TestACreateSentAgainIsCheckedForTheNewKind: a create refused after its kind
+// was read is sent again only if a key of the new token's kind may make it.
+// An org key fences no VM and gives no pool URL.
+func TestACreateSentAgainIsCheckedForTheNewKind(t *testing.T) {
+	for name, spec := range map[string]machine.InstanceSpec{
+		"fenced":            {Name: "dev", Egress: &machine.EgressTo{Instance: "target"}},
+		"a strict pool URL": {Name: "dev", URLs: machine.URLRequests{Pool: machine.URLRequest{Mode: machine.URLOn, Strict: true}}},
+	} {
+		_, fake := fakeDriver(t, t.TempDir())
+		fake.tokens = machine.NewMemoryTokens()
+		member, org := fakeKeyOfKind(fake, "member"), fakeKeyOfKind(fake, "org")
+		keys := machine.StaticKey(member)
+		// The target is on its network already, so a fenced create only
+		// reads it.
+		for _, made := range []machine.InstanceSpec{{Name: "target"}, {Name: "other", Egress: &machine.EgressTo{Instance: "target"}}} {
+			if _, err := fakeKeyed(t, fake, machine.DefaultPool, keys).Create(t.Context(), made); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// An org key takes the member key's place, and boxd refuses the
+		// saved token, once the member key's create has been allowed.
+		var once sync.Once
+		replace := func() {
+			once.Do(func() {
+				clear(fake.keys.jwts)
+				fake.keys.byID[member.ID].secret = "bxd_retired"
+				fake.keys.byID[org.ID].secret = member.Secret
+			})
+		}
+		if spec.Egress != nil {
+			fake.onGetVM = replace
+		} else {
+			fake.onVars = func() {
+				fake.mu.Lock()
+				defer fake.mu.Unlock()
+				replace()
+			}
+		}
+		_, err := fakeKeyed(t, fake, machine.DefaultPool, keys).Create(t.Context(), spec)
+		if !errors.Is(err, machine.ErrUnsupported) {
+			t.Errorf("%s: %v, want ErrUnsupported", name, err)
+		}
+		if all, _ := sharedMachines(fake); all != 2 {
+			t.Errorf("%s: %d machines, want the first two alone", name, all)
+		}
+	}
+}
+
 // Reading the kind waits for a token, and for the one that replaces it, no
 // longer than one call does in all.
 func TestReadingTheKindWaitsNoLongerThanACall(t *testing.T) {

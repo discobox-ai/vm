@@ -187,7 +187,9 @@ names of its machines and snapshots (the root
   because the new JWT may be of a key of the other kind. When the call that
   reads the kind is refused, the kind is read again with the new JWT. When
   `CreateVm` or `CreateVmFromSnapshot` is refused, `Create` reads the kind of
-  the new JWT and sends the create once more as that kind.
+  the new JWT and sends the create once more as that kind. It checks first that
+  a key of that kind may make the VM, because an `org` key fences no VM and
+  gives no pool URL.
   A JWT this process exchanged itself, and any refusal on a stream, is the
   caller's error. A refused JWT is never used again by the process, even
   where the cache still has it.
