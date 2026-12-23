@@ -102,8 +102,8 @@ func (d *Driver) Report(context.Context, machine.Instance) (machine.Report, erro
 	return machine.Report{}, nil
 }
 
-// Create makes a VM on the server, which finds its From by name in its
-// pool, and starts it there if requested. Start with a window is refused.
+// Create makes a VM on the server, which finds its From by name and ID in
+// its pool, and starts it there if requested. Start with a window is refused.
 func (d *Driver) Create(ctx context.Context, spec machine.InstanceSpec) (machine.Instance, error) {
 	if spec.Start != nil && spec.Start.GUI {
 		return machine.Instance{}, fmt.Errorf("served: a window is never served: %w", machine.ErrUnsupported)
@@ -131,7 +131,7 @@ func (d *Driver) Create(ctx context.Context, spec machine.InstanceSpec) (machine
 		// Not strict: the driver's default, which the caller takes.
 	}
 	if spec.From != nil {
-		req.From, req.FromPool = spec.From.Name, spec.From.Pool
+		req.From, req.FromID, req.FromPool = spec.From.Name, spec.From.ID, spec.From.Pool
 	}
 	var inst machine.Instance
 	return inst, d.call(ctx, http.MethodPost, "/v1/vms", req, &inst)
@@ -140,7 +140,7 @@ func (d *Driver) Create(ctx context.Context, spec machine.InstanceSpec) (machine
 // Instance is the pool's VM of a name.
 func (d *Driver) Instance(ctx context.Context, name string) (machine.Instance, error) {
 	var inst machine.Instance
-	return inst, d.call(ctx, http.MethodGet, vmPath(name, ""), nil, &inst)
+	return inst, d.call(ctx, http.MethodGet, namePath(name), nil, &inst)
 }
 
 // Instances lists the pool's VMs.
@@ -151,7 +151,7 @@ func (d *Driver) Instances(ctx context.Context) ([]machine.Instance, error) {
 
 // Destroy removes a VM; one already gone is not an error.
 func (d *Driver) Destroy(ctx context.Context, inst machine.Instance) error {
-	err := d.call(ctx, http.MethodDelete, vmPath(inst.Name, ""), nil, nil)
+	err := d.call(ctx, http.MethodDelete, vmPath(inst, ""), nil, nil)
 	if errors.Is(err, machine.ErrNotFound) {
 		return nil
 	}
@@ -179,17 +179,17 @@ func (d *Driver) Start(ctx context.Context, inst machine.Instance, opts machine.
 	if opts.GUI {
 		return nil, fmt.Errorf("served: a window is never served: %w", machine.ErrUnsupported)
 	}
-	if err := d.call(ctx, http.MethodPost, vmPath(inst.Name, "/start"), nil, nil); err != nil {
+	if err := d.call(ctx, http.MethodPost, vmPath(inst, "/start"), nil, nil); err != nil {
 		return nil, err
 	}
-	return d.machine(inst.Name), nil
+	return d.machine(inst), nil
 }
 
 // State is the server's Driver.State. One this client does not know is an
 // error, not a guess.
 func (d *Driver) State(ctx context.Context, inst machine.Instance) (machine.State, error) {
 	var resp stateResponse
-	if err := d.call(ctx, http.MethodGet, vmPath(inst.Name, "/state"), nil, &resp); err != nil {
+	if err := d.call(ctx, http.MethodGet, vmPath(inst, "/state"), nil, &resp); err != nil {
 		return "", err
 	}
 	switch resp.State {
@@ -211,7 +211,7 @@ func (d *Driver) Attach(ctx context.Context, inst machine.Instance) (machine.Mac
 	case state == machine.StateStopped:
 		return nil, fmt.Errorf("instance %s: %w", inst.Name, machine.ErrNotRunning)
 	}
-	return d.machine(inst.Name), nil
+	return d.machine(inst), nil
 }
 
 // running is whether the VM has not stopped: a paused one is held, and has
@@ -224,14 +224,14 @@ func (d *Driver) running(ctx context.Context, inst machine.Instance) (bool, erro
 // Commit commits the stopped VM on the server.
 func (d *Driver) Commit(ctx context.Context, inst machine.Instance) (machine.Instance, error) {
 	var committed machine.Instance
-	return committed, d.call(ctx, http.MethodPost, vmPath(inst.Name, "/commit"), nil, &committed)
+	return committed, d.call(ctx, http.MethodPost, vmPath(inst, "/commit"), nil, &committed)
 }
 
 // Listen is the served driver's, which OpStart allows, since a start
 // writes it to the guest.
 func (d *Driver) Listen(ctx context.Context, inst machine.Instance) (string, error) {
 	var resp listenResponse
-	return resp.Listen, d.call(ctx, http.MethodGet, vmPath(inst.Name, "/listen"), nil, &resp)
+	return resp.Listen, d.call(ctx, http.MethodGet, vmPath(inst, "/listen"), nil, &resp)
 }
 
 // Service is the served driver's, unnarrowed (ADR 26-11-14-610), with the
@@ -241,7 +241,7 @@ func (d *Driver) Listen(ctx context.Context, inst machine.Instance) (string, err
 // ingress URL forces it off in Options.Create.
 func (d *Driver) Service(ctx context.Context, inst machine.Instance) (machine.Service, error) {
 	var service machine.Service
-	return service, d.call(ctx, http.MethodGet, vmPath(inst.Name, "/service"), nil, &service)
+	return service, d.call(ctx, http.MethodGet, vmPath(inst, "/service"), nil, &service)
 }
 
 // RevokeCredential is the served driver's (OpRevokeCredential), where the
@@ -265,7 +265,15 @@ func (d *Driver) RevokeKey(context.Context, machine.Key) error {
 	return fmt.Errorf("served: %w", machine.ErrNoKey)
 }
 
-func vmPath(name, rest string) string { return "/v1/vms/" + url.PathEscape(name) + rest }
+// namePath is the path of the VM of a name, for Instance alone, which has no
+// ID to send.
+func namePath(name string) string { return "/v1/vms/" + url.PathEscape(name) }
+
+// vmPath is the path of any other request about one VM, which names it by
+// name and ID: the name may be a later VM's by now.
+func vmPath(inst machine.Instance, rest string) string {
+	return namePath(inst.Name) + rest + "?" + url.Values{idParam: {inst.ID}}.Encode()
+}
 
 // call makes one request, with body as JSON where it is not nil, and decodes
 // the answer into out where it is not nil.
@@ -350,11 +358,11 @@ func (d *Driver) upgrade(ctx context.Context, path, token string) (net.Conn, err
 	return &netutil.BufConn{Conn: conn, R: reader}, nil
 }
 
-// machine is the server's running VM of a name, attached.
-func (d *Driver) machine(name string) *remoteMachine {
-	m := &remoteMachine{d: d, name: name, done: make(chan struct{})}
+// machine is the server's running VM, attached.
+func (d *Driver) machine(inst machine.Instance) *remoteMachine {
+	m := &remoteMachine{d: d, inst: inst, done: make(chan struct{})}
 	m.Client = guest.NewClient(func(ctx context.Context) (net.Conn, error) {
-		return d.upgrade(ctx, vmPath(name, "/guest"), guestUpgrade)
+		return d.upgrade(ctx, vmPath(inst, "/guest"), guestUpgrade)
 	})
 	return m
 }
@@ -365,7 +373,7 @@ func (d *Driver) machine(name string) *remoteMachine {
 type remoteMachine struct {
 	*guest.Client
 	d        *Driver
-	name     string
+	inst     machine.Instance
 	done     chan struct{}
 	err      error
 	watching sync.Once
@@ -431,7 +439,7 @@ func (m *remoteMachine) Shutdown(ctx context.Context, reboot bool) error {
 
 // Kill forces the VM off; one already stopped is not an error.
 func (m *remoteMachine) Kill(ctx context.Context) error {
-	err := m.d.call(ctx, http.MethodPost, vmPath(m.name, "/kill"), nil, nil)
+	err := m.d.call(ctx, http.MethodPost, vmPath(m.inst, "/kill"), nil, nil)
 	if errors.Is(err, machine.ErrNotRunning) || errors.Is(err, machine.ErrNotFound) {
 		return nil
 	}
@@ -444,7 +452,7 @@ func (m *remoteMachine) Pause(ctx context.Context) error {
 	if !m.d.Capabilities().Pause {
 		return fmt.Errorf("the served driver cannot pause a VM: %w", machine.ErrUnsupported)
 	}
-	return m.d.call(ctx, http.MethodPost, vmPath(m.name, "/pause"), nil, nil)
+	return m.d.call(ctx, http.MethodPost, vmPath(m.inst, "/pause"), nil, nil)
 }
 
 // Dial opens a stream to the agent's port or the service's, through the
@@ -453,7 +461,7 @@ func (m *remoteMachine) Dial(ctx context.Context, port uint32) (net.Conn, error)
 	if !guest.DialablePort(port) {
 		return nil, fmt.Errorf("guest port %d: a caller reaches the agent's port (%d) and the service's (%d) alone: %w", port, guest.AgentPort, guest.ServicePort, machine.ErrUnsupported)
 	}
-	return m.d.upgrade(ctx, vmPath(m.name, "/dial?port="+strconv.FormatUint(uint64(port), 10)), dialUpgrade)
+	return m.d.upgrade(ctx, vmPath(m.inst, "/dial")+"&port="+strconv.FormatUint(uint64(port), 10), dialUpgrade)
 }
 
 // giveUp is how long the server may fail to answer before a machine is
@@ -468,7 +476,7 @@ func (m *remoteMachine) Done() <-chan struct{} {
 			var failing time.Time
 			for {
 				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-				running, err := m.d.running(ctx, machine.Instance{Name: m.name})
+				running, err := m.d.running(ctx, m.inst)
 				cancel()
 				switch {
 				case errors.Is(err, machine.ErrNotFound):
@@ -478,7 +486,7 @@ func (m *remoteMachine) Done() <-chan struct{} {
 					if failing.IsZero() {
 						failing = time.Now()
 					} else if time.Since(failing) > giveUp {
-						m.err = fmt.Errorf("served: instance %s: the server stopped answering: %w", m.name, err)
+						m.err = fmt.Errorf("served: instance %s: the server stopped answering: %w", m.inst.Name, err)
 						close(m.done)
 						return
 					}

@@ -11,9 +11,21 @@ one pool agent, on that pool's tagged channel.
 `Handler(driver, Options)` serves one driver, made for one pool. The
 embedder authenticates the channel; the handler authenticates no one.
 
-- **Scope.** A client names VMs, never IDs or paths. The server finds every
-  name, a create's `From` included, in its driver's
-  pool, and hands the driver only what it found.
+- **Scope.** A client names VMs, never paths. The server finds every VM, a
+  create's `From` included, in its driver's pool, and hands the driver only
+  what it found.
+- **Name and ID.** Every request about one VM but `Instance`, which is how a
+  client learns the ID, carries both (`?id=`, a create's `fromId`), a
+  machine's guest, dial, kill, and pause included. The server acts on the VM
+  of that name and ID: the one that holds the name, or one its pool lists,
+  since an interrupted install can have lost its name to a later VM. It looks
+  in the list when the name lookup fails too. With no such VM it answers not
+  found, or the lookup's own error. It refuses a request with no ID. It never
+  falls back to the name, which can be a later VM's by then. A create's
+  `From` is the exception to the list: it must be the VM that holds its name,
+  because a list reports no egress fence and the create hook may read
+  `From`'s. A create's egress target is
+  a name alone, as `machine.EgressTo` has it.
 - **Allow-list.** `Options.Allow` lists operations (`Op`), each a group of
   driver calls in the engine's terms; `Options.Fields` lists what a create
   may set past its name (`Field`). Anything else is refused with

@@ -61,7 +61,7 @@ func Handler(driver machine.Driver, opts Options) (http.Handler, error) {
 	mux.HandleFunc("POST /v1/check", s.op(OpCapabilities, s.check))
 	mux.HandleFunc("GET /v1/vms", s.op(OpList, s.list))
 	mux.HandleFunc("POST /v1/vms", s.op(OpCreate, s.create))
-	mux.HandleFunc("GET /v1/vms/{name}", s.vm(OpGet, s.get))
+	mux.HandleFunc("GET /v1/vms/{name}", s.op(OpGet, s.get))
 	mux.HandleFunc("DELETE /v1/vms/{name}", s.vm(OpRemove, s.remove))
 	mux.HandleFunc("POST /v1/vms/{name}/start", s.vm(OpStart, s.start))
 	mux.HandleFunc("GET /v1/vms/{name}/state", s.vm(OpState, s.state))
@@ -110,11 +110,11 @@ func (s *server) op(op Op, h http.HandlerFunc) http.HandlerFunc {
 
 func refused(op Op) error { return fmt.Errorf("%s: %w", op, ErrRefused) }
 
-// vm is op on the pool's VM the path names, found in the driver's pool. A
-// client names a VM, and the driver receives the server-resolved instance.
+// vm is op on the pool's VM of the path's name and the query's ID, found in
+// the driver's pool, so the driver receives the server-resolved instance.
 func (s *server) vm(op Op, h func(http.ResponseWriter, *http.Request, machine.Instance)) http.HandlerFunc {
 	return s.op(op, func(w http.ResponseWriter, r *http.Request) {
-		inst, err := s.find(r.Context(), r.PathValue("name"))
+		inst, err := s.find(r.Context(), r.PathValue("name"), r.URL.Query().Get(idParam))
 		if err != nil {
 			writeError(w, err)
 			return
@@ -141,7 +141,7 @@ func notAnother(found machine.Instance, pool string) error {
 // is given no pool, and so finds the target in its own.
 func (s *server) target(ctx context.Context, e machine.EgressTo) (*machine.EgressTo, error) {
 	if e.Pool != "" {
-		found, err := s.find(ctx, e.Instance)
+		found, err := s.named(ctx, e.Instance)
 		if err != nil && !errors.Is(err, machine.ErrNotFound) {
 			return nil, err
 		}
@@ -152,8 +152,56 @@ func (s *server) target(ctx context.Context, e machine.EgressTo) (*machine.Egres
 	return &machine.EgressTo{Instance: e.Instance}, nil
 }
 
-// find is the pool's VM of a name.
-func (s *server) find(ctx context.Context, name string) (machine.Instance, error) {
+// from is the VM a create copies: the one that holds the name, with the ID.
+// It is never taken from the pool's list, which reports no fence, and the
+// embedder's hook may read From's.
+func (s *server) from(ctx context.Context, req createRequest) (machine.Instance, error) {
+	if req.FromID == "" {
+		return machine.Instance{}, fmt.Errorf("create from %s: a request with no ID: %w", req.From, ErrRefused)
+	}
+	named, err := s.named(ctx, req.From)
+	if err != nil {
+		return machine.Instance{}, err
+	}
+	if err := notAnother(named, req.FromPool); err != nil {
+		return machine.Instance{}, err
+	}
+	if named.ID != req.FromID {
+		return machine.Instance{}, fmt.Errorf("VM %s of ID %s: %w", req.From, req.FromID, machine.ErrNotFound)
+	}
+	return named, nil
+}
+
+// find is the pool's VM of a name and an ID, never another VM of the name. An
+// ID the name does not lead to is searched for in the pool's list: an
+// interrupted install can have lost its name to a later VM. That holds where
+// looking the name up fails too, as it does while the later VM is being
+// installed, and the failure is the answer only for an ID the list lacks.
+func (s *server) find(ctx context.Context, name, id string) (machine.Instance, error) {
+	if id == "" {
+		return machine.Instance{}, fmt.Errorf("VM %s: a request with no ID: %w", name, ErrRefused)
+	}
+	named, nameErr := s.named(ctx, name)
+	if nameErr == nil && named.ID == id {
+		return named, nil
+	}
+	all, err := s.driver.Instances(ctx)
+	if err != nil {
+		return machine.Instance{}, err
+	}
+	for _, inst := range all {
+		if inst.ID == id && inst.Name == name {
+			return inst, nil
+		}
+	}
+	if nameErr != nil && !errors.Is(nameErr, machine.ErrNotFound) {
+		return machine.Instance{}, nameErr
+	}
+	return machine.Instance{}, fmt.Errorf("VM %s of ID %s: %w", name, id, machine.ErrNotFound)
+}
+
+// named is the pool's VM that holds a name.
+func (s *server) named(ctx context.Context, name string) (machine.Instance, error) {
 	if err := machine.ValidateName(name); err != nil {
 		return machine.Instance{}, fmt.Errorf("%w: %w", err, machine.ErrNotFound)
 	}
@@ -258,17 +306,14 @@ func (s *server) create(w http.ResponseWriter, r *http.Request) {
 		spec.URLs = *req.URLs
 	}
 	if req.From != "" {
-		from, err := s.find(r.Context(), req.From)
-		if err == nil {
-			err = notAnother(from, req.FromPool)
-		}
+		from, err := s.from(r.Context(), req)
 		if err != nil {
 			writeError(w, err)
 			return
 		}
 		spec.From = &from
-	} else if req.FromPool != "" {
-		writeError(w, fmt.Errorf("create: a pool with no From: %w", ErrRefused))
+	} else if req.FromID != "" || req.FromPool != "" {
+		writeError(w, fmt.Errorf("create: an ID or a pool with no From: %w", ErrRefused))
 		return
 	}
 	if s.opts.Create != nil {
@@ -285,7 +330,13 @@ func (s *server) create(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, inst)
 }
 
-func (s *server) get(w http.ResponseWriter, _ *http.Request, inst machine.Instance) {
+// get is the one request by name alone: it is how a client learns an ID.
+func (s *server) get(w http.ResponseWriter, r *http.Request) {
+	inst, err := s.named(r.Context(), r.PathValue("name"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, inst)
 }
 
@@ -412,7 +463,7 @@ func (s *server) guestOps(w http.ResponseWriter, r *http.Request) {
 		writeError(w, refused("guest"))
 		return
 	}
-	inst, err := s.find(r.Context(), r.PathValue("name"))
+	inst, err := s.find(r.Context(), r.PathValue("name"), r.URL.Query().Get(idParam))
 	if err != nil {
 		writeError(w, err)
 		return
