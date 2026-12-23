@@ -66,6 +66,10 @@
   context) or its control API, never by killing its process, or the guest
   runs on with no shim, no `shim.json`, and its slot released. A review
   found a give-up that killed the shim (#130).
+- **A removal's kill has its own deadline.** `Engine.Remove` with force
+  calls `Destroy` after a stop that failed, with no deadline, and vz's and
+  libkrun's `Kill` ignore their context. An unbounded `/kill` hung `rm -f`
+  (a review of vm#403 found it).
 - **A removal waits for every process that holds the instance's files,
   not only for its machine.** A shim lets go of `boot.lock` and `shim.json`
   before it exits and holds `shim.log` to the end, so `Destroy` waits on

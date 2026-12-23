@@ -684,8 +684,13 @@ func (d *Driver) Destroy(ctx context.Context, inst machine.Instance) error {
 		}
 	}
 	dir := d.instanceDir(inst.ID)
+	var killErr error
 	if shim, err := d.openShim(inst.ID); err == nil {
-		_ = shim.kill(ctx)
+		// Bounded here: a hypervisor's Kill may wait on its VM whatever
+		// its context says, and a forced remove brings no deadline.
+		killCtx, cancel := context.WithTimeout(ctx, destroyKillLimit)
+		killErr = shim.kill(killCtx)
+		cancel()
 	}
 	if _, err := os.Stat(dir); errors.Is(err, fs.ErrNotExist) {
 		return d.release(inst)
@@ -697,6 +702,9 @@ func (d *Driver) Destroy(ctx context.Context, inst machine.Instance) error {
 	// open, so the lock goes last, and its directory once it is released.
 	unlock, err := fsutil.TryLock(filepath.Join(dir, bootLockName))
 	if errors.Is(err, fsutil.ErrLocked) {
+		if killErr != nil {
+			return fmt.Errorf("instance %s was not forced off, so it is not removed; it may still be running: %w", inst.Name, killErr)
+		}
 		return fmt.Errorf("instance %s is being booted, by a start still waiting on its shim or by a process that runs it itself; remove it once that start has finished or given up, or that process has stopped it", inst.Name)
 	}
 	if err != nil {
@@ -738,6 +746,10 @@ func (d *Driver) Destroy(ctx context.Context, inst machine.Instance) error {
 	}
 	return d.release(inst)
 }
+
+// destroyKillLimit bounds how long a removal waits for a shim to force its
+// machine off. A test shortens it.
+var destroyKillLimit = 30 * time.Second
 
 // shimExitWait bounds how long a removal waits for a shim whose machine
 // has stopped to exit: its control server's shutdown alone may take 5 s.
