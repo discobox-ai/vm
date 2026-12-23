@@ -79,9 +79,15 @@ public `Instances`.
 ### 3. `Engine.Get` reads the VM it finds again
 
 When `Engine.Get` finds a VM by ID in the list, it calls `Instance` with that
-VM's name and returns the result. If the VM of that name now has another ID,
-`Engine.Get` returns `ErrNotFound`, because the VM the caller asked for is
-gone. A lookup by name does not change.
+VM's name and returns the result. If no VM has that name any more, or the VM
+of that name now has another ID, `Engine.Get` returns `ErrNotFound`, because
+the VM the caller asked for is gone. A lookup by name does not change.
+
+An interrupted install is the exception: `Engine.Get` returns the entry from
+the list and does not call `Instance`. On hcs, vz, and fake, a later VM may
+have taken the install's name, and then only its ID reaches it, to remove it.
+The entry's `Egress` is nil because it came from a list. That nil does not
+mean that the entry is open.
 
 `Engine.List` returns what `Instances` returns, and its comment says that the
 fences are left out.

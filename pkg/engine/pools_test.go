@@ -3,6 +3,10 @@ package engine_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/discobox-ai/vm/pkg/engine"
@@ -64,6 +68,13 @@ func TestAnInstanceIsFencedToAnotherPools(t *testing.T) {
 	if found, err := replaced.Get(ctx, box.ID); !errors.Is(err, engine.ErrNotFound) {
 		t.Fatalf("a VM made again under its name since it was listed is found %+v: %v, want ErrNotFound", found, err)
 	}
+	removed, err := engine.Open(gone{pool.Driver}, "pool-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if found, err := removed.Get(ctx, box.ID); !errors.Is(err, engine.ErrNotFound) {
+		t.Fatalf("a VM removed since it was listed is found %+v: %v, want ErrNotFound", found, err)
+	}
 	if _, err := pool.Create(ctx, engine.CreateOptions{From: "base", Name: "lost", Egress: &machine.EgressTo{Instance: "machine"}}); !errors.Is(err, machine.ErrNotFound) {
 		t.Fatalf("fenced to another pool's instance, its pool not named: %v, want machine.ErrNotFound", err)
 	}
@@ -88,4 +99,46 @@ func (m madeAgain) Instance(ctx context.Context, name string) (machine.Instance,
 	inst, err := m.Driver.Instance(ctx, name)
 	inst.ID += "-again"
 	return inst, err
+}
+
+// gone is a driver whose every VM is removed by the time it is looked up by
+// name.
+type gone struct{ machine.Driver }
+
+func (gone) Instance(context.Context, string) (machine.Instance, error) {
+	return machine.Instance{}, machine.ErrNotFound
+}
+
+// An interrupted install whose name a later VM took is found, and removed, by
+// its ID: its name leads to the other VM, which is left as it was.
+func TestAnInterruptedInstallIsRemovedByItsID(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	e, err := engine.Open(fakeDriver(t, root, ""), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	later, err := e.Install(ctx, "taken", engine.InstallOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// What an install an older disco-vm killed left, its name claimed since.
+	orphan := filepath.Join(root, "instances", "orphan00001")
+	if err := os.MkdirAll(filepath.Join(orphan, "machine"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	record := fmt.Sprintf(`{"id":"orphan00001","name":"taken","guestOS":%q,"pool":"default","pid":0}`, runtime.GOOS)
+	if err := os.WriteFile(filepath.Join(orphan, "installing.json"), []byte(record), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	found, err := e.Get(ctx, "orphan00001")
+	if err != nil || found.ID != "orphan00001" || !found.Interrupted {
+		t.Fatalf("the interrupted install, by its ID: %+v, %v", found, err)
+	}
+	if err := e.Remove(ctx, found, false); err != nil {
+		t.Fatal(err)
+	}
+	if all, err := e.List(ctx); err != nil || len(all) != 1 || all[0].ID != later.ID {
+		t.Fatalf("VMs after the removal: %+v, %v; want %s alone", all, err, later.ID)
+	}
 }
