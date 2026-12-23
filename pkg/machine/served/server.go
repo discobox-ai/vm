@@ -215,6 +215,12 @@ func (s *server) list(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	// A list carries states only to a client that may ask for one.
+	if !s.allowed(OpState) {
+		for i := range all {
+			all[i].State = ""
+		}
+	}
 	writeJSON(w, http.StatusOK, all)
 }
 

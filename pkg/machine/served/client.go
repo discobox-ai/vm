@@ -143,10 +143,29 @@ func (d *Driver) Instance(ctx context.Context, name string) (machine.Instance, e
 	return inst, d.call(ctx, http.MethodGet, vmPath(name, ""), nil, &inst)
 }
 
-// Instances lists the pool's VMs.
+// Instances lists the pool's VMs, each with the state the server's driver
+// listed. One this client does not know is left out, so the caller asks
+// State, which refuses it.
 func (d *Driver) Instances(ctx context.Context) ([]machine.Instance, error) {
 	var all []machine.Instance
-	return all, d.call(ctx, http.MethodGet, "/v1/vms", nil, &all)
+	if err := d.call(ctx, http.MethodGet, "/v1/vms", nil, &all); err != nil {
+		return nil, err
+	}
+	for i := range all {
+		if !knownState(all[i].State) {
+			all[i].State = ""
+		}
+	}
+	return all, nil
+}
+
+// knownState reports whether state is one this client knows.
+func knownState(state machine.State) bool {
+	switch state {
+	case machine.StateStopped, machine.StateRunning, machine.StatePaused:
+		return true
+	}
+	return false
 }
 
 // Destroy removes a VM; one already gone is not an error.
@@ -192,12 +211,10 @@ func (d *Driver) State(ctx context.Context, inst machine.Instance) (machine.Stat
 	if err := d.call(ctx, http.MethodGet, vmPath(inst.Name, "/state"), nil, &resp); err != nil {
 		return "", err
 	}
-	switch resp.State {
-	case machine.StateStopped, machine.StateRunning, machine.StatePaused:
-		return resp.State, nil
-	default:
+	if !knownState(resp.State) {
 		return "", fmt.Errorf("served: instance %s is in a state this client does not know: %q", inst.Name, resp.State)
 	}
+	return resp.State, nil
 }
 
 // Attach returns the running VM's machine, ErrNotRunning, or ErrPaused.

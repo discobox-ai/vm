@@ -469,7 +469,9 @@ func (d *Driver) Instances(ctx context.Context) ([]machine.Instance, error) {
 	}
 	var out []machine.Instance
 	for n, sb := range vms {
-		out = append(out, d.instance(n, sb))
+		inst := d.instance(n, sb)
+		inst.State = listedState(sb.Status)
+		out = append(out, inst)
 	}
 	slices.SortFunc(out, func(a, b machine.Instance) int {
 		if c := a.Created.Compare(b.Created); c != 0 {
@@ -886,6 +888,21 @@ func (d *Driver) Boot(ctx context.Context, inst machine.Instance, opts machine.B
 		return nil, fmt.Errorf("daytona: %s is %s: %w", inst.Name, sb.Status, machine.ErrPaused)
 	}
 	return d.Start(ctx, inst, opts)
+}
+
+// listedState is the state a listing reports for a sandbox of a status: what
+// State answers for it, or none where the sandbox is starting or stopping, or
+// its status is one the driver does not know.
+func listedState(status string) machine.State {
+	switch status {
+	case statusRunning:
+		return machine.StateRunning
+	case statusPaused, statusPausing:
+		return machine.StatePaused
+	case statusStopped, statusFailed, statusLost:
+		return machine.StateStopped
+	}
+	return ""
 }
 
 // State is the sandbox's as Daytona has it: running, paused (or pausing),

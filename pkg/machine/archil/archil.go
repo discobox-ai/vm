@@ -499,7 +499,9 @@ func (d *Driver) Instances(ctx context.Context) ([]machine.Instance, error) {
 	}
 	var out []machine.Instance
 	for n, sb := range vms {
-		out = append(out, d.instance(n, sb))
+		inst := d.instance(n, sb)
+		inst.State = listedState(sb.Status)
+		out = append(out, inst)
 	}
 	slices.SortFunc(out, func(a, b machine.Instance) int {
 		if c := a.Created.Compare(b.Created); c != 0 {
@@ -750,6 +752,21 @@ func (d *Driver) settledSandbox(ctx context.Context, inst machine.Instance) (san
 		return sb, fmt.Errorf("archil: %s was pending, and neither runs nor has stopped after %s: %w", inst.Name, d.pendingLimit, machine.ErrUnavailable)
 	}
 	return sb, err
+}
+
+// listedState is the state a listing reports for a sandbox of a status: what
+// State answers for it, or none where the sandbox is pending or stopping, or
+// its status is one the driver does not know.
+func listedState(status string) machine.State {
+	switch status {
+	case "running":
+		return machine.StateRunning
+	case "paused", "pausing":
+		return machine.StatePaused
+	case "stopped", "exited", "failed":
+		return machine.StateStopped
+	}
+	return ""
 }
 
 // State is the sandbox's as Archil has it, read without waking it: running,
