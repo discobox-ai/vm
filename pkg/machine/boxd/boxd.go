@@ -974,7 +974,8 @@ func syncDisks(ctx context.Context, api boxdapi.BoxdApiClient, vm string) error 
 // that a machine is gone, since boxd has answered it for a machine it had just
 // made: a machine DestroyVm does not find is gone only once ListVms does not
 // list it either (or lists it destroying), and a machine no call has found yet
-// (seen false) is waited for until appearLimit.
+// (seen false) is waited for until appearLimit. A destroy still unanswered at
+// appearLimit may or may not have destroyed the machine.
 //
 // Neither answer is proof to a key that replaced the one the machine was made
 // with, since an org key finds no private machine and a person's finds no
@@ -1002,6 +1003,10 @@ func (d *Driver) destroyVM(vm string, seen bool, by *maker) error {
 		case asMaker && errors.Is(err, machine.ErrUnauthorized):
 			ctx, asMaker, refused = current, false, true
 			continue
+		case status.Code(err) == codes.DeadlineExceeded, errors.Is(err, context.DeadlineExceeded):
+			// A call that waits on its credential past the deadline fails
+			// with a plain context error, not a gRPC status.
+			return fmt.Errorf("boxd: machine %s may be left: destroy: %w", vm, err)
 		case !isNotFound(err):
 			return fmt.Errorf("boxd: machine %s is left: destroy: %w", vm, err)
 		}

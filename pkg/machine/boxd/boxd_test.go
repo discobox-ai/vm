@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
@@ -15,12 +16,14 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 
@@ -832,6 +835,51 @@ func TestCreateUndoneSaysWhatItLeft(t *testing.T) {
 		}
 		if err == nil || !strings.Contains(err.Error(), "undo the create of") || !strings.Contains(err.Error(), "machine "+left[0]+" "+tc.want) {
 			t.Fatalf("%s: a create that left %s failed with %v", tc.name, left[0], err)
+		}
+	}
+}
+
+// TestAnUndoThatRunsOutDuringADestroySaysTheMachineMayBeLeft: boxd answers
+// the undo's first destroy NotFound, and the wait's deadline passes during the
+// next one, either in flight or while it waits for its key.
+func TestAnUndoThatRunsOutDuringADestroySaysTheMachineMayBeLeft(t *testing.T) {
+	defer func(limit time.Duration) { appearLimit = limit }(appearLimit)
+	appearLimit = 2 * time.Second
+	for _, slowKey := range []bool{false, true} {
+		fake := newFakeAPI(t.TempDir())
+		fake.region = "fra"
+		srv := serveFakeTLS(t, fake)
+		tokens := fake.tokenServer()
+		t.Cleanup(tokens.Close)
+		fake.tokenURL = tokens.URL
+		fake.regions = []*boxdapi.Region{{Id: "fra", ApiEndpoint: fake.addr, Home: true, OrgState: "enabled"}}
+		var destroys, lists atomic.Int32
+		counting := srv.Config.Handler.(*countingHandler)
+		api := counting.next
+		counting.next = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "/ListVms") {
+				lists.Add(1)
+			}
+			if strings.HasSuffix(r.URL.Path, "/DestroyVm") && destroys.Add(1) > 1 {
+				<-r.Context().Done()
+				return
+			}
+			api.ServeHTTP(w, r)
+		})
+		roots := x509.NewCertPool()
+		roots.AddCert(srv.Certificate())
+		d := fakeKeyed(t, fake, machine.DefaultPool, func(ctx context.Context) (machine.Key, error) {
+			// The call after the first listing is the second destroy.
+			if slowKey && lists.Load() > 0 {
+				<-ctx.Done()
+				return machine.Key{}, ctx.Err()
+			}
+			return machine.Key{Driver: "boxd", Secret: fakeSession}, nil
+		})
+		d.api.creds = credentials.NewClientTLSFromCert(roots, "")
+		err := d.destroyVM("vm_unseen", false, nil)
+		if err == nil || !strings.Contains(err.Error(), "machine vm_unseen may be left: destroy:") {
+			t.Errorf("slow key %v: %v, want the destroy that ran out to name the machine as possibly left", slowKey, err)
 		}
 	}
 }

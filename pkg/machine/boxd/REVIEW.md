@@ -117,3 +117,8 @@
   as its arguments. (vm#354: `env K=V` on sudo's line logged every exec's
   variables, and moving them to `--preserve-env` still logged them, as
   `ENV=`.)
+- **A boxd call that runs out its deadline does not always fail with a gRPC
+  status.** The driver gets the credential before it sends a call. If the
+  deadline passes while the driver is getting the credential, the error is a
+  plain wrapped `context.DeadlineExceeded`, and `status.Code` reads `Unknown`.
+  Check for both. (vm#438.)
