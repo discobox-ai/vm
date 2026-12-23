@@ -6,7 +6,10 @@
   `Pause` on `machine.Driver`)
 - **Date**: 2026-12-23
 - **Issue**: #388
-- **Relates to**: 26-11-21-438 (a driver can pause a running machine)
+- **Relates to**: 26-11-21-438 (a driver can pause a running machine), and
+  26-12-07-520 (what `machine.Driver` holds; Proposed). §1 of 26-12-07-520
+  lists `Pause` among the methods `machine.Machine` keeps. Where the two
+  differ about `Pause`, this ADR applies.
 
 ## Context
 
@@ -52,23 +55,45 @@ required of every driver.
 | paused | returns nil, and asks for no pause |
 | being paused | waits for that pause. Returns nil once the VM is paused, and an error if the provider abandons the pause |
 | running | pauses it, waits, and returns as for a VM being paused |
-| starting, on archil and daytona | waits until it runs, then pauses it |
+| starting, on archil and daytona | waits until the sandbox is no longer starting, then applies the row for what it has become |
 | stopped, committed, or gone | returns `ErrNotRunning` |
 
 - `Driver.Pause` never resumes or starts a VM.
-- A wait ends when the caller's context ends, or at the driver's own limit,
-  whichever comes first. The error says the VM is not yet paused. The limits
-  are the ones the drivers have today: 5 minutes on boxd, and 10 minutes for
-  each wait on archil and daytona.
 - A pause that fails leaves the machine running, or says why the driver
   cannot tell.
 - A shim of another build still returns `ErrStale`.
 
+**A wait for a sandbox ends at any settled status.** A starting sandbox is
+settled once it is running, pausing, paused, stopping, or stopped. Another
+caller can pause or stop it before this pause reads it, so a wait for
+`running` alone could miss that status. A sandbox that settles as `stopping`
+or stopped is `ErrNotRunning`. A wait for a `pausing` sandbox ends at
+`paused`, `running`, or `stopped`, because a stop can follow the pause.
+
+**Every wait has a limit.** A wait also ends when the caller's context ends.
+`disco-vm pause` passes no deadline. The error says the VM is not yet paused.
+
+| Driver | Wait for a starting VM | Wait for the pause |
+|---|---|---|
+| archil | 1 minute (`pendingLimit`) | 10 minutes (`waitLimit`) |
+| daytona | 2 minutes (`startingLimit`) | 10 minutes (`waitLimit`) |
+| boxd | none | 5 minutes (`pauseLimit`) |
+| docker | none | 5 minutes, new |
+| hcs, vz, and fake | none | 5 minutes, new |
+
+vz's `Pause` ignores its context, and hcs waits on HCS with no time limit. So
+the local driver stops waiting at the limit itself, whether the VM is held by
+a shim or by the caller's process. The call into the hypervisor is not
+cancelled, and the VM may still become paused after the error. `Kill` may wait
+for that call too. The engine already stops waiting for a `Kill` after a time
+of its own. Whether `Kill` can stop a hcs or vz VM while a pause call is still
+running is left to the implementation.
+
 For each driver:
 
 - **archil** reads the sandbox's status and then does what its
-  `Machine.Pause` does now.
-- **daytona** does the same, with one change. A sandbox it has read as
+  `Machine.Pause` does now, with the waits above.
+- **daytona** does the same, with one more change. A sandbox it has read as
   `pausing` and then reads as `running` is a pause Daytona abandoned, and
   `Pause` fails at once. Today that wait ends only at the 10 minute limit. A
   `running` read just after Daytona takes the pause, before any `pausing`
@@ -85,13 +110,20 @@ For each driver:
   and waits for `suspended`, and an abandoned suspend fails only at the 5
   minute limit. What boxd answers to a second `SuspendVm` is also not known,
   and the implementation settles how to handle the answer.
-- **hcs, vz, and fake** send the shim's `/pause` without asking first whether
-  the machine is paused. A VM still booting has no shim that answers, so it is
-  `ErrNotRunning`, as now. vz reads a machine it is still pausing as paused. The
-  hypervisor's `Pause` holds a lock until the pause ends and does nothing to a
-  paused machine, so a second caller waits for the first pause. If the first
-  pause fails, the second caller's request asks again.
+- **hcs, vz, and fake** share the local driver. For a VM in a shim, it sends
+  the shim's `/pause` without asking first whether the machine is paused. A VM
+  still booting in a shim has no shim that answers, so it is `ErrNotRunning`,
+  as now. The hypervisor's `Pause` holds a lock until the pause ends and does
+  nothing to a paused machine, so a second caller waits for the first pause.
+  If the first pause fails, the second caller's request asks again.
 - **libkrun** returns `ErrUnsupported`.
+
+**A VM booted in the caller's own process can still be paused.** `Driver.Boot`
+of the local driver runs the VM in the caller's process, with no shim.
+`machinetest` pauses such a VM today. The local driver keeps the VMs it has
+booted until they stop, and `Driver.Pause` pauses one of them directly. Only
+the driver value that booted the VM can reach it. To any other, it is
+`ErrNotRunning`, as `Attach` reads it today.
 
 ### 3. `Engine.Pause` calls `Driver.Pause`
 
@@ -106,20 +138,30 @@ is not running and wraps `ErrNotRunning`.
 driver's `Pause` and answers with the result, so `ErrPaused` from `Attach` no
 longer becomes success. The client's `Driver.Pause` sends the request.
 
-### 5. `State` and `Attach` do not change
+### 5. `State` and `Attach` keep their meaning
 
-A `pausing` VM still reads as `StatePaused`, and `Attach` still returns
-`ErrPaused` for it. There is no new state. Only a nil from `Pause` says the
-provider finished pausing.
+There is no new state. Where `State` reads a VM being paused as `StatePaused`
+today, it still does, and `Attach` still returns `ErrPaused`. That is true of
+archil, daytona, and vz. hcs reads such a VM as running until the pause ends.
+
+If boxd reports a status of its own for a suspend under way, the
+implementation also maps it to `StatePaused` in `State` and to `ErrPaused` in
+`Attach`. Without that mapping, `State` would read the machine as stopped, and
+`Engine.Stop` would return nil without stopping it.
+
+Only a nil from `Pause` says the provider finished pausing.
 
 ### 6. Tests
 
 - On archil's fake API and on daytona's, a pause through the engine of a
   `pausing` sandbox returns nil only once the sandbox is `paused`, and returns
   an error when the sandbox goes back to `running`.
+- On both fake APIs, a pause of a starting sandbox that another caller then
+  pauses returns nil, and one that another caller then stops is
+  `ErrNotRunning`. Neither waits for a limit.
 - A pause through the served client of a VM its server's driver is still
   pausing waits and returns that driver's result.
-- `machinetest` calls `Driver.Pause`. It checks that a second pause of a
+- `machinetest` calls `Driver.Pause`, on a booted VM too. It checks that a second pause of a
   paused VM returns nil, and that a pause of a stopped VM is `ErrNotRunning`.
   On a driver without `Capabilities.Pause`, it checks that `Driver.Pause`
   returns `ErrUnsupported` and the VM still runs.
@@ -157,7 +199,14 @@ provider finished pausing.
   build and a new build the same `Version`, the old build keeps the defect. An
   older client's `Engine.Pause` reads the VM as paused and returns without
   sending a request. An older server answers success.
-- `disco-vm ps` still prints `paused` for a VM being paused, including one
-  whose pause the provider later abandons.
+- On archil, daytona, and vz, `disco-vm ps` still prints `paused` for a VM
+  being paused, including one whose pause the provider later abandons.
+- discobox's pool gives a freeze 1 minute. When `Engine.Pause` returns an
+  error and the state then reads paused, the pool records the sandbox as
+  frozen. So a pause still under way after a minute is recorded as frozen,
+  and Archil may then abandon it. discobox's ADR 26-12-22-393
+  (discobox-ai/discobox#2781) decides that a freeze counts only when `Pause`
+  returns no error. discobox keeps the old behavior until it implements that
+  decision, and this ADR asks for no other change there.
 - The implementation updates the status of ADR 26-11-21-438, and the
   `DESIGN.md` files and driver documents that name `Machine.Pause`.
