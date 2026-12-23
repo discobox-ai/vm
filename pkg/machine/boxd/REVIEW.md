@@ -42,9 +42,9 @@
   through `readBack`, and never skip a write that a fence needs because a read
   says it is not needed. A Commit that read back once failed in the
   conformance suite's run on boxd.
-- **An `org` key makes no fenced VM.** Before lifting that, run
-  `TestTheFenceOnBoxd` with an `org` key, and find a way to tell whether the
-  org holds a host-bound secret that reaches shared machines.
+- **An `org` key makes no fenced VM.** Lift that only once
+  `TestTheFenceOnBoxd` passes with an `org` key in every region the driver is
+  used in (ADR 26-12-22-440).
 - **An empty `org` on an API key or a machine's token is the org it is
   fenced to, never the personal scope.** boxd's credential fence resolves
   "" to the fenced org, so a call made with no org to reach "the caller's

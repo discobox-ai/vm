@@ -49,6 +49,13 @@ func (k *kindCache) last() keyKind {
 	return k.kind
 }
 
+// known reports whether a kind has been read.
+func (k *kindCache) known() bool {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.kind != ""
+}
+
 // keyKind is the driver's credential and its kind: the one remembered for
 // its token, or else read now. The kind of a token the key source answered
 // (credential.given) is always read, since its text says nothing of which
