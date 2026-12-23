@@ -53,7 +53,9 @@ machines and snapshots (the root
   after the create answered. A create that fails destroys its machine, and
   counts it gone only when `DestroyVm` succeeds, or answers NotFound while
   `ListVms` lists it destroying or, once a step has found it, not at all;
-  otherwise it fails naming the machine as left, or as possibly left.
+  otherwise it fails naming the machine as left, or as possibly left. A
+  `DestroyVm` that times out does not show whether boxd destroyed the machine,
+  so the create names the machine as possibly left.
 - **The guest's operations are Exec streams.** Each is one command line run
   as boxd's own user: `sudo -n -H -u USER -- sh -c envScript sh DIR
   DISCO_VM_EXEC=TOKEN ARGV...`, every word quoted, root unless the request
