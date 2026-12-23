@@ -1,10 +1,11 @@
 # 26-12-22-165 — A list of VMs reports no egress fence, and only a lookup of one VM does
 
-- **Status**: Proposed (would narrow
+- **Status**: Accepted (narrows
   [26-12-17-180](26-12-17-180-an-instances-egress-is-open-or-reaches-one-instance-and-allowlists-networks-and-forwards-leave-the-seam.md)
   §1, which says that `Instance.Egress` is nil for an open instance: that
-  would be true of an `Instance` from every driver method but `Instances`)
+  is true of an `Instance` from every driver method but `Instances`)
 - **Date**: 2026-12-22
+- Accepted by merging #407, 2026-12-23
 
 ## Context
 

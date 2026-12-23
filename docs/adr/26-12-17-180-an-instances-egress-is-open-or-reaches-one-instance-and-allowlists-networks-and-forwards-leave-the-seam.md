@@ -11,7 +11,9 @@
   egress row; 26-12-03-271 §6, the none and allow fence, and §7's pool URL;
   26-12-10-803 §1's pool URL; and 26-10-24-562's item 5, `Networks`.
   26-12-10-512 is Proposed, and its docker pool URL row changes with
-  §6 below)
+  §6 below. §1's nil `Egress` for an open instance is narrowed by
+  [26-12-22-165](26-12-22-165-a-list-of-vms-reports-no-egress-fence-and-only-a-lookup-of-one-vm-does.md):
+  `Instances` reports no fence)
 - **Date**: 2026-12-17
 - **Supersedes**: 26-12-08-374
 
