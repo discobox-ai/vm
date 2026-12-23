@@ -15,13 +15,14 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// TestStartAsksStartVmFirst starts a machine from each state boxd can leave
-// it in: StartVm is the first call, with nothing read before it, and the
+// TestStartReadsOnlyTheFenceBeforeStartVm starts a machine from each state
+// boxd can leave it in: StartVm follows the one read of the machine's fence,
+// and the
 // wait boots whatever StartVm leaves: a stop still settling is waited out
 // and started, a hibernated machine woken, a suspended one resumed by
 // StartVm itself, as boxd does. Boot refuses a suspended or hibernated
 // machine with machine.ErrPaused, and leaves it so: Start alone resumes it.
-func TestStartAsksStartVmFirst(t *testing.T) {
+func TestStartReadsOnlyTheFenceBeforeStartVm(t *testing.T) {
 	defer func(every time.Duration) { waitEvery = every }(waitEvery)
 	waitEvery = 20 * time.Millisecond
 	for _, from := range []string{"stopped", "stopping", "hibernated", "suspended", "running"} {
@@ -62,8 +63,8 @@ func TestStartAsksStartVmFirst(t *testing.T) {
 			}
 			t.Cleanup(func() { _ = m.Kill(context.Background()) })
 			calls := fake.takeCalls()
-			if len(calls) == 0 || calls[0] != "StartVm" {
-				t.Fatalf("start from %s called %v; want StartVm first", from, calls)
+			if len(calls) < 2 || calls[0] != "GetVm" || calls[1] != "StartVm" {
+				t.Fatalf("start from %s called %v; want GetVm then StartVm", from, calls)
 			}
 			fake.mu.Lock()
 			state := v.status

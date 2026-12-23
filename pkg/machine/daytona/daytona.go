@@ -417,9 +417,9 @@ func (d *Driver) instance(name string, sb sandbox) machine.Instance {
 	}
 }
 
-// instances reads the pool's VMs, a name's alone when name is not empty,
-// with their fences.
-func (d *Driver) instances(ctx context.Context, name string) ([]machine.Instance, error) {
+// vmsNamed is the sandbox of each of the pool's VMs, by name, a name's alone
+// when name is not empty.
+func (d *Driver) vmsNamed(ctx context.Context, name string) (map[string]sandbox, error) {
 	all, err := d.listed(ctx, d.poolLabels(name))
 	if err != nil {
 		return nil, fmt.Errorf("daytona: list sandboxes: %w", err)
@@ -432,18 +432,44 @@ func (d *Driver) instances(ctx context.Context, name string) ([]machine.Instance
 	for n, cut := range interrupted {
 		vms[n] = cut[0]
 	}
+	return vms, nil
+}
+
+func (d *Driver) Instance(ctx context.Context, name string) (machine.Instance, error) {
+	if machine.ValidateName(name) != nil {
+		return machine.Instance{}, fmt.Errorf("daytona: VM %q: %w", name, machine.ErrNotFound)
+	}
+	vms, err := d.vmsNamed(ctx, name)
+	if err != nil {
+		return machine.Instance{}, err
+	}
+	gone := fmt.Errorf("daytona: VM %q: %w", name, machine.ErrNotFound)
+	sb, ok := vms[name]
+	if !ok {
+		return machine.Instance{}, gone
+	}
+	fence, err := d.fence(ctx, sb.ID)
+	if isNotFound(err) {
+		return machine.Instance{}, gone
+	}
+	if err != nil {
+		return machine.Instance{}, err
+	}
+	inst := d.instance(name, sb)
+	inst.Egress = egressOf(fence)
+	return inst, nil
+}
+
+// Instances reads no VM's network policy, one request per VM that one hanging
+// VM would fail the list on, so it reports no fence (ADR 26-12-22-165).
+func (d *Driver) Instances(ctx context.Context) ([]machine.Instance, error) {
+	vms, err := d.vmsNamed(ctx, "")
+	if err != nil {
+		return nil, err
+	}
 	var out []machine.Instance
 	for n, sb := range vms {
-		inst := d.instance(n, sb)
-		fence, err := d.fence(ctx, sb.ID)
-		if isNotFound(err) {
-			continue
-		}
-		if err != nil {
-			return nil, err
-		}
-		inst.Egress = egressOf(fence)
-		out = append(out, inst)
+		out = append(out, d.instance(n, sb))
 	}
 	slices.SortFunc(out, func(a, b machine.Instance) int {
 		if c := a.Created.Compare(b.Created); c != 0 {
@@ -452,24 +478,6 @@ func (d *Driver) instances(ctx context.Context, name string) ([]machine.Instance
 		return strings.Compare(a.Name, b.Name)
 	})
 	return out, nil
-}
-
-func (d *Driver) Instance(ctx context.Context, name string) (machine.Instance, error) {
-	if machine.ValidateName(name) != nil {
-		return machine.Instance{}, fmt.Errorf("daytona: VM %q: %w", name, machine.ErrNotFound)
-	}
-	all, err := d.instances(ctx, name)
-	if err != nil {
-		return machine.Instance{}, err
-	}
-	if len(all) == 0 {
-		return machine.Instance{}, fmt.Errorf("daytona: VM %q: %w", name, machine.ErrNotFound)
-	}
-	return all[0], nil
-}
-
-func (d *Driver) Instances(ctx context.Context) ([]machine.Instance, error) {
-	return d.instances(ctx, "")
 }
 
 // sandboxOf is the sandbox that is the VM: by the instance's ID where it has

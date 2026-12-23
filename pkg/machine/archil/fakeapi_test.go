@@ -113,6 +113,9 @@ type fakeAPI struct {
 	// beforeCreate, when set, is called with each sandbox create's body
 	// before the fake makes it, without mu: a test's other create racing it.
 	beforeCreate func(createSandbox)
+	// networkRead, when set, is asked of each read of a sandbox's network
+	// policy, without mu: true when it answered the request itself.
+	networkRead func(w http.ResponseWriter, r *http.Request) bool
 	// containers, when set, runs each sandbox as a Docker container, and
 	// its processes in it, rather than on this host (container_test.go).
 	containers *fakeContainers
@@ -770,6 +773,12 @@ func (f *fakeAPI) deleteSandbox(w http.ResponseWriter, r *http.Request) {
 }
 
 func (f *fakeAPI) getNetwork(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	read := f.networkRead
+	f.mu.Unlock()
+	if read != nil && read(w, r) {
+		return
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if s := f.sandbox(w, r); s != nil {

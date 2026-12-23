@@ -37,6 +37,33 @@ func TestAnInstanceIsFencedToAnotherPools(t *testing.T) {
 	if found, err := pool.Get(ctx, "box"); err != nil || found.Egress == nil || *found.Egress != want {
 		t.Fatalf("a box fenced to %s is found %+v: %v", want, found.Egress, err)
 	}
+	// A list reports no fence, so a lookup by ID, or by the start of one,
+	// reads the VM it matched again.
+	box, err := pool.Get(ctx, "box")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ref := range []string{box.ID, box.ID[:len(box.ID)-1]} {
+		if found, err := pool.Get(ctx, ref); err != nil || found.Egress == nil || *found.Egress != want {
+			t.Fatalf("a box fenced to %s, looked up by %q, is found %+v: %v", want, ref, found.Egress, err)
+		}
+	}
+	list, err := pool.List(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, inst := range list {
+		if inst.Egress != nil {
+			t.Fatalf("the list reports %s fenced to %s, and a list reports no fence", inst.Name, inst.Egress)
+		}
+	}
+	replaced, err := engine.Open(madeAgain{pool.Driver}, "pool-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if found, err := replaced.Get(ctx, box.ID); !errors.Is(err, engine.ErrNotFound) {
+		t.Fatalf("a VM made again under its name since it was listed is found %+v: %v, want ErrNotFound", found, err)
+	}
 	if _, err := pool.Create(ctx, engine.CreateOptions{From: "base", Name: "lost", Egress: &machine.EgressTo{Instance: "machine"}}); !errors.Is(err, machine.ErrNotFound) {
 		t.Fatalf("fenced to another pool's instance, its pool not named: %v, want machine.ErrNotFound", err)
 	}
@@ -51,4 +78,14 @@ func TestAnInstanceIsFencedToAnotherPools(t *testing.T) {
 	if list, err := pool.List(ctx); err != nil || len(list) != 2 {
 		t.Fatalf("the pool's VMs: %+v, %v; want its base and the box alone", list, err)
 	}
+}
+
+// madeAgain is a driver whose every VM is another by the time it is looked up
+// by name.
+type madeAgain struct{ machine.Driver }
+
+func (m madeAgain) Instance(ctx context.Context, name string) (machine.Instance, error) {
+	inst, err := m.Driver.Instance(ctx, name)
+	inst.ID += "-again"
+	return inst, err
 }

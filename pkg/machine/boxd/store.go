@@ -122,7 +122,19 @@ func (d *Driver) refuseCommitted(ctx context.Context, api boxdapi.BoxdApiClient,
 // no machine of its name, left by a Destroy before it took such a snapshot
 // with its machine, is listed too, as a VM nothing runs, so that it can be
 // removed.
+//
+// It reports no fence, as no driver's list does (ADR 26-12-22-165), though
+// boxd's listing carries what one is read from.
 func (d *Driver) Instances(ctx context.Context) ([]machine.Instance, error) {
+	out, err := d.list(ctx)
+	for i := range out {
+		out[i].Egress = nil
+	}
+	return out, err
+}
+
+// list is what Instances lists, with each machine's fence, for Instance.
+func (d *Driver) list(ctx context.Context) ([]machine.Instance, error) {
 	api, err := d.api.API(ctx)
 	if err != nil {
 		return nil, err
@@ -201,7 +213,7 @@ func (d *Driver) Instance(ctx context.Context, name string) (machine.Instance, e
 	case snap.GetStatus() == "failed":
 		return d.committed(snap), nil
 	}
-	all, err := d.Instances(ctx)
+	all, err := d.list(ctx)
 	if err != nil {
 		return machine.Instance{}, err
 	}

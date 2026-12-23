@@ -862,6 +862,17 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 			if err != nil || got.Egress == nil || *got.Egress != egress {
 				t.Fatalf("an instance fenced to %s reports %+v %s: %v", egress, got.Egress, when, err)
 			}
+			list, err := driver.Instances(ctx)
+			if err != nil {
+				t.Fatalf("list %s: %v", when, err)
+			}
+			i := slices.IndexFunc(list, func(i machine.Instance) bool { return i.Name == inst.Name && i.ID == inst.ID })
+			if i < 0 {
+				t.Fatalf("instances do not list the fenced %s %s", inst.Name, when)
+			}
+			if list[i].Egress != nil {
+				t.Fatalf("instances report %s fenced to %s %s, and a list reports no fence", inst.Name, list[i].Egress, when)
+			}
 		}
 		fenced("once created")
 		m, err := driver.Attach(ctx, inst)

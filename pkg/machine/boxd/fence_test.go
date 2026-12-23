@@ -379,6 +379,87 @@ func TestAReadBehindAWriteIsNotTakenForIt(t *testing.T) {
 	}
 }
 
+// TestAStartOfAListedVMChecksItsFence: a list reports no fence, so a start of
+// a listed VM reads the fence from the machine: it joins a target made again
+// under its name, and refuses a VM cut short of its fence.
+func TestAStartOfAListedVMChecksItsFence(t *testing.T) {
+	d, fake := fakeDriver(t, t.TempDir())
+	ctx := t.Context()
+	target := fencedTarget(t, d)
+	box, err := d.Create(ctx, machine.InstanceSpec{Name: "box", Egress: &machine.EgressTo{Instance: target.Name}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Destroy(ctx, target); err != nil {
+		t.Fatal(err)
+	}
+	again := fencedTarget(t, d)
+	listed := func() machine.Instance {
+		t.Helper()
+		all, err := d.Instances(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		i := slices.IndexFunc(all, func(inst machine.Instance) bool { return inst.ID == box.ID })
+		if i < 0 || all[i].Egress != nil {
+			t.Fatalf("the fenced VM is listed %+v, want it with no fence", all)
+		}
+		return all[i]
+	}
+	m, err := d.Start(ctx, listed(), machine.BootOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Kill(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if v := fake.machineOf(t, again); !slices.Equal(v.networks, []string{targetNetwork(*box.Egress)}) {
+		t.Errorf("after the start the target made again is on networks %q", v.networks)
+	}
+	fake.mu.Lock()
+	fake.vms[box.ID].egress = nil
+	fake.mu.Unlock()
+	if _, err := d.Start(ctx, listed(), machine.BootOptions{}); err == nil || !strings.Contains(err.Error(), "cut short") {
+		t.Errorf("start of a listed VM cut short of its fence: %v", err)
+	}
+	if state, err := d.State(ctx, box); err != nil || state != machine.StateStopped {
+		t.Errorf("after the refused start it is %v, %v, want stopped", state, err)
+	}
+}
+
+// TestAStartFindsTheFenceOfAMachineGetVmDoesNot: boxd's GetVm has answered
+// NotFound for a machine just made, which the listing still has, so the
+// fence is read there and the start goes on.
+func TestAStartFindsTheFenceOfAMachineGetVmDoesNot(t *testing.T) {
+	d, fake := fakeDriver(t, t.TempDir())
+	ctx := t.Context()
+	target := fencedTarget(t, d)
+	box, err := d.Create(ctx, machine.InstanceSpec{Name: "box", Egress: &machine.EgressTo{Instance: target.Name}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake.mu.Lock()
+	fake.vms[box.ID].found = false
+	fake.vms[box.ID].egress = nil
+	fake.mu.Unlock()
+	fake.unseen.Store(1)
+	if _, err := d.Start(ctx, box, machine.BootOptions{}); err == nil || !strings.Contains(err.Error(), "cut short") {
+		t.Errorf("start of a VM cut short that GetVm does not find: %v", err)
+	}
+	fake.mu.Lock()
+	fake.vms[box.ID].found = false
+	fake.vms[box.ID].egress = slices.Clone(nothingAllowed)
+	fake.mu.Unlock()
+	fake.unseen.Store(1)
+	m, err := d.Start(ctx, box, machine.BootOptions{})
+	if err != nil {
+		t.Fatalf("start of a VM that GetVm does not find: %v", err)
+	}
+	if err := m.Kill(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // TestAStartLeavesATargetBeingMade: a fenced VM starts while its target, made
 // again under its name, is still on its snapshot's networks, and they are left
 // for the target's own create to replace.

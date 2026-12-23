@@ -644,6 +644,8 @@ func (d *Driver) Instances(ctx context.Context) ([]machine.Instance, error) {
 			continue
 		}
 		if inst, err := d.readInstance(entry.Name()); err == nil {
+			// A list reports no fence, on any driver (ADR 26-12-22-165).
+			inst.Egress = nil
 			out = append(out, inst)
 		}
 	}

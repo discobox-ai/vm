@@ -445,33 +445,14 @@ func (d *Driver) instance(name string, sb sandbox) machine.Instance {
 	return inst
 }
 
-// instances reads the pool’s VMs and their fences from their sandboxes.
-func (d *Driver) instances(ctx context.Context, name string) ([]machine.Instance, error) {
+// vmsNamed is the sandbox of each of the pool's VMs, by name, a name's alone
+// when name is not empty.
+func (d *Driver) vmsNamed(ctx context.Context, name string) (map[string]sandbox, error) {
 	all, err := d.api.sandboxes(ctx, d.filter(name))
 	if err != nil {
 		return nil, fmt.Errorf("archil: list sandboxes: %w", err)
 	}
-	vms := d.vms(all)
-	if len(vms) == 0 {
-		return nil, nil
-	}
-	var out []machine.Instance
-	for n, sb := range vms {
-		inst := d.instance(n, sb)
-		if p, err := d.api.network(ctx, sb.ID); err == nil {
-			inst.Egress = egressOf(sb.Labels, p)
-		} else if !isNotFound(err) {
-			return nil, err
-		}
-		out = append(out, inst)
-	}
-	slices.SortFunc(out, func(a, b machine.Instance) int {
-		if c := a.Created.Compare(b.Created); c != 0 {
-			return c
-		}
-		return strings.Compare(a.Name, b.Name)
-	})
-	return out, nil
+	return d.vms(all), nil
 }
 
 // live is a sandbox not being deleted.
@@ -481,18 +462,42 @@ func (d *Driver) Instance(ctx context.Context, name string) (machine.Instance, e
 	if machine.ValidateName(name) != nil {
 		return machine.Instance{}, fmt.Errorf("VM %q: %w", name, machine.ErrNotFound)
 	}
-	all, err := d.instances(ctx, name)
+	vms, err := d.vmsNamed(ctx, name)
 	if err != nil {
 		return machine.Instance{}, err
 	}
-	if len(all) == 0 {
+	sb, ok := vms[name]
+	if !ok {
 		return machine.Instance{}, fmt.Errorf("VM %q: %w", name, machine.ErrNotFound)
 	}
-	return all[0], nil
+	inst := d.instance(name, sb)
+	// A policy Archil answers 404 for is read as none (vm#413).
+	if p, err := d.api.network(ctx, sb.ID); err == nil {
+		inst.Egress = egressOf(sb.Labels, p)
+	} else if !isNotFound(err) {
+		return machine.Instance{}, err
+	}
+	return inst, nil
 }
 
+// Instances reads no VM's network policy, one request per VM that one hanging
+// VM would fail the list on, so it reports no fence (ADR 26-12-22-165).
 func (d *Driver) Instances(ctx context.Context) ([]machine.Instance, error) {
-	return d.instances(ctx, "")
+	vms, err := d.vmsNamed(ctx, "")
+	if err != nil {
+		return nil, err
+	}
+	var out []machine.Instance
+	for n, sb := range vms {
+		out = append(out, d.instance(n, sb))
+	}
+	slices.SortFunc(out, func(a, b machine.Instance) int {
+		if c := a.Created.Compare(b.Created); c != 0 {
+			return c
+		}
+		return strings.Compare(a.Name, b.Name)
+	})
+	return out, nil
 }
 
 // sandboxOf is the sandbox that is the VM now (vms), so an Instance from
