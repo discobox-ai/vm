@@ -120,14 +120,21 @@ tasks:
   # The pinned Ubuntu base, pulled into the Docker daemon's store with retries
   # before a local buildx build starts FROM it: the docker driver then builds
   # from the store and never asks the registry, so a transient registry error
-  # (vm#203) is retried, and a digest gone upstream is named with how to move
-  # the pin. Once for each PLATFORM. Depot's builders, and a buildx builder
-  # other than the docker driver, pull for themselves, unretried.
+  # (vm#203) is retried. PLATFORM is every platform the build's stages run on,
+  # comma-separated. Depot's builders, and a buildx builder other than the
+  # docker driver, pull for themselves, unretried.
+  # When public ECR refuses, the pull takes the same digest from mirror.gcr.io
+  # and writes POLICY, which points the build there (vm#423). A task that
+  # depends on this one names a POLICY of its own and sets both variables to it
+  # (test/pullbase).
   pull:ubuntu:
     internal: true
     run: when_changed
     requires:
-      vars: [PLATFORM]
+      vars: [PLATFORM, POLICY]
+    env:
+      PULL_BASE_POLICY: '{{.POLICY}}'
+      EXPERIMENTAL_BUILDKIT_SOURCE_POLICY: '{{.POLICY}}'
     cmds:
       - scripts/pull-base.sh '{{.UBUNTU_IMAGE}}' '{{.PLATFORM}}' 'move UBUNTU_IMAGE in Taskfile.yml to the newest dated resolute image with go tool task ubuntu:bump (the root DESIGN.md, Ubuntu)'
 
@@ -146,16 +153,17 @@ tasks:
     desc: Build the Linux guest image's artifacts for linux/GUEST_ARCH (this host's unless set) into build/linux-guest/GUEST_ARCH, its amd64 krun kernel into build/krun-kernel (prebuilt where PREBUILT allows it)
     vars:
       GUEST_ARCH: '{{.GUEST_ARCH | default ARCH}}'
+    env:
+      PULL_BASE_POLICY: '{{.ROOT_DIR}}/build/base-policy-linux-guest-{{.GUEST_ARCH}}.json'
+      EXPERIMENTAL_BUILDKIT_SOURCE_POLICY: '{{.ROOT_DIR}}/build/base-policy-linux-guest-{{.GUEST_ARCH}}.json'
     # The kernel builds on the build platform, so a cross build needs the
     # base for this host too.
     deps:
       - mod:download
       - task: pull:ubuntu
         vars:
-          PLATFORM: linux/{{.GUEST_ARCH}}
-      - task: pull:ubuntu
-        vars:
-          PLATFORM: linux/{{ARCH}}
+          PLATFORM: linux/{{.GUEST_ARCH}},linux/{{ARCH}}
+          POLICY: '{{.ROOT_DIR}}/build/base-policy-linux-guest-{{.GUEST_ARCH}}.json'
     cmds:
       - mkdir -p build
       - echo '{{.LINUX_GUEST_BAKE}}' > build/linux-guest-{{.GUEST_ARCH}}.bake.json
@@ -245,11 +253,15 @@ tasks:
 
   krun-runtime:source:
     internal: true
+    env:
+      PULL_BASE_POLICY: '{{.ROOT_DIR}}/build/base-policy-krun-runtime.json'
+      EXPERIMENTAL_BUILDKIT_SOURCE_POLICY: '{{.ROOT_DIR}}/build/base-policy-krun-runtime.json'
     deps:
       - mod:download
       - task: pull:ubuntu
         vars:
           PLATFORM: linux/amd64
+          POLICY: '{{.ROOT_DIR}}/build/base-policy-krun-runtime.json'
     cmds:
       - mkdir -p build
       - echo '{"target":{"krun-runtime":{{.KRUN_RUNTIME_TARGET}}}}' > build/krun-runtime.bake.json
@@ -274,10 +286,14 @@ tasks:
         msg: set RUNTIME_VERSION in the environment to the tag released, as test:libkrun booted it, so runtime.json says it
       - sh: '[ -z "${PREBUILT:-}" ]'
         msg: a release builds the runtime from source; unset PREBUILT
+    env:
+      PULL_BASE_POLICY: '{{.ROOT_DIR}}/build/base-policy-release-krun-runtime.json'
+      EXPERIMENTAL_BUILDKIT_SOURCE_POLICY: '{{.ROOT_DIR}}/build/base-policy-release-krun-runtime.json'
     deps:
       - task: pull:ubuntu
         vars:
           PLATFORM: linux/amd64
+          POLICY: '{{.ROOT_DIR}}/build/base-policy-release-krun-runtime.json'
     cmds:
       - printenv GITHUB_TOKEN | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
       - mkdir -p build

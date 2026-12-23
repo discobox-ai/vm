@@ -183,7 +183,8 @@
   request left in it. (#145.)
 - **The krun kernel's and the libkrun runtime's builds pass buildx nothing
   outside their bake target's variable** but the output, the tag, the push,
-  and the metadata file: `build:linux-guest`, `krun-runtime:source`, and
+  and the metadata file (and the base's source policy, below):
+  `build:linux-guest`, `krun-runtime:source`, and
   `release:krun-runtime` read `KRUN_KERNEL_TARGET` or `KRUN_RUNTIME_TARGET`,
   which the prebuilt's key hashes. An argument passed beside the variable is
   outside the key, so a pull request that changes it boots the prebuilt of
@@ -194,6 +195,13 @@
   (another target, an image) is refused, since the key cannot hash it. (ADR
   26-12-15-101 for the build context, and 26-12-18-293, which supersedes it
   in part, for named contexts.)
+- **The base's source policy changes only where its digest comes from.**
+  `scripts/pull-base.sh` writes it, and buildx reads it beside the bake
+  target, outside the prebuilt's key. A rule that changed the digest or any
+  other input would build what the key does not name. A task that depends on
+  `pull:ubuntu` names a `POLICY` of its own and sets `PULL_BASE_POLICY` and
+  `EXPERIMENTAL_BUILDKIT_SOURCE_POLICY` to it, or its build asks public ECR
+  after all (vm#423).
 - **Nothing outside CI pulls a prebuilt, and no job that writes
   `disco-vm-ci` builds or boots.** Only `ci.yml`'s `libkrun` job and the
   prebuilt workflow's Boot set `PREBUILT`; a release never does. Push holds
