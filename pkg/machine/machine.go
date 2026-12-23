@@ -990,10 +990,9 @@ type Driver interface {
 	// Each makes nothing. Its workspace is on its root.
 	Create(ctx context.Context, spec InstanceSpec) (Instance, error)
 	// Instance is the pool's VM of a name, committed or not, or
-	// ErrNotFound. It reports the VM's fence (Instance.Egress), and fails
-	// rather than report a VM whose fence it cannot read as open. The one
-	// exception is Archil: a network policy it answers 404 for reads as
-	// open.
+	// ErrNotFound, which a VM deleted during the lookup is too. It reports
+	// the VM's fence (Instance.Egress), and fails rather than report a VM
+	// whose fence it cannot read as open.
 	Instance(ctx context.Context, name string) (Instance, error)
 	// Instances lists the pool's VMs, committed or not. It reports no fence:
 	// Egress is nil on every VM, on every driver, and does not say the VM is

@@ -477,13 +477,16 @@ func (d *Driver) Instance(ctx context.Context, name string) (machine.Instance, e
 	if !ok {
 		return machine.Instance{}, fmt.Errorf("VM %q: %w", name, machine.ErrNotFound)
 	}
-	inst := d.instance(name, sb)
-	// A policy Archil answers 404 for is read as none (vm#413).
-	if p, err := d.api.network(ctx, sb.ID); err == nil {
-		inst.Egress = egressOf(sb.Labels, p)
-	} else if !isNotFound(err) {
+	p, err := d.api.network(ctx, sb.ID)
+	if isNotFound(err) {
+		// Deleted since it was listed. With no fence it would read as open.
+		return machine.Instance{}, fmt.Errorf("VM %q: %w", name, machine.ErrNotFound)
+	}
+	if err != nil {
 		return machine.Instance{}, err
 	}
+	inst := d.instance(name, sb)
+	inst.Egress = egressOf(sb.Labels, p)
 	return inst, nil
 }
 
