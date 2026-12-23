@@ -22,7 +22,9 @@
   `member` key must not send `CreateVm` with `shared` because an `org` key was
   in use a moment before. For the same reason such a call is never made again
   with a new token when boxd refuses a saved one. `currentKind` and `Create`
-  replace the token instead, and read the new token's kind before they go on. `withCredential` fixes only the text, which for a token
+  replace the token instead, and read the new token's kind before they go on.
+  `Create` also checks again what a key of that kind may make (`allowed`), so put
+  every check that depends on the kind there. `withCredential` fixes only the text, which for a token
   the key source answered may stand for another token on the next call, so
   `Create` also reads that token's kind again after the create.
 - **A change to the fence needs a run on boxd.** Run `TestTheFenceOnBoxd` on
