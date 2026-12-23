@@ -250,3 +250,9 @@
   that a committed VM answers a token of its own once let a stopped VM's
   `ErrNotRunning` pass, and on boat, the only driver that reaches it,
   checked nothing (vm#290 review): ask a VM that runs.
+- **A URL capability is checked both ways.** `urlStatus` follows redirects
+  with a cookie jar for every driver, so a check made only through it lets
+  a driver misreport `URLs.Cookie` either way. credentialed-url asks the
+  URL's first answer, redirects not followed (`cookieRedirect`), and fails
+  a driver whose edge's cookie trade disagrees with what it reports
+  (vm#368 review).

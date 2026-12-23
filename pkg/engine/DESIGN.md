@@ -119,7 +119,8 @@ ADR 26-11-17-311 §3), which `Service` mints at each call. A holder keeps it
 until it expires rather than asking per request; `disco-vm url --credential`
 prints it as `HEADER: TOKEN` and its expiry, or `(in the URL)` where the
 token is part of the URL (ADR 26-12-04-945), and `never` for the expiry of
-a shared credential, which has none (boat; ADR 26-12-08-916). Elsewhere
+a shared credential, which has none (boat; ADR 26-12-08-916), whose
+URL a client follows to the cookie Boat's edge sets (`URLs.Cookie`). Elsewhere
 no URL takes a credential, so the service authenticates its callers. Both
 are refused while the instance is not running, where the driver's
 `Service` says so (`ErrNotRunning`, boat's too: Boat hosts a port of a

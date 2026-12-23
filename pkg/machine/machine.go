@@ -333,9 +333,21 @@ type URLCapabilities struct {
 	// Shared reports that the credential is the service's own rather than
 	// minted for each caller (Boat's port token; ADR 26-12-08-916): every
 	// Service call gives the same token, with no ID (RevokeCredential is
-	// ErrUnsupported) and no expiry (Credential.Expires is zero), and only
-	// the machine's destroy or commit retires it. Set only with Credential.
+	// ErrUnsupported, which here means it ends only with its machine, not
+	// that it expires) and no expiry (Credential.Expires is zero). Only the
+	// machine's destroy retires it; after a commit it reaches only the
+	// stopped committed VM. Set only with Credential.
 	Shared bool `json:"shared,omitempty"`
+	// Cookie reports that a URL's credential, in the URL, earns a redirect
+	// from the provider's edge that sets a cookie, and only a request
+	// carrying that cookie reaches the guest (Boat; ADR 26-12-08-916 §9). A
+	// client gets the cookie first, with a GET whose redirect it follows,
+	// since a redirect drops a POST's body, sends later requests with the
+	// cookie, and gets it again when a request is redirected again. It
+	// follows the edge's redirect alone, told by its Location (the URL with
+	// its token removed) and the cookie it sets, never a guest's. Set only
+	// with Credential.
+	Cookie bool `json:"cookie,omitempty"`
 }
 
 // Of is the reach of scope.
