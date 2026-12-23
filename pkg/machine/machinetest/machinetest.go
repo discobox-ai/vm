@@ -152,8 +152,12 @@ type Config struct {
 	// provider with the key keys answers. A driver whose Capabilities.Keys
 	// issues needs it.
 	Keyed func(keys machine.KeySource) machine.Driver
-	// Pool is the driver again, as its owner, for another pool of the
-	// same provider (root). A driver that lists Capabilities.EgressTo
+	// PoolURLUnfenced says the driver gives a pool URL and fences nothing:
+	// its VMs are what another configuration's VMs are fenced to (boxd with
+	// accountInGuest).
+	PoolURLUnfenced bool
+	// Pool is the driver again, as its owner, for a pool of the same
+	// provider (root), another or the driver's own. A driver that lists Capabilities.EgressTo
 	// needs it, or OnePool.
 	Pool func(pool string) machine.Driver
 	// OnePool says the driver reaches its own pool alone, as a served one
@@ -219,7 +223,7 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 		if len(caps.GuestOS) == 0 {
 			t.Fatal("no guest OS")
 		}
-		if caps.EgressTo != (caps.URLs.Pool != machine.URLNever) {
+		if (caps.EgressTo || cfg.PoolURLUnfenced) != (caps.URLs.Pool != machine.URLNever) {
 			t.Fatalf("the driver reports EgressTo %t and a pool URL %s: only an instance fenced to another has a use for one", caps.EgressTo, caps.URLs.Pool)
 		}
 		// A driver that installs makes VMs only from what it installs, by

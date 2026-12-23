@@ -964,6 +964,10 @@ type Driver interface {
 	// reports AccountInGuest: its guest finds no credential of the account,
 	// no tool of the provider's that acts as it, none of its integrations,
 	// and no peer on a default network of the account's (ADR 26-12-17-886).
+	// On boxd two things are outside that: an isolated machine still mounts
+	// the account's coding-agent logins, which no run has had one connected
+	// to read (vm#418), and a restore keeps a token that a guest itself
+	// saved to disk.
 	Create(ctx context.Context, spec InstanceSpec) (Instance, error)
 	// Instance is the pool's VM of a name, committed or not, or
 	// ErrNotFound, which a VM deleted during the lookup is too. It reports

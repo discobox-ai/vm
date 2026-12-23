@@ -403,19 +403,22 @@ func (d *Driver) Create(ctx context.Context, spec machine.InstanceSpec) (machine
 	}
 	vm := created.GetVmId()
 	fresh := newlyMade{deadline: time.Now().Add(appearLimit)}
-	if isolated {
-		// Read back before anything is done with the machine: a bare
-		// driver's every promise rests on boxd having isolated it.
-		err = fresh.step(ctx, func() error { return checkIsolated(ctx, api, vm, name) })
-	}
+	// Neither create takes an allowlist, and a restore takes no networks, so
+	// the machine runs as open as that until these calls: nothing comes first.
 	switch {
-	case err != nil:
 	case spec.Egress != nil:
-		// Neither create takes an allowlist, and the machine runs until it
-		// is set, so it is fenced before anything else is done to it.
 		err = fresh.step(ctx, func() error { return fence(ctx, api, vm, *spec.Egress) })
 	case restore:
 		err = fresh.step(ctx, func() error { return unfence(ctx, api, vm) })
+	}
+	if isolated {
+		// A bare driver's every promise rests on boxd having isolated the
+		// machine. One it did not is also why a fence does not read back, so
+		// that refusal answers before the fence's error.
+		bare := fresh.step(ctx, func() error { return checkIsolated(ctx, api, vm, name) })
+		if err == nil || errors.Is(bare, machine.ErrUnsupported) {
+			err = bare
+		}
 	}
 	if err == nil && cred.given {
 		err = d.checkKind(ctx, cred, kind)

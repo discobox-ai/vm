@@ -44,6 +44,9 @@ func TestEveryDriverRefusesWhatItDoesNotDeclare(t *testing.T) {
 	t.Run("fake-without-commit", func(t *testing.T) {
 		refusals(t, "fake", map[string]string{"noCommit": "true"})
 	})
+	t.Run("boxd-with-accountInGuest", func(t *testing.T) {
+		refusals(t, "boxd", map[string]string{"accountInGuest": "true"})
+	})
 }
 
 func refusals(t *testing.T, name string, values map[string]string) {
@@ -120,7 +123,9 @@ func refusals(t *testing.T, name string, values map[string]string) {
 		create("a Create fenced to an instance without EgressTo", machine.InstanceSpec{Egress: &machine.EgressTo{Instance: "peer"}})
 		create("a Create fenced to another pool's instance without EgressTo", machine.InstanceSpec{Egress: &machine.EgressTo{Pool: "other", Instance: "peer"}})
 	}
-	if caps.EgressTo != (caps.URLs.Pool != machine.URLNever) {
+	// boxd with accountInGuest keeps its pool URL: its VMs are what another
+	// configuration's VMs are fenced to.
+	if (caps.EgressTo || values["accountInGuest"] == "true") != (caps.URLs.Pool != machine.URLNever) {
 		t.Errorf("EgressTo %t with a pool URL %s: only an instance fenced to another has a use for one", caps.EgressTo, caps.URLs.Pool)
 	}
 	if !caps.URLs.Credential {

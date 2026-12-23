@@ -237,8 +237,8 @@ machines and snapshots (the root
   and `RevokeKey` deletes nothing else (ADR 26-10-24-562).
 - **Every machine is isolated**, unless the configuration's `accountInGuest`
   is on (ADR 26-12-17-886). `Create` passes `isolated` to `CreateVm` and
-  `CreateVmFromSnapshot`, then reads the machine back before it does anything
-  else with it. It removes a machine boxd did not isolate and refuses the
+  `CreateVmFromSnapshot`, sets a fenced or restored machine's networks and
+  egress, and then reads the machine back. It removes a machine boxd did not isolate and refuses the
   create (`checkIsolated`). boxd's restore is `snapshot.isolated || isolated`,
   so a copy of an isolated machine is isolated under either setting.
 - **`accountInGuest` makes machines with the account.** Such a machine has the
@@ -264,7 +264,9 @@ machines and snapshots (the root
     `SetVmEgressAllow` with `["none"]` is the first call once `CreateVm` or
     `CreateVmFromSnapshot` answers. A restore takes no networks, so
     `SetVmNetworks` follows it. All three are read back from `GetVm`, and a
-    machine that reports anything else is destroyed. Start puts a target made
+    machine that reports anything else is destroyed. An open restore's first
+    call is `unfence`. The isolation is checked after these calls, so the
+    check does not hold them up. Start puts a target made
     again under its name on the network.
   - **What boxd was seen to hold** (`TestTheFenceOnBoxd`, 2026-12-22, fra and
     nyc, before and after a stop and a start). No resolver gives a fenced
