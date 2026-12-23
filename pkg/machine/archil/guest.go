@@ -396,11 +396,14 @@ func (m *guestMachine) watched() <-chan struct{} {
 	return m.done
 }
 
-// watch polls the sandbox's state until it is not running. A remote API that
-// stops answering gives the machine up after a while rather than hold its
-// caller forever.
+// watch polls the sandbox's state until it is not running. One with a port
+// token is taken for stopped only when two polls find it so, as stopEnded's
+// are. A remote API that stops answering gives the machine up after a while
+// rather than hold its caller forever.
 func (m *guestMachine) watch() {
 	failing := time.Time{}
+	// confirming says the last poll found a sandbox with a token stopped.
+	confirming := false
 	for {
 		select {
 		case <-m.ctx.Done():
@@ -425,12 +428,19 @@ func (m *guestMachine) watch() {
 		m.last.Store(s.Status)
 		switch s.Status {
 		case "stopped", "exited":
-			m.finish(nil)
-			return
+			// The listing is bounded: the watcher has no caller to give up.
+			ctx, cancel := context.WithTimeout(m.ctx, 30*time.Second)
+			done := confirming || !m.holdsTokens(ctx)
+			cancel()
+			if done {
+				m.finish(nil)
+				return
+			}
 		case "failed", "deleted", "deleting":
 			m.finish(fmt.Errorf("archil: %s is %s: %s", m.name, s.Status, s.ExitReason))
 			return
 		}
+		confirming = s.Status == "stopped" || s.Status == "exited"
 	}
 }
 

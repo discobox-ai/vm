@@ -19,6 +19,13 @@
   error, and a `Shutdown` that started the watcher left it polling after it
   gave up (vm#403). Anything a stop reads from Archil, the token listing
   included, takes the caller's ctx.
+- **One `stopped` read does not mean a sandbox with a port token stays
+  stopped.** The polls a caller of the machine relies on need two, the
+  watcher's as well as `stopEnded`'s. `stopAndWait`, for the driver's own
+  stops, still takes one. In `Destroy` the tokens are revoked first. A stop
+  after a failed `Start` or refence has no such revoke. The watcher closed `Done` on one read, so
+  `Booted.Shutdown` could report success before the restart (a review of
+  vm#403 found it).
 - **A `running_at` read from a `pending` sandbox is no baseline for a
   restart.** Archil sends null (seen 2026-12-23), so the start under way
   reads as a restart once it ends. A stop waits for the start first

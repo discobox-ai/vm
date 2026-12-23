@@ -333,11 +333,14 @@ nothing on the host, and the guest runs systemd (ADR 26-11-20-447):
     again, so a sandbox that holds a port token is taken for stopped only when
     the next poll, 2 s later, finds it stopped too. For such a sandbox
     `Shutdown` polls the same way, up to its ctx, and closes `Done` once it
-    finds the sandbox stopped. A server of the served
+    finds the sandbox stopped. The machine's watcher reads a sandbox with a
+    port token stopped twice too before it closes `Done`. A `Shutdown` whose
+    ctx ends between its own two reads therefore leaves `Done` open while the
+    request may still start the sandbox. A server of the served
     driver only asks a stop and watches nothing, so without that wait its
     client would learn of the restart after its whole stop timeout. Each call
-    judges the stop it asked. The machine's watcher takes no part, since it
-    outlives the call and keeps its first answer. `Engine.Remove` with force
+    judges the stop it asked. The watcher's answer does not decide a stop's
+    outcome, since the watcher outlives the call and keeps its first answer. `Engine.Remove` with force
     goes on to `Destroy`, which revokes the tokens before it stops the
     sandbox.
   - **Ingress off is a mark in the network policy:** the denied address

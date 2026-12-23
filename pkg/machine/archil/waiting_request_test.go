@@ -109,7 +109,7 @@ func TestStopSeesARestartThatComesAfterTheStop(t *testing.T) {
 	t.Parallel()
 	f, e, inst := waitingVM(t)
 	f.mu.Lock()
-	f.restartLate = true
+	f.lateReads = 1
 	f.mu.Unlock()
 	err := within(t, f, stopLimit, "a stop", func() error {
 		return e.Stop(context.Background(), inst, 30*time.Second)
@@ -388,4 +388,71 @@ func TestKillReportsAStopAskedAgainThatFails(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "refused") {
 		t.Fatalf("a kill: %v; want the refused stop", err)
 	}
+}
+
+// TestShutdownEndedBetweenItsReadsLeavesDoneOpen: a shutdown whose ctx ends
+// after one read found its stop done leaves Done to the watcher, which does
+// not close it on one read either: the waiting request starts the VM again
+// after the second.
+func TestShutdownEndedBetweenItsReadsLeavesDoneOpen(t *testing.T) {
+	t.Parallel()
+	f, e, inst := waitingVM(t)
+	f.mu.Lock()
+	f.lateReads = 2
+	f.mu.Unlock()
+	m, err := e.Driver.Attach(context.Background(), inst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := m.Done() // watched from before the stop, as engine.Booted does
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		// Ends ctx once a read has found the sandbox stopped.
+		for ctx.Err() == nil {
+			f.mu.Lock()
+			read := f.sandboxes[0].restarts == 1
+			f.mu.Unlock()
+			if read {
+				cancel()
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}()
+	if err := within(t, f, stopLimit, "a shutdown", func() error { return m.Shutdown(ctx, false) }); err != nil {
+		t.Fatalf("a shutdown ended between its reads: %v", err)
+	}
+	select {
+	case <-done:
+		t.Fatal("Done is closed for a VM that a request starts again")
+	case <-time.After(8 * time.Second):
+	}
+}
+
+// TestAForcedRemoveThatCannotStopKeepsTheVM: a forced remove whose stop
+// Archil refuses fails, and leaves the sandbox and its data disk.
+func TestAForcedRemoveThatCannotStopKeepsTheVM(t *testing.T) {
+	t.Parallel()
+	f, d := fakeDriver(t, "p")
+	inst, disk := dataDiskVM(t, d, "vm")
+	m := startDataDiskVM(t, d, inst, disk)
+	f.mu.Lock()
+	f.refuseStop = true
+	f.mu.Unlock()
+	// The fake carries no refused stop out, so the cleanup needs one taken.
+	t.Cleanup(func() {
+		f.mu.Lock()
+		f.refuseStop = false
+		f.mu.Unlock()
+		_ = m.Kill(context.Background())
+	})
+	e := &engine.Engine{Driver: d, Pool: "p"}
+	err := e.Remove(context.Background(), inst, true)
+	if err == nil || !strings.Contains(err.Error(), "refused") {
+		t.Fatalf("a forced remove whose stop is refused: %v; want the refusal", err)
+	}
+	if state, err := d.State(context.Background(), inst); err != nil || state != machine.StateRunning {
+		t.Fatalf("after it the VM is %s, %v; want it running", state, err)
+	}
+	wantDisk(t, d, "vm", disk)
 }

@@ -81,9 +81,10 @@ type fakeAPI struct {
 	hangStops int
 	// requestWaits is a request to a port nothing listens on, made with a
 	// port token: Archil's gateway starts the sandbox again after every stop,
-	// while the token is good. It does so at once, or, with restartLate, only
-	// once a read has found the sandbox stopped.
-	requestWaits, restartLate bool
+	// while the token is good. It does so at once, or, with lateReads, only
+	// once that many reads have found the sandbox stopped.
+	requestWaits bool
+	lateReads    int
 	// slowStop leaves a sandbox running for this long after its stop is
 	// taken.
 	slowStop time.Duration
@@ -167,10 +168,11 @@ type fakeSandbox struct {
 	// boots and stops count its starts, its create's and a fork's
 	// included, and its stops.
 	boots, stops int
-	// running is when it last started running, and restarts has its next
-	// read start it again (restartLate).
+	// running is when it last started running, and restarts is how many
+	// reads find it stopped before the last of them starts it again
+	// (lateReads).
 	running  time.Time
-	restarts bool
+	restarts int
 	// launched is when systemd runs in it, launchDelay after its boot.
 	launched time.Time
 }
@@ -511,10 +513,11 @@ func (f *fakeAPI) getSandbox(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reply(w, http.StatusOK, s.view(), "")
-	if s.restarts && s.status == "stopped" {
-		s.restarts = false
-		// A boot that fails leaves the sandbox failed, which a test sees.
-		_ = f.boot(s)
+	if s.restarts > 0 && s.status == "stopped" {
+		if s.restarts--; s.restarts == 0 {
+			// A boot that fails leaves the sandbox failed, which a test sees.
+			_ = f.boot(s)
+		}
 	}
 }
 
@@ -648,8 +651,8 @@ func (f *fakeAPI) stopSandbox(w http.ResponseWriter, r *http.Request) {
 	default:
 		f.halt(s)
 		if f.requestWaits && slices.ContainsFunc(f.tokens, func(t *fakeToken) bool { return t.sandbox == s.id && t.honored() }) {
-			if f.restartLate {
-				s.restarts = true
+			if f.lateReads > 0 {
+				s.restarts = f.lateReads
 			} else if err := f.boot(s); err != nil {
 				fail(w, http.StatusInternalServerError, "", err.Error())
 				return
