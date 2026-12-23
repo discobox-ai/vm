@@ -755,8 +755,8 @@ func (d *Driver) settledSandbox(ctx context.Context, inst machine.Instance) (san
 }
 
 // listedState is the state a listing reports for a sandbox of a status: what
-// State answers for it, or none where the status is still changing, or is one
-// the driver does not know.
+// State answers for it, or none where the sandbox is pending or stopping, or
+// its status is one the driver does not know.
 func listedState(status string) machine.State {
 	switch status {
 	case "running":
