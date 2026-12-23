@@ -121,9 +121,11 @@ machines and snapshots (the root
   to 30 s, before the create fails naming what the proxy forwards to
   (vm#210).
 - **A machine's power is boxd's** (ADR 26-10-15-833). Its state is `GetVm`'s
-  status, polled every 200 ms while a boot or stop settles. A start asks
-  `StartVm` before it reads anything, since the expected machine is stopped
-  and boxd answers `StartVm` OK for one starting, running or suspended (which
+  status, polled every 200 ms while a boot or stop settles. A start reads the
+  machine's fence (`vmNow`: `GetVm`, or `ListVms` for one it does not find),
+  never the passed `Instance`'s, which may be from a list, then asks
+  `StartVm` with nothing else read before it, since the expected machine is
+  stopped and boxd answers `StartVm` OK for one starting, running or suspended (which
   it resumes); the wait then boots whatever else it finds, resizes once a machine
   it started at another size than its instance asks (a second boot), leaves
   one it found running at its size, and fails, rather than restarting it, on
@@ -138,7 +140,7 @@ machines and snapshots (the root
   `Start` alone resumes one. `Pause` is `SuspendVm`, waited out until boxd
   reports the machine suspended (`Capabilities.Pause`); one boxd holds
   paused already is left so. A `GetVm` answered NotFound, for a machine just
-  made, reads as stopped, and the boot goes on to `StartVm`. A VM
+  made, reads as stopped, and the boot goes on to the fence. A VM
   is found by name (`GetSnapshot`, then `GetVm` when there is no ready
   snapshot), listing the region only when neither finds it, and a create leaves a taken
   machine name to boxd's refusal. An orderly shutdown runs `sync` in the guest, since boxd does not

@@ -740,6 +740,10 @@ type Instance struct {
 	// did not write or did not finish, so the VM may still reach what its
 	// provider lets it, every host included, and the caller makes the VM again
 	// (EgressTo.Instance).
+	//
+	// A VM from Instances has a nil Egress whether or not it is fenced, so a
+	// driver method that takes an Instance and needs its fence reads it from
+	// the provider or its own record, never from this field.
 	Egress *EgressTo `json:"egress,omitempty"`
 	// Release is the guest OS release an install resolved its media to,
 	// carried by every VM created from it, so an embedder
@@ -979,9 +983,14 @@ type Driver interface {
 	// Each makes nothing. Its workspace is on its root.
 	Create(ctx context.Context, spec InstanceSpec) (Instance, error)
 	// Instance is the pool's VM of a name, committed or not, or
-	// ErrNotFound.
+	// ErrNotFound. It reports the VM's fence (Instance.Egress), and fails
+	// rather than report a VM whose fence it cannot read as open. The one
+	// exception is Archil: a network policy it answers 404 for reads as
+	// open.
 	Instance(ctx context.Context, name string) (Instance, error)
-	// Instances lists the pool's VMs, committed or not.
+	// Instances lists the pool's VMs, committed or not. It reports no fence:
+	// Egress is nil on every VM, on every driver, and does not say the VM is
+	// open. A caller that needs a VM's fence asks Instance.
 	Instances(ctx context.Context) ([]Instance, error)
 	// Destroy removes the VM, stopping it first if it runs. One already
 	// gone is not an error. A driver whose copies chain refuses a VM a

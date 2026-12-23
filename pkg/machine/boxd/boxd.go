@@ -562,23 +562,30 @@ func (d *Driver) boot(ctx context.Context, inst machine.Instance, opts machine.B
 	if err != nil {
 		return nil, err
 	}
-	if inst.Egress != nil && inst.Egress.Instance != "" {
+	// The fence is read from the machine, never from inst, which may be from
+	// a list, and a list reports none (ADR 26-12-22-165).
+	fenced, err := vmNow(ctx, api, inst.ID)
+	if err != nil {
+		return nil, d.refuseCommitted(ctx, api, inst, fmt.Errorf("boxd: the fence of %s: %w", inst.Name, err))
+	}
+	switch egress := egressOf(fenced); {
+	case egress == nil:
+	case egress.Instance != "":
 		// A target made again under its name is a new machine, on no network
 		// of the fence's. One that is gone, or that can't be joined, leaves
 		// the VM reaching nothing, as a stopped one does.
-		err := joinTarget(ctx, api, *inst.Egress)
+		err := joinTarget(ctx, api, *egress)
 		if err != nil && !errors.Is(err, machine.ErrNotFound) && !errors.Is(err, machine.ErrUnsupported) && !errors.Is(err, errUnfinished) {
 			return nil, err
 		}
-	}
-	if inst.Egress != nil && inst.Egress.Instance == "" {
-		if err := refuseUnfenced(ctx, api, inst); err != nil {
+	default:
+		if err := cutShort(fenced, inst.Name); err != nil {
 			return nil, err
 		}
 	}
 	ref := vmRef{ID: inst.ID, Name: d.machineName(inst.Name)}
 	// The expected machine is stopped, at the size it asks for, so StartVm
-	// is asked first, with nothing read before it. boxd answers it OK for a
+	// is asked next, with nothing but the fence read before it. boxd answers it OK for a
 	// machine starting or running too, and resumes a suspended one; a
 	// machine in any other state is seen, and booted, by the wait.
 	if _, err := api.StartVm(ctx, &boxdapi.StartVmRequest{VmId: ref.ID}); err != nil {

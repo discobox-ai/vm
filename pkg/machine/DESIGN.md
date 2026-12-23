@@ -383,6 +383,14 @@ changes an instance's egress after Create.
   keeps the fence the provider holds, so it still reaches the hosts an older
   allowlist names. One whose create was cut short may be running with open
   egress. The caller makes the VM again.
+- **A list reports no fence** (ADR 26-12-22-165). `Instances` leaves `Egress`
+  nil on every VM, on every driver, and makes no request to read one, so a
+  provider that reads fences one VM at a time cannot fail or hang the list on
+  one of them. A nil from a list does not say that the VM is open. `Instance`
+  reports the fence or fails, but for Archil's 404 (vm#413), and `Engine.Get`
+  reads a VM it found in a list again with it. A driver method that takes an
+  `Instance` reads the fence from its provider or record, never from the
+  field.
 
 A driver that cannot do all of this does not report `Capabilities.EgressTo`,
 and refuses a set `Egress` with `ErrUnsupported`.

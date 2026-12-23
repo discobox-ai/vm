@@ -89,6 +89,9 @@ type fakeAPI struct {
 	refuseStop bool
 	// failRead answers every read of the sandbox of this ID 500.
 	failRead string
+	// networkRead, when set, is asked of each read of a sandbox's network
+	// policy, without mu: true when it answered the request itself.
+	networkRead func(w http.ResponseWriter, r *http.Request) bool
 	// toolboxURL, when set, is the toolbox URL a read of a sandbox reports.
 	toolboxURL string
 	// relist lists a deleted sandbox again, as it was, for good, as
@@ -914,6 +917,12 @@ func (s *fakeSandbox) policy() map[string]any {
 }
 
 func (f *fakeAPI) getNetwork(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	read := f.networkRead
+	f.mu.Unlock()
+	if read != nil && read(w, r) {
+		return
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if s := f.sandbox(w, r); s != nil {

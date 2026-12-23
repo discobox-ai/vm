@@ -215,7 +215,7 @@ func (e *Engine) Get(ctx context.Context, ref string) (Instance, error) {
 	var match []Instance
 	for _, candidate := range all {
 		if candidate.ID == ref {
-			return candidate, nil
+			return e.reread(ctx, candidate)
 		}
 		if strings.HasPrefix(candidate.ID, ref) {
 			match = append(match, candidate)
@@ -223,7 +223,7 @@ func (e *Engine) Get(ctx context.Context, ref string) (Instance, error) {
 	}
 	switch len(match) {
 	case 1:
-		return match[0], nil
+		return e.reread(ctx, match[0])
 	case 0:
 		return Instance{}, fmt.Errorf("%q: %w", ref, ErrNotFound)
 	default:
@@ -231,7 +231,22 @@ func (e *Engine) Get(ctx context.Context, ref string) (Instance, error) {
 	}
 }
 
-// List returns the pool's instances.
+// reread is the VM Get found in a list, read again by name, since a list
+// reports no fence. A VM of that name with another ID is another VM: the one
+// asked for is gone.
+func (e *Engine) reread(ctx context.Context, listed Instance) (Instance, error) {
+	inst, err := e.Driver.Instance(ctx, listed.Name)
+	if err != nil {
+		return Instance{}, err
+	}
+	if inst.ID != listed.ID {
+		return Instance{}, fmt.Errorf("%q: %w", listed.ID, ErrNotFound)
+	}
+	return inst, nil
+}
+
+// List returns the pool's instances, with no fence on any (Driver.Instances):
+// Get reports one VM's.
 func (e *Engine) List(ctx context.Context) ([]Instance, error) {
 	return e.Driver.Instances(ctx)
 }

@@ -1,5 +1,9 @@
 # pkg/machine review notes
 
+- **A driver method never acts on the `Egress` of the `Instance` it is
+  given** (ADR 26-12-22-165): a caller may pass one from `Instances`, whose
+  nil on a fenced VM would skip the fence's checks. boxd's boot reads the
+  machine's.
 - **A libkrun stream's host side never half-closes.** libkrun 1.19 resets a
   vsock stream the host half-closes, before the guest has read what came
   before, so every host-side conn of `pkg/machine/libkrun` overrides

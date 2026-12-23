@@ -151,20 +151,28 @@ func markCopies(ctx context.Context, api boxdapi.BoxdApiClient, vm *boxdapi.GetV
 	return nil
 }
 
-// refuseUnfenced refuses to boot a VM whose create was cut short (unfenced):
-// its guest would reach every host, and a target it was not fenced to.
-func refuseUnfenced(ctx context.Context, api boxdapi.BoxdApiClient, inst machine.Instance) error {
-	vm, err := api.GetVm(ctx, &boxdapi.GetVmRequest{VmId: inst.ID})
-	if err != nil {
-		if isNotFound(err) {
-			err = machine.ErrNotFound
-		}
-		return fmt.Errorf("boxd: the fence of %s: %w", inst.Name, err)
+// vmNow is the machine of an ID as boxd has it now: GetVm's answer, or, since
+// GetVm has answered NotFound for a machine CreateVm had just made, the
+// listing's. One that neither has is machine.ErrNotFound.
+func vmNow(ctx context.Context, api boxdapi.BoxdApiClient, id string) (*boxdapi.GetVmResponse, error) {
+	vm, err := api.GetVm(ctx, &boxdapi.GetVmRequest{VmId: id})
+	if !isNotFound(err) {
+		return vm, err
 	}
-	return cutShort(vm, inst.Name)
+	listed, err := api.ListVms(ctx, &boxdapi.ListVmsRequest{})
+	if err != nil {
+		return nil, err
+	}
+	for _, vm := range listed.GetVms() {
+		if vm.GetVmId() == id && vm.GetStatus() != "destroying" {
+			return vm, nil
+		}
+	}
+	return nil, machine.ErrNotFound
 }
 
-// cutShort is an error for a VM whose create was cut short (unfenced).
+// cutShort refuses a VM whose create was cut short (unfenced): its guest
+// would reach every host, and a target it was not fenced to.
 func cutShort(vm *boxdapi.GetVmResponse, name string) error {
 	if unfenced(vm) {
 		return fmt.Errorf("boxd: the create of %s was cut short before its egress and networks were set: remove it and make it again", name)
