@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 )
@@ -57,7 +58,9 @@ func listenUnix(path string) (net.Listener, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := os.Chmod(path, 0o600); err != nil {
+	// Windows keeps no Unix permission bits on a socket: the ACL it inherits
+	// from its directory says who may open it.
+	if err := os.Chmod(path, 0o600); err != nil && runtime.GOOS != "windows" {
 		_ = listener.Close()
 		return nil, err
 	}
