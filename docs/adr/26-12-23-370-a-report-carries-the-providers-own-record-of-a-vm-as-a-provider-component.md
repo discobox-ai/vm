@@ -3,7 +3,9 @@
 - **Status**: Proposed (would supersede in part, since it has shipped:
   [26-12-10-732](26-12-10-732-a-driver-reports-an-instance-as-typed-components-each-with-its-health-and-details.md)
   §1's empty report, without asking the provider, from a driver with nothing
-  to say, and §5's reporting nothing from every driver but archil)
+  to say; §1's and §2's meanings of `unknown` and `degraded`, for the
+  `provider` kind alone; and §5's reporting nothing from every driver but
+  archil)
 - **Date**: 2026-12-23
 - **Issue**: [vm#391](https://github.com/discobox-ai/vm/issues/391)
 
@@ -74,7 +76,7 @@ stays valid JSON under `ReportDetailLimit`.
 | daytona | `id`, `name` | `status` | `error` |
 | boxd, a machine | `vm_id`, `name` | `status` | empty |
 | boxd, a committed VM | `snapshot_id`, `name` | the snapshot's `status` | empty |
-| docker, a container | `Id`, `Name` | `State.Status` | `State.Error`, or else `OOMKilled` if the stopped container was OOM killed |
+| docker, a container | `Id`, `Name` | `State.Status` | `State.Error` |
 | docker, a committed VM | the image's ID and the VM's name | `stopped` | empty |
 | hcs, vz, libkrun, fake | the instance's ID and name | the `State` value | empty |
 
@@ -92,14 +94,26 @@ The health of a `provider` component doesn't say whether the VM is running.
 
 | Health | When |
 | --- | --- |
-| `down` | The provider says it failed or lost the VM: `failed` on archil and boxd, `failed` or `lost` on daytona, `dead` on docker, or a docker container that isn't running and has a `State.Error` or was OOM killed. A boxd snapshot that is `failed` is also `down`. |
-| `degraded` | The provider says the VM works, but not as it should: boxd's `degraded`. |
-| `ok` | Every other status the driver knows. This includes stopped, paused, and the statuses on the way into and out of them, such as `starting` and `stopping`. |
+| `down` | The provider says it failed or lost the VM: `failed` on archil and boxd, `failed` or `lost` on daytona, `dead` on docker, or a docker container that isn't running and has a `State.Error`. A boxd snapshot that is `failed` is also `down`. |
+| `ok` | Every other status the driver knows. This includes stopped, paused, and the statuses on the way into and out of them, such as boxd's `starting` or daytona's `booting` and `stopping`. |
 | `unknown` | A status the driver doesn't know. |
 
-Health comes from the status, and on docker also from `State.Error` and
-`OOMKilled`. It never comes from the text of `exit_reason` or daytona's
-`error`, which a provider may fill on a normal stop.
+No driver reports a `provider` component as `degraded` today, because no
+provider status the drivers handle means that a VM works but not as it should.
+
+`provider` differs here from the other components. [26-12-10-732](26-12-10-732-a-driver-reports-an-instance-as-typed-components-each-with-its-health-and-details.md)
+calls a component that is starting or restarting `degraded`, and calls a
+component `unknown` when the driver couldn't read it. A `provider` component
+is `ok` while its VM starts, so a normal start doesn't look like a fault. It
+is `unknown` when the driver read the record and doesn't know the status. A
+record the driver can't read at all is an error from `Report` (§1).
+
+Health comes from the status, and on docker also from `State.Error`. It never
+comes from the text of `exit_reason` or daytona's `error`, which a provider may
+fill on a normal stop. Docker's `OOMKilled` sets neither health nor the exit
+reason. Docker sets it when any process in the container was killed for memory,
+so a VM that lost one build process and was later stopped by a person would
+read `down`.
 
 A local driver has no provider status, so its component is always `ok`.
 
@@ -107,13 +121,26 @@ A local driver has no provider status, so its component is always `ok`.
 `provider` component with health `ok` and a record with all four keys. It skips
 that check for the served client.
 
-### 4. The component needs no running machine and waits for nothing
+### 4. A slow guest never costs the `provider` component
 
-A driver builds the component from the record as it first reads it. daytona's
-`Report` waits for a `starting` sandbox to settle before it reads
-`guest-init`. That wait doesn't change the `provider` record, so a sandbox is
-reported as `starting`. If the wait ends because Daytona failed the sandbox,
-`Report` still returns the `provider` component.
+One `Report` call returns the `provider` component and the driver's other
+components. archil and daytona read `guest-init` from the guest, which may
+hang, and daytona first waits for a starting sandbox to settle.
+
+A driver ends that wait and those reads early enough to return before the
+caller's deadline. It then returns the `provider` component, and `guest-init`
+as `unknown` with the error in its details. The driver's own limits on the wait
+and the reads still apply, including for a caller with no deadline. A caller
+that cancels still gets its context's error and no report, as today. A deadline
+too short to read the provider's record is also an error.
+
+daytona's `provider` component holds the latest record the driver read. A start
+that fails during the wait is reported as `failed`, with its `error`, and
+health `down`. A wait that runs out of time reports the last status read, such
+as `booting`.
+
+`Report` is a diagnostic read. It isn't meant to be polled for progress,
+because on archil and daytona each call for a running VM also reads the guest.
 
 ### 5. The served client gets no report operation yet
 
@@ -131,7 +158,11 @@ In that ADR:
 
 - Section 6 no longer adds a method to `machine.Driver`. It says that
   disco-vm's `Report` carries a `provider` component whose `provider` detail is
-  the JSON object in §2, on every driver but the served client.
+  the JSON object in §2, on every driver but the served client. It no longer
+  offers the read to discobox-ai/discobox#2476 as a progress signal, because
+  `Report` isn't meant to be polled (§4).
+- The pool agent gives `Report` a context with a deadline inside the capture's
+  30 seconds, so a hung guest costs `guest-init` and not the `provider` section.
 - The `provider` row of section 3's table reads the four fields from that
   detail. The row's Docker runtime sentence doesn't change, because it
   describes discobox's own Docker runtime.
@@ -156,6 +187,12 @@ implements this ADR.
   fault.
 - **Health from whether an exit reason is present.** Providers don't promise
   that the field is empty after a normal stop.
+- **A second call for the guest reads.** It would keep a slow guest away from
+  the record without a time limit inside `Report`. A caller would need a new
+  method, and the bound in §4 keeps one call.
+- **Docker's `OOMKilled` as a failure.** It would name the cause when memory
+  kills a container. It is also set after any one process is killed in a
+  container that keeps running.
 - **The served operation now.** No caller would use it, and it adds a protocol
   operation and an allow-list entry that must then be kept.
 
@@ -167,7 +204,7 @@ the driver's store, and can fail with `ErrNotFound` or a provider error.
 
 `ok` doesn't mean the VM ended normally. A provider that stops a VM and calls
 it stopped reads `ok`. A docker container whose init crashed with an exit code
-and no error also reads `ok`.
+and no error also reads `ok`, and so does one that was killed for memory.
 
 A provider that deletes a VM it ended leaves nothing to report. `Report`
 returns `ErrNotFound` then.
