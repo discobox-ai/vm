@@ -255,6 +255,13 @@ A saved JWT is a live credential. Whether boxd still takes it after its API key
 is revoked is not known, so after revoking a key, delete
 `cache/cli/tokens` under the root as well.
 
+Delete that directory too when the key given to disco-vm is a stand-in and the
+real key behind it is replaced. The saved JWT is found by the text of the
+stand-in, which stays the same. Until the JWT is renewed, up to 55 minutes
+later, every command goes on using the old key. If the old key is an `org` key
+and the new one is a `member` key, the machines made in that time are still
+shared with the whole org.
+
 ## With an org key
 
 The driver takes a `member` key or an `org` key (ADR 26-12-22-440). An org
