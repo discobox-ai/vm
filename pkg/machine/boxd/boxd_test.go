@@ -1321,10 +1321,21 @@ func TestAListReportsSettledStatesAlone(t *testing.T) {
 	if err != nil || i < 0 || all[i].State != machine.StateStopped {
 		t.Errorf("a committed VM is listed as %+v, %v; want stopped", all, err)
 	}
-	// A lookup that falls back to the list reports no state either.
-	fake.unlisted.Store(0)
+	// A lookup that falls back to the list, for a machine GetVm does not
+	// find, reports no state either.
+	fake.mu.Lock()
+	fake.vms[inst.ID].found = false
+	fake.calls = nil
+	fake.mu.Unlock()
+	fake.unseen.Store(1)
 	got, err := d.Instance(ctx, "vm")
-	if err != nil || got.State != "" {
-		t.Errorf("a lookup reports the state %q, %v; only a list reports one", got.State, err)
+	if err != nil || got.ID != inst.ID || got.State != "" {
+		t.Errorf("a lookup reports %+v, %v; want the machine with no state, which only a list reports", got, err)
+	}
+	fake.mu.Lock()
+	listed := slices.Contains(fake.calls, "ListVms")
+	fake.mu.Unlock()
+	if !listed {
+		t.Error("the lookup never listed, so it did not reach the fallback")
 	}
 }
