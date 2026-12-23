@@ -1,6 +1,7 @@
 package served_test
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -77,7 +78,16 @@ func TestForceRemovingByIDLeavesALaterVMRunning(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = m.Kill(t.Context()); _ = server.Destroy(t.Context(), later) })
+	// Not t.Context(), which is done by now: the shim has to be gone before
+	// Windows will remove the directory it holds a lock in.
+	t.Cleanup(func() {
+		if err := m.Kill(context.Background()); err != nil {
+			t.Error(err)
+		}
+		if err := server.Destroy(context.Background(), later); err != nil {
+			t.Error(err)
+		}
+	})
 	d := client(t, serve(t, server, served.Options{Version: "v1", Allow: served.Ops, Fields: served.Fields}), "v1")
 
 	e := &engine.Engine{Driver: d}
