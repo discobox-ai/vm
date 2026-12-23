@@ -21,9 +21,6 @@ import (
 const (
 	// tokenMargin is how long before its expiry a token is renewed.
 	tokenMargin = 5 * time.Minute
-	// tokenWait bounds what one call waits for a token in all: one of boxd's
-	// windows of a minute, and one more exchange (ADR 26-12-21-618 §7).
-	tokenWait = 90 * time.Second
 	// exchangeLimit bounds one exchange, which holds the entry's lock.
 	exchangeLimit = 30 * time.Second
 	// retryMost is the longest a 429 keeps a key from being exchanged:
@@ -35,6 +32,10 @@ const (
 	// another holds.
 	entryEvery = 50 * time.Millisecond
 )
+
+// tokenWait bounds what one call waits for a token in all: one of boxd's
+// windows of a minute, and one more exchange (ADR 26-12-21-618 §7).
+var tokenWait = 90 * time.Second
 
 // errRateLimited is a 429 from the exchange. It is never returned by itself.
 var errRateLimited = errors.New("boxd limits the exchanges from one address")

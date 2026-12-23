@@ -188,7 +188,7 @@ func (d *Driver) Check(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	_, kind, secrets, err := d.readCurrentKind(ctx)
+	_, kind, secrets, err := d.currentKind(ctx, false)
 	if err != nil {
 		return err
 	}
@@ -284,22 +284,23 @@ func (d *Driver) Create(ctx context.Context, spec machine.InstanceSpec) (machine
 	if err != nil {
 		return machine.Instance{}, err
 	}
-	// The machine is made with the credential whose kind was read, so a key
-	// replaced meanwhile by one of the other kind does not make it. A
-	// stand-in token may still be another token by then, so the kind of a
-	// token the key source answered is read again below.
-	making := withCredential(ctx, cred)
-	made := &maker{cred: cred, kind: kind}
-	// Which URLs a machine has depends on the kind, so they are checked by the
-	// kind of the key that makes this one, not by the last one read.
-	if err := spec.URLs.Check(urlCapabilities(kind)); err != nil {
-		return machine.Instance{}, fmt.Errorf("boxd: %w", err)
+	// Which URLs a machine has, and whether it can be fenced, depend on the
+	// kind, so they are checked by the kind of the key that makes this one,
+	// not by the last one read, and again if the create is sent as another.
+	allowed := func(kind keyKind) error {
+		if err := spec.URLs.Check(urlCapabilities(kind)); err != nil {
+			return fmt.Errorf("boxd: %w", err)
+		}
+		if spec.Egress != nil && kind == kindOrg {
+			// The capabilities say so too, once the kind is known. The fence is
+			// reported with an org key once a run on boxd shows that it holds with
+			// one (ADR 26-12-22-440), and none has been made.
+			return fmt.Errorf("boxd: a VM that reaches one VM alone, with an org key: it has not been shown on boxd that the fence holds with one; use a member key: %w", machine.ErrUnsupported)
+		}
+		return nil
 	}
-	if spec.Egress != nil && kind == kindOrg {
-		// The capabilities say so too, once the kind is known. The fence is
-		// reported with an org key once a run on boxd shows that it holds with
-		// one (ADR 26-12-22-440), and none has been made.
-		return machine.Instance{}, fmt.Errorf("boxd: a VM that reaches one VM alone, with an org key: it has not been shown on boxd that the fence holds with one; use a member key: %w", machine.ErrUnsupported)
+	if err := allowed(kind); err != nil {
+		return machine.Instance{}, err
 	}
 	api, err := d.api.API(ctx)
 	if err != nil {
@@ -337,40 +338,56 @@ func (d *Driver) Create(ctx context.Context, spec machine.InstanceSpec) (machine
 		networks = []string{targetNetwork(*spec.Egress)}
 	}
 	config := &boxdapi.VmConfig{Vcpu: uint32(spec.CPUs), MemoryBytes: spec.Memory}
-	var created *boxdapi.CreateVmResponse
+	var image string
 	if restore {
-		// Not a := of err: the restore's own error below has to reach the
-		// check after this branch. A shadowed err there made a refused
-		// restore go on as made, with no machine (vm#247).
 		if fromErr != nil {
 			return machine.Instance{}, fromErr
 		}
 		if from == nil {
 			return machine.Instance{}, fmt.Errorf("boxd: no committed VM %s, a snapshot of that name and ID; commit it first: %w", spec.From.Name, machine.ErrNotFound)
 		}
-		// By name, as boxd's own restores are: a committed VM's name is
-		// its snapshot's, and no second VM of the pool takes it. At the
-		// snapshot's size: boxd refuses a restore asked for another
-		// (InvalidArgument, fra, 2026-12-01), so a size asked is set once
-		// the machine is stopped, below.
-		created, err = api.CreateVmFromSnapshot(making, &boxdapi.CreateVmFromSnapshotRequest{
-			Snapshot: d.machineName(spec.From.Name), Name: name, Isolated: isolated,
-		})
-		if isNotFound(err) {
-			return machine.Instance{}, fmt.Errorf("boxd: committed VM %s: %w", spec.From.Name, machine.ErrNotFound)
+	} else if image, err = d.baseImage(ctx, api); err != nil {
+		return machine.Instance{}, err
+	}
+	// The machine is made with the credential whose kind was read, so a key
+	// replaced meanwhile by one of the other kind does not make it. A
+	// stand-in token may still be another token by then, so the kind of a
+	// token the key source answered is read again below.
+	send := func(cred credential, kind keyKind) (*boxdapi.CreateVmResponse, error) {
+		making := withCredential(ctx, cred)
+		if restore {
+			// By name, as boxd's own restores are: a committed VM's name is
+			// its snapshot's, and no second VM of the pool takes it. At the
+			// snapshot's size: boxd refuses a restore asked for another
+			// (InvalidArgument, fra, 2026-12-01), so a size asked is set once
+			// the machine is stopped, below.
+			return api.CreateVmFromSnapshot(making, &boxdapi.CreateVmFromSnapshotRequest{
+				Snapshot: d.machineName(spec.From.Name), Name: name, Isolated: isolated,
+			})
 		}
-	} else {
-		var image string
-		image, err = d.baseImage(ctx, api)
-		if err != nil {
-			return machine.Instance{}, err
-		}
-		created, err = api.CreateVm(making, &boxdapi.CreateVmRequest{
+		return api.CreateVm(making, &boxdapi.CreateVmRequest{
 			Name: name, ImageRef: image, RestartPolicy: "never", Config: config,
 			Isolated: isolated, Networks: networks, Shared: kind == kindOrg,
 		})
 	}
+	created, err := send(cred, kind)
+	if cred.saved && errors.Is(err, machine.ErrUnauthorized) {
+		// boxd took the saved token no more. It did not authenticate the
+		// create, so it made nothing, and the create is sent once more as
+		// the kind of the key's new token.
+		if cred, kind, err = d.keyKind(ctx); err != nil {
+			return machine.Instance{}, err
+		}
+		if err := allowed(kind); err != nil {
+			return machine.Instance{}, err
+		}
+		created, err = send(cred, kind)
+	}
+	made := &maker{cred: cred, kind: kind}
 	if err != nil {
+		if restore && isNotFound(err) {
+			return machine.Instance{}, fmt.Errorf("boxd: committed VM %s: %w", spec.From.Name, machine.ErrNotFound)
+		}
 		// boxd refuses a name a machine has, CreateVm with
 		// FailedPrecondition and a restore with AlreadyExists (2026-11-16),
 		// and FailedPrecondition is not that refusal alone, so the machine

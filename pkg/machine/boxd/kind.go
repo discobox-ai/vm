@@ -65,32 +65,31 @@ func (k *kindCache) known() bool {
 // token boxd gets. The key may be replaced at any time, so a call that
 // depends on the kind is made with this credential (withCredential).
 func (d *Driver) keyKind(ctx context.Context) (credential, keyKind, error) {
-	cred, err := d.api.credential(ctx, tokenWait)
-	if err != nil {
-		return credential{}, "", err
-	}
-	d.kind.mu.Lock()
-	bearer, kind := d.kind.bearer, d.kind.kind
-	d.kind.mu.Unlock()
-	if kind != "" && !cred.given && bearer == cred.bearer {
-		return cred, kind, nil
-	}
-	cred, kind, _, err = d.readCurrentKind(ctx)
+	cred, kind, _, err := d.currentKind(ctx, true)
 	return cred, kind, err
 }
 
-// readCurrentKind is readKind for the driver's current credential, which it
-// returns. A token another process saved may be one boxd no longer takes, so
-// where boxd refuses it the kind is read once more, with a new token (ADR
-// 26-12-21-618 §5). readKind pins its credential, so the call itself is not
-// made again.
-func (d *Driver) readCurrentKind(ctx context.Context) (credential, keyKind, []*boxdapi.VarItem, error) {
+// currentKind is the driver's current credential and its kind: with remembered,
+// the kind kept for its token where there is one, and else readKind's answer,
+// with the secrets. A token another process saved may be one boxd no longer
+// takes, so where boxd refuses it the kind is read once more, with a new token
+// (ADR 26-12-21-618 §5). readKind pins its credential, so the call itself is
+// not made again. Both waits for a token are at most tokenWait together.
+func (d *Driver) currentKind(ctx context.Context, remembered bool) (credential, keyKind, []*boxdapi.VarItem, error) {
 	started := time.Now()
 	cred, err := d.api.credential(ctx, tokenWait)
 	if err != nil {
 		return credential{}, "", nil, err
 	}
 	left := tokenWait - time.Since(started)
+	if remembered && !cred.given {
+		d.kind.mu.Lock()
+		bearer, kind := d.kind.bearer, d.kind.kind
+		d.kind.mu.Unlock()
+		if kind != "" && bearer == cred.bearer {
+			return cred, kind, nil, nil
+		}
+	}
 	kind, secrets, err := d.readKind(ctx, cred)
 	if cred.saved && errors.Is(err, machine.ErrUnauthorized) {
 		if cred, err = d.api.credential(ctx, left); err != nil {

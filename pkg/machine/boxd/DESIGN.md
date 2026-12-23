@@ -185,7 +185,9 @@ names of its machines and snapshots (the root
   made once more: boxd did not authenticate the first, so it did not run it.
   A call pinned to the credential whose kind was read is not made again,
   because the new JWT may be of a key of the other kind. When the call that
-  reads the kind is refused, the kind is read again with the new JWT.
+  reads the kind is refused, the kind is read again with the new JWT. When
+  `CreateVm` or `CreateVmFromSnapshot` is refused, `Create` reads the kind of
+  the new JWT and sends the create once more as that kind.
   A JWT this process exchanged itself, and any refusal on a stream, is the
   caller's error. A refused JWT is never used again by the process, even
   where the cache still has it.
