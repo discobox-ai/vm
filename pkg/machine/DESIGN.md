@@ -352,7 +352,12 @@ mean that it is stopped.
 An instance holds nothing of its provider's account: no credential of the
 account, no tool in the guest that acts as it, no integration it set up, and
 no peer on a default network of the account's (`Driver.Create`; ADR
-26-12-17-886). The exception is an instance that reports `AccountInGuest`:
+26-12-17-886). On boxd two things are outside that. An isolated machine
+still mounts the account's coding-agent logins, and no run has had one
+connected to read them (vm#418). A restore keeps a token that a guest itself
+saved to disk.
+
+The other exception is an instance that reports `AccountInGuest`:
 
 - a boxd machine that is not isolated, which `accountInGuest` in the driver's
   configuration makes, as an older release did when no bare machine was asked

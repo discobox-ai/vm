@@ -368,10 +368,17 @@ isolated one. Three rules follow that §5 and §6 above do not state.
 §11's question about an isolated restore was checked on boxd in fra on
 2026-12-23. The restore had no `boxd` CLI, git credential helper, token file of
 boxd's, or metadata adapter, and the coding-agent credential files held `{}`.
-So a bare driver restores without a further check.
 The org had no GitHub integration and no coding-agent account connected, so
 the run does not show what a restore does with a real token of either kind.
-[docs/drivers/boxd.md](../drivers/boxd.md) records what was looked at.
+The run also did not search `/home/boxd` for a token that the `boxd` CLI or
+another tool had cached. A bare driver restores without a further check, which
+is a risk this change accepts. [docs/drivers/boxd.md](../drivers/boxd.md)
+records what was looked at.
+
+§1 has one more exception that this ADR did not know of. An isolated boxd
+machine still mounts the account's coding-agent logins. No run has had an agent
+connected to read them
+([vm#418](https://github.com/discobox-ai/vm/issues/418)).
 
 ## Alternatives rejected
 

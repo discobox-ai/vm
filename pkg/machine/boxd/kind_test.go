@@ -478,25 +478,33 @@ func TestAPlain403IsNoKind(t *testing.T) {
 // no VM.
 // They follow a key that is replaced by one of the other kind.
 func TestCapabilitiesFollowTheKeysKind(t *testing.T) {
+	for name, holds := range map[string]bool{"bare": false, "accountInGuest": true} {
+		t.Run(name, func(t *testing.T) { capabilitiesFollowTheKeysKind(t, holds) })
+	}
+}
+
+func capabilitiesFollowTheKeysKind(t *testing.T, holds bool) {
+	t.Helper()
 	_, fake := fakeDriver(t, t.TempDir())
 	ctx := t.Context()
 	var current atomic.Pointer[machine.Key]
 	org, member := fakeKeyOfKind(fake, "org"), fakeKeyOfKind(fake, "member")
 	current.Store(&org)
 	d := fakeKeyed(t, fake, machine.DefaultPool, func(context.Context) (machine.Key, error) { return *current.Load(), nil })
+	d.accountInGuest = holds
 	expect := func(when string, member bool, keys machine.KeyMode) {
 		t.Helper()
 		pool := machine.URLNever
 		if member {
 			pool = machine.URLAlways
 		}
-		if caps := d.Capabilities(); caps.EgressTo != member || caps.URLs.Pool != pool {
-			t.Errorf("%s: EgressTo %v and a pool URL %q, want %v and %q", when, caps.EgressTo, caps.URLs.Pool, member, pool)
+		if caps := d.Capabilities(); caps.EgressTo != (member && !holds) || caps.URLs.Pool != pool {
+			t.Errorf("%s: EgressTo %v and a pool URL %q, want %v and %q", when, caps.EgressTo, caps.URLs.Pool, member && !holds, pool)
 		}
-		// No machine of a driver with accountInGuest off has the metadata
-		// adapter.
-		if caps := d.Capabilities(); caps.InMachine || caps.Keys.Mode != keys {
-			t.Errorf("%s: InMachine %v and keys %s, want false and %s", when, caps.InMachine, caps.Keys.Mode, keys)
+		// Only a machine that holds the account has the metadata adapter,
+		// and only a member's has a token that runs the driver.
+		if caps := d.Capabilities(); caps.InMachine != (member && holds) || caps.Keys.Mode != keys {
+			t.Errorf("%s: InMachine %v and keys %s, want %v and %s", when, caps.InMachine, caps.Keys.Mode, member && holds, keys)
 		}
 	}
 	expect("before the kind is read", true, machine.KeysIssue)

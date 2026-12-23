@@ -153,8 +153,12 @@ func TestConformanceFakeAPI(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("the fake boxd's guests run on the host, and boxd guests are linux")
 	}
-	for _, region := range []string{"fra", "nyc"} {
-		t.Run("region="+region, func(t *testing.T) {
+	for _, c := range []struct {
+		name, region string
+		holds        bool
+	}{{name: "region=fra", region: "fra"}, {name: "region=nyc", region: "nyc"}, {name: "accountInGuest", region: "fra", holds: true}} {
+		region := c.region
+		t.Run(c.name, func(t *testing.T) {
 			// A short directory: unix socket paths are limited to about 100
 			// bytes.
 			dir, err := os.MkdirTemp("", "boxd")
@@ -170,8 +174,11 @@ func TestConformanceFakeAPI(t *testing.T) {
 				served = fakeRegion(t, home, dir, region, "enabled")
 				d = fakeIn(t, home, region, machine.DefaultPool, d.api.keys)
 			}
+			d.accountInGuest = c.holds
 			inPool := func(pool string, keys machine.KeySource) *Driver {
-				return fakeIn(t, home, region, pool, keys)
+				driver := fakeIn(t, home, region, pool, keys)
+				driver.accountInGuest = c.holds
+				return driver
 			}
 			// Registered first, so it runs once the suite's own cleanups
 			// have.
@@ -200,6 +207,7 @@ func TestConformanceFakeAPI(t *testing.T) {
 			})
 
 			machinetest.Run(t, d, machinetest.Config{
+				PoolURLUnfenced: c.holds,
 				// Not the fake's default size, so every clone is made at its
 				// own.
 				CPUs:       4,
@@ -759,13 +767,20 @@ func TestCreateWaitsForAMachineNotYetSeen(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("the fake boxd's guests run on the host, and boxd guests are linux")
 	}
-	for _, egress := range []*machine.EgressTo{nil, {Instance: "target"}} {
+	// accountInGuest skips the isolation read, which would otherwise answer
+	// both NotFounds before the calls after it.
+	for _, c := range []struct {
+		egress *machine.EgressTo
+		holds  bool
+	}{{}, {egress: &machine.EgressTo{Instance: "target"}}, {holds: true}} {
+		egress := c.egress
 		dir, err := os.MkdirTemp("", "boxd")
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = os.RemoveAll(dir) })
 		d, fake := fakeDriver(t, dir)
+		d.accountInGuest = c.holds
 		ctx := context.Background()
 		if egress != nil {
 			fencedTarget(t, d)
