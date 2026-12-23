@@ -208,7 +208,13 @@ instead, which `shim.json` names. The API is:
   spliced into the machine's `Dial(guest.DisplayPort)`: the guest's display
   for a window another process opens (`View`). It takes no port.
 
-It also serves the instance's service, spliced into the machine's
+The fake driver gives each VM a Unix socket for its service, `guest.sock` in
+the VM's directory, because any socket could take a loopback port before the
+service listened. A path too long for a socket goes in a temporary directory,
+which on macOS and Linux must belong to the user and be closed to others'
+writes. A VM created with a `service.port` file keeps its port.
+
+The shim also serves the instance's service, spliced into the machine's
 `Dial(service port)` connection by connection (ADR 26-11-14-610), and
 names where in `shim.json` (`serviceURL`):
 
