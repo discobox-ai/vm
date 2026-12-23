@@ -391,11 +391,12 @@ changes an instance's egress after Create.
   nil on every VM, on every driver, and makes no request to read one, so a
   provider that reads fences one VM at a time cannot fail or hang the list on
   one of them. A nil from a list does not say that the VM is open. `Instance`
-  reports the fence or fails, but for Archil's 404 (vm#413), and `Engine.Get`
-  reads a VM it found in a list again with it, but for an interrupted install,
-  whose name may be another VM's. A driver method that takes an
-  `Instance` reads the fence from its provider or record, never from the
-  field.
+  reports the fence or fails. If the provider answers 404 for the policy of a
+  VM it has just listed, the VM was deleted, and `Instance` returns
+  `ErrNotFound`. `Engine.Get` reads a VM it found in a list again with
+  `Instance`, but for an interrupted install, whose name may be another VM's.
+  A driver method that takes an `Instance` reads the fence from its provider
+  or record, never from the field.
 
 A driver that cannot do all of this does not report `Capabilities.EgressTo`,
 and refuses a set `Egress` with `ErrUnsupported`.

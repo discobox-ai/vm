@@ -371,3 +371,28 @@ func TestALegacyFenceIsKept(t *testing.T) {
 		t.Fatalf("a start changed the policy to %+v, %v", p.Egress, err)
 	}
 }
+
+// A VM whose policy Archil answers 404 for, as for a sandbox deleted after it
+// was listed, is not found. Returned with no fence, it would read as open.
+func TestInstanceIsNotFoundWhenItsNetworkIs(t *testing.T) {
+	f := newFakeAPI(t, t.TempDir())
+	d, box, theirs, target := fencePair(t, f)
+	if got, err := d.Instance(t.Context(), box.Name); err != nil || got.Egress == nil {
+		t.Fatalf("before the 404: Egress %+v, %v; want the fence", got.Egress, err)
+	}
+	if got, err := theirs.Instance(t.Context(), target.Name); err != nil || got.Egress != nil {
+		t.Fatalf("before the 404: Egress %+v, %v; want an open VM", got.Egress, err)
+	}
+	f.set(func() {
+		f.networkRead = func(w http.ResponseWriter, _ *http.Request) bool {
+			fail(w, http.StatusNotFound, "", "sandbox not found")
+			return true
+		}
+	})
+	if got, err := d.Instance(t.Context(), box.Name); !errors.Is(err, machine.ErrNotFound) {
+		t.Errorf("the fenced VM is found with Egress %+v, error %v; want ErrNotFound: a nil Egress reads as open", got.Egress, err)
+	}
+	if got, err := theirs.Instance(t.Context(), target.Name); !errors.Is(err, machine.ErrNotFound) {
+		t.Errorf("the open VM is found with Egress %+v, error %v; want ErrNotFound", got.Egress, err)
+	}
+}
