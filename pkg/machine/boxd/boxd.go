@@ -127,17 +127,12 @@ func (d *Driver) Capabilities() machine.Capabilities {
 		// and other members' included, and boxd refuses a create past it.
 		maxMachines = map[machine.OS]int{machine.Linux: int(n)}
 	}
-	// Ingress is the default proxy, closed for a VM whose ingress URL is
-	// asked off. The pool URL is the direct one, on the network a fence puts
-	// a VM and its target on.
-	urls := machine.URLCapabilities{Ingress: machine.URLOptional, Pool: machine.URLAlways}
 	// Until the kind is known these are a member key's. An org key makes no
-	// fenced VM (Create), and only a fenced VM has a use for a pool URL.
+	// fenced VM (Create).
 	kind := d.kind.last()
 	keys := keyCapabilities
 	if kind == kindOrg {
 		keys = machine.KeyCapabilities{Mode: machine.KeysNone}
-		urls.Pool = machine.URLNever
 	}
 	return machine.Capabilities{
 		MaxMachines: maxMachines,
@@ -153,8 +148,20 @@ func (d *Driver) Capabilities() machine.Capabilities {
 		// it does not abandon a stop boxd is still carrying out (vm#385),
 		// and a Kill that runs out returns its own error.
 		KillLimit: defaultKillLimit + killMargin,
-		URLs:      urls,
+		URLs:      urlCapabilities(kind),
 	}
+}
+
+// urlCapabilities is which URLs a VM made with a key of the kind has. Ingress
+// is the default proxy, closed for a VM whose ingress URL is asked off. The
+// pool URL is the direct one, on the network a fence puts a VM and its target
+// on, and only a fenced VM has a use for it, so an org key gives none.
+func urlCapabilities(kind keyKind) machine.URLCapabilities {
+	urls := machine.URLCapabilities{Ingress: machine.URLOptional, Pool: machine.URLAlways}
+	if kind == kindOrg {
+		urls.Pool = machine.URLNever
+	}
+	return urls
 }
 
 // Check asks boxd who the key is, at the home endpoint, and reads its org's
@@ -263,8 +270,11 @@ func (d *Driver) Create(ctx context.Context, spec machine.InstanceSpec) (machine
 	if spec.From != nil && machine.OtherPool(spec.From.Pool, d.pool) {
 		return machine.Instance{}, fmt.Errorf("boxd: a VM from another pool's (%s): %w", spec.From.Pool, machine.ErrUnsupported)
 	}
-	if err := spec.URLs.Check(d.Capabilities().URLs); err != nil {
-		return machine.Instance{}, fmt.Errorf("boxd: %w", err)
+	if !d.kind.known() {
+		// What Capabilities reports until then is refused with no call made.
+		if err := spec.URLs.Check(d.Capabilities().URLs); err != nil {
+			return machine.Instance{}, fmt.Errorf("boxd: %w", err)
+		}
 	}
 	if spec.Egress != nil {
 		target, err := spec.Egress.Target(d.pool)
@@ -284,11 +294,16 @@ func (d *Driver) Create(ctx context.Context, spec machine.InstanceSpec) (machine
 	// token the key source answered is read again below.
 	making := withBearer(ctx, cred.bearer)
 	made := &maker{cred: cred, kind: kind}
+	// Which URLs a machine has depends on the kind, so they are checked by the
+	// kind of the key that makes this one, not by the last one read.
+	if err := spec.URLs.Check(urlCapabilities(kind)); err != nil {
+		return machine.Instance{}, fmt.Errorf("boxd: %w", err)
+	}
 	if spec.Egress != nil && kind == kindOrg {
-		// The capabilities say so too, once the kind is known. An org key
-		// cannot list the host-bound secrets, whose hosts a machine reaches
-		// whatever its fence says, so no one could tell that the fence holds.
-		return machine.Instance{}, fmt.Errorf("boxd: a VM that reaches one VM alone, with an org key, which cannot tell whether a host-bound secret would open the fence; use a member key: %w", machine.ErrUnsupported)
+		// The capabilities say so too, once the kind is known. The fence is
+		// reported with an org key once a run on boxd shows that it holds with
+		// one (ADR 26-12-22-440), and none has been made.
+		return machine.Instance{}, fmt.Errorf("boxd: a VM that reaches one VM alone, with an org key: it has not been shown on boxd that the fence holds with one; use a member key: %w", machine.ErrUnsupported)
 	}
 	api, err := d.api.API(ctx)
 	if err != nil {

@@ -255,9 +255,9 @@ What is different with an `org` key:
   `shared` is the scope boxd gives a secret by default. disco-vm cannot check
   this, because boxd does not let an `org` key list secrets. `Check` passes.
 - **No VM can be fenced.** `create --egress-to` fails with `ErrUnsupported`,
-  and `disco-vm info` shows `egressTo` as `false` and no pool URL. disco-vm
-  cannot tell whether a host-bound secret would open the fence. Use a `member`
-  key for a pool whose VMs need one.
+  and `disco-vm info` shows `egressTo` as `false` and no pool URL. The
+  fence was tested on boxd with a `member` key only. Use a `member` key for a
+  pool whose VMs need one.
 - **The key issues no keys.** `key issue`, `key ls`, and `key revoke` fail with
   `ErrCannotIssue`.
 - **A machine it makes cannot run the driver on its own token**
@@ -339,8 +339,8 @@ docs.boxd.sh/guides/env-secrets). A secret is scoped to the org or a person,
 never to a network.
 
 `Check` therefore refuses a `member` key while a host-bound secret reaches its
-machines (ADR 26-11-15-274). With an `org` key it cannot tell, so no VM is
-fenced with one ([With an org key](#with-an-org-key)). It lists the secrets with no org (`ListVars`), which boxd
+machines (ADR 26-11-15-274). With an `org` key it cannot tell
+([With an org key](#with-an-org-key)). It lists the secrets with no org (`ListVars`), which boxd
 resolves as it does a create, which names none either: to the org an API key or
 a machine's token is fenced to, and for a login to its own scope. It fails
 naming each host-bound one of scope `all` or `private`, or of no scope (boxd

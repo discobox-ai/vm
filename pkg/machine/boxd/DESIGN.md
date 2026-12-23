@@ -222,8 +222,9 @@ machines and snapshots (the root
   it. `Capabilities.Keys` is none, the key operations are
   `ErrCannotIssue`, and `Capabilities.InMachine` is false. `Capabilities`
   makes no calls, so it reports a `member` key's values until the kind is
-  read. Everything else is the same for both kinds: boxd let an `org` key
-  commit, pause, fence, and use networks (fra and nyc, 2026-12-22).
+  read. An `org` key also makes no fenced VM, and gives no pool URL (below).
+  Everything else is the same for both kinds: boxd let an `org` key commit and
+  pause (fra and nyc, 2026-12-22).
 - **An issued key is a `member` API key** named `dvm-<pool>--<name>`,
   fenced to the engine's key's org (boxd resolves an empty org to it), with
   boxd's expiry. It reaches all its maker's machines in that org: scope
@@ -312,11 +313,11 @@ machines and snapshots (the root
   with its target, which is what catches it.
 - **An `org` key makes no fenced VM.** `Create` refuses `Egress` with
   `ErrUnsupported`, and `Capabilities` reports no `EgressTo` and no pool URL
-  once the kind is known. boxd does not let an `org` key list secrets, and a
-  host-bound secret of scope `all` or `shared` opens its hosts to a fenced
-  machine, so the driver could not say that the fence holds. No run of
-  `TestTheFenceOnBoxd` with an `org` key has been made either (ADR 26-12-22-440
-  asks for one before the driver reports the fence).
+  once the kind is known. ADR 26-12-22-440 has the driver report the fence with
+  an `org` key only if a run shows that it holds, and `TestTheFenceOnBoxd` has
+  not been run with one. Create checks the URLs it is asked for by the kind of
+  the key that makes the machine (`urlCapabilities`), and
+  first, while no kind has been read, by what `Capabilities` reports.
 - **`Check` reads the org's machine limit, and refuses a `member` key whose
   machines a host-bound secret reaches** (ADR 26-11-15-274). boxd does not
   let an `org` key list secrets, so with one `Check` passes without knowing

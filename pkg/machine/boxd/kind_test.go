@@ -514,8 +514,7 @@ func TestCapabilitiesFollowTheKeysKind(t *testing.T) {
 
 // TestAnOrgKeyFencesNoVM: a fenced create with an org key is ErrUnsupported,
 // even before the driver has reported so, and touches neither the target nor
-// anything else: the driver cannot tell whether a host-bound secret would open
-// the fence.
+// anything else: no run on boxd has shown that the fence holds with one.
 func TestAnOrgKeyFencesNoVM(t *testing.T) {
 	_, fake := fakeDriver(t, t.TempDir())
 	ctx := t.Context()
@@ -540,6 +539,34 @@ func TestAnOrgKeyFencesNoVM(t *testing.T) {
 		if len(vm.networks) != 0 {
 			t.Errorf("the target was put on %v", vm.networks)
 		}
+	}
+}
+
+// TestURLsAreCheckedByTheKeyThatMakesTheVM: a strict request for a pool URL is
+// judged by the kind of the key in use, not by the kind last read: a driver
+// that has read none yet refuses it with an org key, and one that last read an
+// org key makes it with the member key that replaced it.
+func TestURLsAreCheckedByTheKeyThatMakesTheVM(t *testing.T) {
+	_, fake := fakeDriver(t, t.TempDir())
+	ctx := t.Context()
+	var current atomic.Pointer[machine.Key]
+	org, member := fakeKeyOfKind(fake, "org"), fakeKeyOfKind(fake, "member")
+	current.Store(&org)
+	d := fakeKeyed(t, fake, machine.DefaultPool, func(context.Context) (machine.Key, error) { return *current.Load(), nil })
+	spec := machine.InstanceSpec{Name: "dev", URLs: machine.URLRequests{Pool: machine.URLRequest{Mode: machine.URLOn, Strict: true}}}
+	if _, err := d.Create(ctx, spec); !errors.Is(err, machine.ErrUnsupported) {
+		t.Fatalf("a strict pool URL with an org key: %v, want ErrUnsupported", err)
+	}
+	if all, _ := sharedMachines(fake); all != 0 {
+		t.Fatalf("%d machines made", all)
+	}
+	current.Store(&member)
+	inst, err := d.Create(ctx, spec)
+	if err != nil {
+		t.Fatalf("a strict pool URL once a member key replaced the org key: %v", err)
+	}
+	if service, err := d.Service(ctx, inst); err != nil || service.PoolURL == "" {
+		t.Errorf("the pool URL is %q: %v", service.PoolURL, err)
 	}
 }
 
