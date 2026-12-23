@@ -186,7 +186,7 @@ nothing on the host, and the guest runs systemd (ADR 26-11-20-447):
   and `Shutdown`, `Kill`, and the driver's own stops fail with the 409.
   Whether Archil ever answers 409 to a stop of a running sandbox has not
   been seen; the fake injects one (`refuseStop`). Every wait has a limit, `waitLimit` (10 min):
-  the driver's own through `waitFor`, and `Kill`'s on its watcher, since the
+  the driver's own through `waitFor`, and `Kill`'s through `stopEnded`, since the
   engine may kill with no deadline of its own. The driver's own stops
   (`stopAndWait`: Create's, Destroy's, a start's, an undo's) are
   bounded by `stopLimit` (1 min) instead, twice: Archil's stop mostly ends
@@ -204,13 +204,13 @@ nothing on the host, and the guest runs systemd (ADR 26-11-20-447):
   create's stop so ends within `haltLimit`, two `stopLimit`s, and the
   reads and second ask between them (about 2.5 min), not `waitLimit`. The fake injects a stop taken and not carried out
   (`hangStops`). `Kill` is bounded as a whole by `killLimit`
-  (`waitLimit`): its halt, its stop, and its wait for the watcher. The
+  (`waitLimit`): its halt, its stop, and its polling until the stop ends. The
   driver reports `Capabilities.KillLimit` a minute past that, so the engine
   does not abandon a kill Archil is still carrying out. Archil's stop
   regularly takes more than the engine's default minute (2 min on
   2026-12-18), and an engine that gave up first left the sandbox running
   (vm#385). A `Kill` that runs out says
-  the machine may still be running, with the status the watcher last read
+  the machine may still be running, with the status it last read
   from Archil; the driver has no logger, and that error is how a sandbox
   stuck in a state shows.
 - **A pending sandbox is not a stopped one** (vm#362). Archil reports
@@ -310,12 +310,28 @@ nothing on the host, and the guest runs systemd (ADR 26-11-20-447):
     nothing in the guest listens on the port, Archil starts it again within a
     second of every stop, after the client has gone, until the token is
     revoked (seen 2026-12-22). `Kill` and `Shutdown` revoke nothing, so a stop
-    of such a sandbox does not last. Archil
+    of such a sandbox does not last, and they report it (below). Archil
     shows a sandbox's forks only by refusing its delete, and lists no tokens
     of a sandbox deleted, so the revoke comes first (ADR 26-11-17-311 §4): a
     destroy refused for forks leaves the VM as it was but for its
     tokens, which their holders renew with `Service`. Stop revokes nothing: a holder's
     request starts the VM, as Archil does.
+  - **A stop that did not last is an error** (vm#403). A stop reads the
+    sandbox's `running_at` before it asks Archil, trying three times, and
+    asks nothing when it cannot read it. `Kill` then polls the sandbox and
+    fails with "running again after its stop" when it reads `running` with a
+    later `running_at`. A stop that is only slow keeps the same `running_at`.
+    A poll can read `stopped` in the second before Archil starts the sandbox
+    again, so a sandbox that holds a port token is taken for stopped only when
+    the next poll, 2 s later, finds it stopped too. For such a sandbox
+    `Shutdown` polls the same way, up to its ctx, and closes `Done` once it
+    finds the sandbox stopped. A server of the served
+    driver only asks a stop and watches nothing, so without that wait its
+    client would learn of the restart after its whole stop timeout. Each call
+    judges the stop it asked. The machine's watcher takes no part, since it
+    outlives the call and keeps its first answer. `Engine.Remove` with force
+    goes on to `Destroy`, which revokes the tokens before it stops the
+    sandbox.
   - **Ingress off is a mark in the network policy:** the denied address
     `ingressOff` (TEST-NET-1). It is read back with the fence, set or cleared
     on a fork

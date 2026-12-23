@@ -81,8 +81,14 @@ type fakeAPI struct {
 	hangStops int
 	// requestWaits is a request to a port nothing listens on, made with a
 	// port token: Archil's gateway starts the sandbox again after every stop,
-	// while the token is good.
-	requestWaits bool
+	// while the token is good. It does so at once, or, with restartLate, only
+	// once a read has found the sandbox stopped.
+	requestWaits, restartLate bool
+	// slowStop leaves a sandbox running for this long after its stop is
+	// taken.
+	slowStop time.Duration
+	// failReads is how many reads of a sandbox to come are answered 502.
+	failReads int
 	// refuseDials is how many process API handshakes to come are answered
 	// refuseDialStatus, as Archil was seen to answer a URL it had just
 	// signed 401 or 404 (vm#345). dials counts the handshakes.
@@ -158,6 +164,10 @@ type fakeSandbox struct {
 	// boots and stops count its starts, its create's and a fork's
 	// included, and its stops.
 	boots, stops int
+	// running is when it last started running, and restarts has its next
+	// read start it again (restartLate).
+	running  time.Time
+	restarts bool
 	// launched is when systemd runs in it, launchDelay after its boot.
 	launched time.Time
 }
@@ -321,6 +331,7 @@ func (s *fakeSandbox) view() map[string]any {
 	return map[string]any{
 		"sandbox_id": s.id, "name": s.name, "status": s.status, "vcpu_count": s.vcpus, "mem_size_mib": s.memMiB,
 		"base_image": s.image, "created_at": s.created, "mounts": s.mounts, "labels": s.labels,
+		"running_at": s.running,
 	}
 }
 
@@ -482,8 +493,20 @@ func (f *fakeAPI) createSandbox(w http.ResponseWriter, r *http.Request) {
 func (f *fakeAPI) getSandbox(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if s := f.sandbox(w, r); s != nil {
-		reply(w, http.StatusOK, s.view(), "")
+	if f.failReads > 0 {
+		f.failReads--
+		fail(w, http.StatusBadGateway, "", "bad gateway")
+		return
+	}
+	s := f.sandbox(w, r)
+	if s == nil {
+		return
+	}
+	reply(w, http.StatusOK, s.view(), "")
+	if s.restarts && s.status == "stopped" {
+		s.restarts = false
+		// A boot that fails leaves the sandbox failed, which a test sees.
+		_ = f.boot(s)
 	}
 }
 
@@ -501,6 +524,12 @@ func (f *fakeAPI) disk(id string) *fakeDisk {
 // root. The caller holds mu.
 func (f *fakeAPI) boot(s *fakeSandbox) error {
 	s.boots++
+	// Later than the boot before, however coarse the host's clock.
+	if now := time.Now(); now.After(s.running) {
+		s.running = now
+	} else {
+		s.running = s.running.Add(time.Microsecond)
+	}
 	s.launched = time.Now().Add(f.launchDelay)
 	if f.containers != nil {
 		if err := f.containers.boot(f, s); err != nil {
@@ -602,9 +631,22 @@ func (f *fakeAPI) stopSandbox(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case f.hangStops > 0:
 		f.hangStops--
-	case f.requestWaits && slices.ContainsFunc(f.tokens, func(t *fakeToken) bool { return t.sandbox == s.id && t.honored() }):
+	case f.slowStop > 0:
+		time.AfterFunc(f.slowStop, func() {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			f.halt(s)
+		})
 	default:
 		f.halt(s)
+		if f.requestWaits && slices.ContainsFunc(f.tokens, func(t *fakeToken) bool { return t.sandbox == s.id && t.honored() }) {
+			if f.restartLate {
+				s.restarts = true
+			} else if err := f.boot(s); err != nil {
+				fail(w, http.StatusInternalServerError, "", err.Error())
+				return
+			}
+		}
 	}
 	reply(w, http.StatusOK, s.view(), "")
 }

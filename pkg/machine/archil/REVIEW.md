@@ -13,6 +13,12 @@
   one is `machine.ErrPaused`, so no guest operation reaches it), and only
   `Done`/`Err`/`Kill` watch. A poller started by Start, or a resume by
   `ps`, ran for as long as an embedder kept the VM.
+- **A stop's outcome is judged by the call that asked it, on its ctx.** The
+  machine's watcher keeps its first answer and ends only when the sandbox
+  does. Judging a restart there made a second `Kill` repeat the first one's
+  error, and a `Shutdown` that started the watcher left it polling after it
+  gave up (vm#403). Anything a stop reads from Archil, the token listing
+  included, takes the caller's ctx.
 - **Output waits for its reader, and a kill ends the wait.** A process's
   unread output is bounded (`pipeLimit`), so the WebSocket reader blocks
   behind a slow writer, and `Kill` aborts the buffers so a reader that has
