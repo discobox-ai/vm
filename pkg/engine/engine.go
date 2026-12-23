@@ -398,24 +398,26 @@ func (e *Engine) Pause(ctx context.Context, inst Instance) error {
 }
 
 // Remove deletes an instance. A running or paused one is refused unless
-// force, which stops it first. One still paused once that stop has failed
-// (it did not resume) is destroyed as it is, which Driver.Destroy does to a
-// paused machine (vm ADR 26-11-21-438 §6): what it had not written is lost,
-// and removing it is what was asked for.
+// force, which stops it first. Where that stop fails, it is destroyed as it
+// is, since Driver.Destroy stops what runs and removes a paused machine (vm
+// ADR 26-11-21-438 §6): what it had not written is lost, and removing it is
+// what was asked for. A Destroy that fails too keeps the instance, and the
+// error carries both.
 func (e *Engine) Remove(ctx context.Context, inst Instance, force bool) error {
+	var stopErr error
 	if state := e.State(ctx, inst); state != Stopped {
 		if !force {
 			return fmt.Errorf("instance %s is %s; stop it or remove it with --force", inst.Name, state)
 		}
-		// A guest forced off after the timeout is still off, and removing it
-		// is what was asked for.
-		if err := e.Stop(ctx, inst, 30*time.Second); err != nil {
-			if e.State(ctx, inst) == Running {
-				return err
-			}
-		}
+		// A guest forced off after the timeout is still off, and one that
+		// could not be stopped, such as one a waiting request starts again
+		// (vm#403), is Destroy's to stop.
+		stopErr = e.Stop(ctx, inst, 30*time.Second)
 	}
-	return e.Driver.Destroy(ctx, inst)
+	if err := e.Driver.Destroy(ctx, inst); err != nil {
+		return errors.Join(stopErr, err)
+	}
+	return nil
 }
 
 // Guest is a running instance's guest operations, attached with this
