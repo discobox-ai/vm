@@ -27,9 +27,6 @@ embedder authenticates the channel; the handler authenticates no one.
   no keys. A capability that covers two listed things is reported only where
   the first is allowed, and the server refuses the second. `Ports` is
   reported where `OpDial` is listed, and `EgressTo` where `FieldEgress` is.
-  `Bare` is the driver's where `FieldBare` is listed, `BareAlways` whether or
-  not it is (a driver whose every machine is bare needs no request, so the
-  client sends none), and never otherwise.
 - **Where the service listens, and its URLs, are two calls** (ADR
   26-11-17-311 §6). `GET /v1/vms/{name}/listen` (`Driver.Listen`) is
   `OpStart`'s, since a start writes it to the guest, and mints nothing. A

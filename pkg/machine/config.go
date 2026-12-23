@@ -73,8 +73,9 @@ type ConfigField struct {
 	Env string `json:"env,omitempty"`
 	// Privileged fields name a host resource (a socket, a file, a
 	// directory), or an endpoint the driver's key or a guest's data is
-	// sent to. An embedder lets no one set one who could not be handed the
-	// key and the host. A Privileged field's Description says what it
+	// sent to, or give the driver's guests what its key reaches (boxd's
+	// accountInGuest). An embedder lets no one set one who could not be
+	// handed the key and the host. A Privileged field's Description says what it
 	// names and in which form (a URL, a HOST:PORT, an absolute path),
 	// never a rule on which of those values are taken (a scheme, a host):
 	// an embedder shows the Description as its own and holds a write to

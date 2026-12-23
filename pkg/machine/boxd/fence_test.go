@@ -176,12 +176,12 @@ func TestFencedInstances(t *testing.T) {
 		t.Error("a copy boxd left on its snapshot's networks was made")
 	}
 
-	bare, err := theirs.Create(ctx, machine.InstanceSpec{Name: "bare", Bare: true})
+	isolated, err := theirs.Create(ctx, machine.InstanceSpec{Name: "bare"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.Create(ctx, machine.InstanceSpec{Name: "lost", Egress: &machine.EgressTo{Pool: "provider", Instance: bare.Name}}); !errors.Is(err, machine.ErrUnsupported) {
-		t.Errorf("fenced to a bare VM, which boxd peers with no fenced one: %v, want ErrUnsupported", err)
+	if _, err := d.Create(ctx, machine.InstanceSpec{Name: "lost", Egress: &machine.EgressTo{Pool: "provider", Instance: isolated.Name}}); !errors.Is(err, machine.ErrUnsupported) {
+		t.Errorf("fenced to an isolated VM, which boxd peers with no fenced one: %v, want ErrUnsupported", err)
 	}
 }
 
@@ -246,11 +246,22 @@ func TestACopyCutShortNeverBootsOpen(t *testing.T) {
 		}
 		return inst
 	}
-	target := create(machine.InstanceSpec{Name: "target"})
-	other := create(machine.InstanceSpec{Name: "other"})
+	// Targets have to hold the account, so these are made with it, and
+	// "bare" without.
+	targets := holdsAccount(d)
+	createTarget := func(name string) machine.Instance {
+		t.Helper()
+		inst, err := targets.Create(ctx, machine.InstanceSpec{Name: name})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return inst
+	}
+	target := createTarget("target")
+	other := createTarget("other")
 	sources := []machine.Instance{
-		create(machine.InstanceSpec{Name: "plain"}),
-		create(machine.InstanceSpec{Name: "bare", Bare: true}),
+		createTarget("plain"),
+		create(machine.InstanceSpec{Name: "bare"}),
 		create(machine.InstanceSpec{Name: "fenced", Egress: &machine.EgressTo{Instance: "target"}}),
 		other,
 		target,

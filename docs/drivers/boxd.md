@@ -57,7 +57,7 @@ the `boxd` CLI and SDKs also use. The parts that matter here:
   idle timers for auto-suspend and auto-hibernate (4 hours by default).
 - **Auth** is an API key (`bxd_...`, from `boxd auth keys create`) exchanged at
   `https://app.boxd.sh/api/v1/auth/token` for a JWT that lives an hour, or,
-  on a machine that is not isolated, with `inMachine`, a JWT its metadata
+  on a machine made with `accountInGuest`, with `inMachine`, a JWT its metadata
   adapter mints
   ([On a boxd machine](#on-a-boxd-machine)).
 
@@ -66,8 +66,8 @@ the `boxd` CLI and SDKs also use. The parts that matter here:
 | seam | boxd |
 |---|---|
 | `Install` | not offered (`Capabilities.Install` is off): a fresh VM starts from boxd's image. No agent either: `Capabilities.Agent` is off. |
-| `Create` | the machine `dvm-<pool>--<name>`, at most 63 characters: fresh, with `CreateVm` (restart policy `never`) of the driver's base (`machine.Config.Base`), or of `GetConfig`'s `default_image` when it has none; or, from a committed VM, restored from its snapshot by name (`CreateVmFromSnapshot`, at the VM's size when it asks for one); a `From` that is no ready snapshot of its name and ID, a machine or a snapshot gone, is `ErrNotFound`, since boxd restores only a snapshot. With an `Egress`, the machine is created `isolated`, its target's machine joins the target's network first (`SetVmNetworks`), and the allowlist is `["none"]` (`SetVmEgressAllow`) before anything else is done to it ([Egress](#egress)). Idle timers off, then, unless its ingress URL is asked off, the proxy pinned (`SetBotProtection` off, `SetProxyPort` pins the default proxy, the one `ListProxies` marks `is_default`, to 7302), and for one asked off the default proxy closed, locked to port 0 (`SetProxyPort`), every other proxy removed (`DeleteProxy`), `ListProxies` read back with the default one alone and closed, and only then `SetBotProtection` off, then, once the guest is settled (as for `Commit`, but for up to 2 minutes in all, after which the create fails), `sync` in the guest, `StopVm`, and wait for `stopped`: the first boot is a cold boot of the disk. With `Start` (ADR 26-11-23-458), a fresh machine skips the stop and is left running, its boot from the image a cold one, and a restored one is stopped as ever and then started as `Start` does. A step that fails, the start included, destroys the machine. A name the pool has, as a machine or a committed VM's snapshot, is `ErrExists`: the snapshot of the name is read first (`GetSnapshot`, at once with the `From`'s own on a restore), and a machine of the name is boxd's to refuse, which it does with `FAILED_PRECONDITION` to `CreateVm` and `ALREADY_EXISTS` to `CreateVmFromSnapshot` (nyc, 2026-11-16), so a create refused with either reads the machine of the name (`GetVm`) to tell; any other error is the create's own. |
-| VM | `Instances` is `ListVms` and `ListSnapshots`; `Instance` reads one name instead, `GetSnapshot` of it first (a ready snapshot is the committed VM) and `GetVm` of it only when there is no ready one, and the listing only when neither finds the name (boxd's `GetVm` has answered NotFound for a machine just made), so a lookup that finds its VM lists nothing; keeping the pool's names whose rest is a VM name (`machine.ValidateName`). `Instances` reports no fence, though boxd's listing carries what one is read from; `Instance` does. That a VM is committed is the caller's to record (ADR 26-11-03-606); the driver tells a committed VM by its kind, the ready snapshot of its name whose ID is the VM's, when a call on it as a machine fails. A VM is its machine: its ID, its name less the pool's prefix, its size, when it was made, whether it is bare (boxd's `isolated`), and the VM it is fenced to: the target its network names where it is isolated, on that network alone, and allowed `["none"]`, and nothing for any other allowlist ([Egress](#egress)). boxd does not say which snapshot a machine was restored from, so `From` is empty. A committed VM is a `ready` snapshot of the same name: its ID is the snapshot's, its size and creation the snapshot's. A snapshot and a machine of one name are a `Commit` that has not deleted the machine yet: the committed VM is listed, and the machine is not. A `failed` snapshot with no machine of its name is listed the same way, a VM nothing runs, so that `Destroy` can remove it. `Instance` finds a name among them. |
+| `Create` | the machine `dvm-<pool>--<name>`, at most 63 characters: fresh, with `CreateVm` (restart policy `never`) of the driver's base (`machine.Config.Base`), or of `GetConfig`'s `default_image` when it has none; or, from a committed VM, restored from its snapshot by name (`CreateVmFromSnapshot`, at the VM's size when it asks for one); a `From` that is no ready snapshot of its name and ID, a machine or a snapshot gone, is `ErrNotFound`, since boxd restores only a snapshot. The machine is created `isolated` unless `accountInGuest` is on, and read back before anything else. With an `Egress`, its target's machine joins the target's network first (`SetVmNetworks`), and the allowlist is `["none"]` (`SetVmEgressAllow`) before anything else is done to it ([Egress](#egress)). Idle timers off, then, unless its ingress URL is asked off, the proxy pinned (`SetBotProtection` off, `SetProxyPort` pins the default proxy, the one `ListProxies` marks `is_default`, to 7302), and for one asked off the default proxy closed, locked to port 0 (`SetProxyPort`), every other proxy removed (`DeleteProxy`), `ListProxies` read back with the default one alone and closed, and only then `SetBotProtection` off, then, once the guest is settled (as for `Commit`, but for up to 2 minutes in all, after which the create fails), `sync` in the guest, `StopVm`, and wait for `stopped`: the first boot is a cold boot of the disk. With `Start` (ADR 26-11-23-458), a fresh machine skips the stop and is left running, its boot from the image a cold one, and a restored one is stopped as ever and then started as `Start` does. A step that fails, the start included, destroys the machine. A name the pool has, as a machine or a committed VM's snapshot, is `ErrExists`: the snapshot of the name is read first (`GetSnapshot`, at once with the `From`'s own on a restore), and a machine of the name is boxd's to refuse, which it does with `FAILED_PRECONDITION` to `CreateVm` and `ALREADY_EXISTS` to `CreateVmFromSnapshot` (nyc, 2026-11-16), so a create refused with either reads the machine of the name (`GetVm`) to tell; any other error is the create's own. |
+| VM | `Instances` is `ListVms` and `ListSnapshots`; `Instance` reads one name instead, `GetSnapshot` of it first (a ready snapshot is the committed VM) and `GetVm` of it only when there is no ready one, and the listing only when neither finds the name (boxd's `GetVm` has answered NotFound for a machine just made), so a lookup that finds its VM lists nothing; keeping the pool's names whose rest is a VM name (`machine.ValidateName`). `Instances` reports no fence, though boxd's listing carries what one is read from; `Instance` does. That a VM is committed is the caller's to record (ADR 26-11-03-606); the driver tells a committed VM by its kind, the ready snapshot of its name whose ID is the VM's, when a call on it as a machine fails. A VM is its machine: its ID, its name less the pool's prefix, its size, when it was made, whether it holds the account (`AccountInGuest`, a machine boxd does not report `isolated`), and the VM it is fenced to: the target its network names where it is isolated, on that network alone, and allowed `["none"]`, and nothing for any other allowlist ([Egress](#egress)). boxd does not say which snapshot a machine was restored from, so `From` is empty. A committed VM is a `ready` snapshot of the same name: its ID is the snapshot's, its size and creation the snapshot's. A snapshot and a machine of one name are a `Commit` that has not deleted the machine yet: the committed VM is listed, and the machine is not. A `failed` snapshot with no machine of its name is listed the same way, a VM nothing runs, so that `Destroy` can remove it. `Instance` finds a name among them. |
 | `Boot`, `Start` | a committed VM, a snapshot with no machine (a listed `failed` one too), is `ErrCommitted`. Both read the machine's fence with `GetVm` from the machine itself, never from the `Instance` passed, which may be from a list; one that `GetVm` does not find is read from `ListVms`, and one neither has is `ErrNotFound`, or `ErrCommitted` for a committed VM. Then `StartVm` is asked, with nothing else read before it: the expected machine is stopped, and boxd answers `StartVm` OK for one starting or running too, and resumes a suspended one. A `StartVm` refused is `ErrCommitted` for a committed VM's snapshot, and is otherwise left to the wait. The wait polls `GetVm` every 200 ms: a machine still `stopping` is waited out and started (after `ResizeVm` when the instance asks for another size), a suspended one resumed, a hibernated one woken. A machine `StartVm` started at another size than the instance asks boots at its old size first, so it is flushed (`sync`), stopped, resized and started again, once: a size change costs a second boot. One the wait first finds running, which Boot did not start, is left at its size, and one that stops once it has come up ends the wait with an error rather than being started again. Returns once `GetVm` says `running`: nothing in the guest is waited for. boxd holds an Exec sent while the guest boots until the guest answers (seen 2026-11-16, nyc and fra: about a second after `StartVm`); one it answers `Unavailable` before the guest answers anything is `machine.ErrUnreachable`, which the engine tries again. boxd owns the machine, so `Start` is `Boot`, but for one `suspended`, in `standby`, or `hibernated`, which `Start` resumes or wakes and `Boot` refuses with `ErrPaused`: `Boot` reads `GetVm` before anything else, and one NotFound for a machine just made reads as stopped and goes on to the fence read. |
 | `State` | as `Attach`: `suspended`, `standby`, or `hibernated` is paused (the driver turns boxd's idle timers off, so only someone else's `SuspendVm` leaves one so), running is running, and anything else is stopped. |
 | `Pause` | `SuspendVm`, then `GetVm` until it is `suspended`; one suspended, in standby, or hibernated is left so, and one not running is `ErrNotRunning` (`Capabilities.Pause`). `Start` resumes it. |
@@ -143,6 +143,7 @@ reads.
 | `BOXD_GRPC_ADDR` | `boxd.sh:9443` | another cluster: the configuration's `addr` (`--boxd-addr`; ADR 26-11-11-215), always over TLS, which the command line reads from it and the driver never does. `addr` and `tokenUrl` are privileged: they are sent the key |
 | `BOXD_TOKEN_URL` | `https://app.boxd.sh/api/v1/auth/token` | its key exchange: the configuration's `tokenUrl` (`--boxd-token-url`), `https`, or `http` to a loopback address |
 | `BOXD_IN_MACHINE` | `false` | the configuration's `inMachine` (`--boxd-in-machine`): with no key, authenticate as the boxd machine the driver runs on ([On a boxd machine](#on-a-boxd-machine)). Privileged: it acts as the machine's owner |
+| `BOXD_ACCOUNT_IN_GUEST` | `false` | the configuration's `accountInGuest` (`--boxd-account-in-guest`): make machines that hold the account ([What a guest holds of the account](#what-a-guest-holds-of-the-account)). Privileged |
 | `BOXD_REGION` | none: required | the configuration's `region` (`--boxd-region`): the boxd region the driver's machines and snapshots live in, such as `fra` or `nyc` ([Regions](#regions)) |
 | `HTTPS_PROXY` | | gRPC goes through it with HTTP CONNECT, as does the key exchange. A proxy that intercepts TLS has to offer HTTP/2 (ALPN `h2`) for gRPC to work through it. A discobox's egress proxy does, and the conformance suite passes through it (2026-10-08). |
 | `DISCO_VM_DEBUG` | | any value is `disco-vm --debug`: one line on stderr for every API call, when it finished, how long it took, and its request and answer. A stream (Exec, an upload) is one line when it ends. |
@@ -173,6 +174,11 @@ is "no credentials" as before. `inMachine` is privileged: an embedder lets
 no one set it who could not act as the host machine's owner. It dials the adapter through an embedder's dialer, never a
 proxy: the adapter knows the machine by where the request comes from. A
 configured key is always used instead.
+
+The machine has to be one that holds the account. Make it with
+`accountInGuest` on ([What a guest holds of the account](#what-a-guest-holds-of-the-account)).
+An isolated machine has no adapter, and the driver's calls there fail with "no
+credentials".
 
 What it can do, from discobox-ai/discobox#1090's spike on boxd itself
 (2026-11-13, fra and nyc, the driver on such a token: `Check`, an isolated
@@ -288,19 +294,62 @@ Against boxd (2026-12-22, fra and nyc, an `org` API key, `computer:0.1.59`):
 
 The key's token had no `scope_kind` claim.
 
-## A bare machine
+## What a guest holds of the account
 
-`create --bare` (`InstanceSpec.Bare`; `Capabilities.Bare` strip) is
-`CreateVm`'s `isolated`. It strips the in-VM boxd CLI, the git credential
-helper, the integrations, and the default network's peers. It is immutable, and
-a restore from a snapshot of an isolated machine is isolated (boxd's API docs).
-Against boxd (2026-10-24): `run --isolated` (now `--bare`) of the default image
-made a machine `GetVm` reports `isolated`.
+boxd gives a machine the in-guest `boxd` CLI, a git credential helper, the
+org's integrations, the org's default network, and a metadata adapter that
+mints the owner's token. A machine that is `isolated` has none of them. The
+driver creates every machine isolated, reads it back, and removes one that
+boxd did not isolate.
+
+Set `accountInGuest` (`BOXD_ACCOUNT_IN_GUEST=true`, `--boxd-account-in-guest`)
+to make machines that hold the account. It is privileged, and applies to every
+machine the driver makes. `disco-vm inspect` shows `accountInGuest: true` on a
+machine that holds the account. A driver with it on differs in these ways:
+
+- It makes no fenced VM, and `info` shows `egressTo` as `false`.
+- Its VMs are the only ones a fenced VM can be fenced to, because boxd does not
+  connect a fenced machine to an isolated one. Make the target with
+  `accountInGuest` on, and the fenced VM with it off, in one pool or in two.
+  The target has to be made from the base, or from a VM committed from a
+  machine that holds the account. A VM committed from an isolated machine stays
+  isolated, so a fence to a copy of it is refused.
+- Its machines can run the driver on their own token
+  ([On a boxd machine](#on-a-boxd-machine)), with a `member` key.
+
+`isolated` cannot be changed after a machine is made, and boxd restores a
+snapshot as `snapshot.isolated || isolated`:
+
+- A VM committed from an isolated machine is restored isolated, under either
+  setting.
+- A VM committed from a machine that holds the account is restored isolated by
+  a driver with `accountInGuest` off.
+
+A boxd machine made by a release before this setting, without `--bare`, keeps
+the account. The driver reports it with `accountInGuest`, and starts and stops
+it as before. Remove it and make it again to take the account away. A VM
+committed from such a machine does not report it until it is restored.
+
+**An isolated restore keeps what the guest saved.** It removes boxd's own
+tools and token files. A file that something in the guest wrote itself, such
+as a token a script copied to disk, stays.
+
+On boxd in fra on 2026-12-23, a machine with the account was used (`boxd
+list`, `boxd info`, `git credential fill`), committed, and restored by a driver
+with `accountInGuest` off. The restore had no `boxd` CLI, no
+`/etc/boxd/gitconfig`, `/etc/gitconfig`, or `/etc/profile.d/boxd-*`, no
+`/run/boxd` token files, and no metadata adapter. The three coding-agent
+credential files under `/home/boxd` held `{}`. The org had no GitHub
+integration and no coding-agent account connected, so no real credential of
+either kind was there to leave behind. The run did not search `/home/boxd` for
+a token that the `boxd` CLI or another tool had cached.
 
 ## Egress
 
 A VM reaches whatever boxd lets it reach, unless it was made with
-`create --egress-to`. A fenced VM reaches its target's pool URL,
+`create --egress-to`. The target has to be a VM made with `accountInGuest` on
+([What a guest holds of the account](#what-a-guest-holds-of-the-account)). A
+fenced VM reaches its target's pool URL,
 `http://<machine>.boxd:7302`, and every other port of the target. The target
 reaches every port of the fenced VM. The fenced VM reaches no other machine and
 no outside host, and no resolver gives it an outside name.
@@ -322,7 +371,8 @@ DISCO_VM_INTEGRATION=1 BOXD_API_KEY=bxd_... BOXD_REGION=fra \
   go test -run '^TestTheFenceOnBoxd$' -v ./pkg/machine/boxd
 ```
 
-It passed in fra and nyc on 2026-12-22, before and after a stop and a start.
+It passed in fra and nyc on 2026-12-22 and on 2026-12-23, before and after a
+stop and a start.
 Each of two VMs fenced to one target reached the target and not the other, by
 name or address. boxd's resolver refused their queries for outside names
 (`REFUSED`), and public resolvers did not answer. Connections to outside hosts were answered `403` by boxd (port 80), closed in

@@ -22,7 +22,7 @@ import (
 // Install or of a guest OS it doesn't list, a key issued, listed or revoked
 // without KeysIssue (which answers ErrNoKey or ErrCannotIssue, and lists
 // none), a window without View, a fence to another VM without EgressTo, a
-// credential without one, a display, a bare machine it can't strip, another
+// credential without one, a display, another
 // pool's VM as From, and a strict URL request its reach can't meet. Each must
 // answer ErrUnsupported without a connection, so a driver can't take what its
 // Capabilities leave out, unseen without a provider account. The other
@@ -134,9 +134,6 @@ func refusals(t *testing.T, name string, values map[string]string) {
 			_, err := d.Boot(ctx, inst, machine.BootOptions{GUI: true})
 			refused("a Boot shown on a display without Display", err)
 		}
-	}
-	if !caps.Bare.Strips() {
-		create("a bare Create the driver can't strip", machine.InstanceSpec{Bare: true})
 	}
 	if caps.Commit {
 		from := committed

@@ -206,7 +206,13 @@ sudo systemd-run python3 -m http.server %d --directory /srv/fence`, label, strin
 		if label == "one" || label == "two" {
 			spec.Egress = &machine.EgressTo{Instance: insts["target"].Name}
 		}
-		inst, err := d.Create(ctx, spec)
+		// The target and the control have to hold the account: boxd peers no
+		// fenced VM with an isolated one.
+		driver := d
+		if spec.Egress == nil {
+			driver = holdsAccount(d)
+		}
+		inst, err := driver.Create(ctx, spec)
 		if err != nil {
 			t.Fatalf("create %s: %v", label, err)
 		}
@@ -281,7 +287,9 @@ sudo systemd-run python3 -m http.server %d --directory /srv/fence`, label, strin
 // TestACopyCutShortOnBoxd checks on boxd itself that a restore starts on the
 // network Commit put its snapshot's machine on, so that a create from a
 // committed VM that ends there is known for one, and is not started. A copy
-// made whole is open, and starts. It makes three billable machines.
+// made whole is open, and starts. The VM committed holds the account, as a
+// fence's target does, so that the restore is not isolated. It makes three
+// billable machines.
 func TestACopyCutShortOnBoxd(t *testing.T) {
 	if os.Getenv(IntegrationEnv) != "1" || !live() {
 		t.Skipf("set %s=1, %s and %s to check a copy cut short on boxd, which bills the account", IntegrationEnv, APIKeyEnv, RegionEnv)
@@ -301,7 +309,7 @@ func TestACopyCutShortOnBoxd(t *testing.T) {
 			}
 		})
 	}
-	source, err := d.Create(ctx, machine.InstanceSpec{Name: "cut-source-" + suffix})
+	source, err := holdsAccount(d).Create(ctx, machine.InstanceSpec{Name: "cut-source-" + suffix})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -348,7 +356,7 @@ func TestACopyCutShortOnBoxd(t *testing.T) {
 		t.Errorf("a copy cut short after its allowlist reads as fenced to %+v, %v, want nothing", cut.Egress, err)
 	}
 
-	whole, err := d.Create(ctx, machine.InstanceSpec{Name: "cut-whole-" + suffix, From: &committed})
+	whole, err := holdsAccount(d).Create(ctx, machine.InstanceSpec{Name: "cut-whole-" + suffix, From: &committed})
 	if err != nil {
 		t.Fatal(err)
 	}

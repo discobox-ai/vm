@@ -41,7 +41,7 @@ const (
 )
 
 // errNoCredentials names the fix, since Check is where a user meets it first.
-var errNoCredentials = fmt.Errorf("boxd: no credentials: set %s to an API key from `boxd auth keys create disco-vm`, or, on a boxd machine that is not isolated, turn on inMachine (%s)", APIKeyEnv, InMachineEnv)
+var errNoCredentials = fmt.Errorf("boxd: no credentials: set %s to an API key from `boxd auth keys create disco-vm`, or, on a boxd machine made with accountInGuest, turn on inMachine (%s)", APIKeyEnv, InMachineEnv)
 
 // client is boxd's API, dialed lazily: the home endpoint (addr), which
 // answers account and API key calls and lists the regions, and the region's

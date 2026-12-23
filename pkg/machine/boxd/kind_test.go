@@ -313,7 +313,7 @@ func TestAMachineTheNewKeyCannotSeeIsNotCalledGone(t *testing.T) {
 	for _, standIn := range []bool{false, true} {
 		_, fake := fakeDriver(t, t.TempDir())
 		member, org := fakeKeyOfKind(fake, "member"), fakeKeyOfKind(fake, "org")
-		if _, err := fakeKeyed(t, fake, machine.DefaultPool, machine.StaticKey(member)).Create(t.Context(), machine.InstanceSpec{Name: "target"}); err != nil {
+		if _, err := holdsAccount(fakeKeyed(t, fake, machine.DefaultPool, machine.StaticKey(member))).Create(t.Context(), machine.InstanceSpec{Name: "target"}); err != nil {
 			t.Fatal(err)
 		}
 		var current atomic.Pointer[machine.Key]
@@ -484,17 +484,19 @@ func TestCapabilitiesFollowTheKeysKind(t *testing.T) {
 	org, member := fakeKeyOfKind(fake, "org"), fakeKeyOfKind(fake, "member")
 	current.Store(&org)
 	d := fakeKeyed(t, fake, machine.DefaultPool, func(context.Context) (machine.Key, error) { return *current.Load(), nil })
-	expect := func(when string, inMachine bool, keys machine.KeyMode) {
+	expect := func(when string, member bool, keys machine.KeyMode) {
 		t.Helper()
 		pool := machine.URLNever
-		if inMachine {
+		if member {
 			pool = machine.URLAlways
 		}
-		if caps := d.Capabilities(); caps.EgressTo != inMachine || caps.URLs.Pool != pool {
-			t.Errorf("%s: EgressTo %v and a pool URL %q, want %v and %q", when, caps.EgressTo, caps.URLs.Pool, inMachine, pool)
+		if caps := d.Capabilities(); caps.EgressTo != member || caps.URLs.Pool != pool {
+			t.Errorf("%s: EgressTo %v and a pool URL %q, want %v and %q", when, caps.EgressTo, caps.URLs.Pool, member, pool)
 		}
-		if caps := d.Capabilities(); caps.InMachine != inMachine || caps.Keys.Mode != keys {
-			t.Errorf("%s: InMachine %v and keys %s, want %v and %s", when, caps.InMachine, caps.Keys.Mode, inMachine, keys)
+		// No machine of a driver with accountInGuest off has the metadata
+		// adapter.
+		if caps := d.Capabilities(); caps.InMachine || caps.Keys.Mode != keys {
+			t.Errorf("%s: InMachine %v and keys %s, want false and %s", when, caps.InMachine, caps.Keys.Mode, keys)
 		}
 	}
 	expect("before the kind is read", true, machine.KeysIssue)
@@ -623,7 +625,7 @@ func TestAFailedListingIsNoKind(t *testing.T) {
 			if err := d.Check(ctx); err != nil {
 				t.Fatal(err)
 			}
-			if d.Capabilities().InMachine {
+			if d.Capabilities().Keys.Mode != machine.KeysNone {
 				t.Error("the org key is not read as one once boxd answers")
 			}
 		})

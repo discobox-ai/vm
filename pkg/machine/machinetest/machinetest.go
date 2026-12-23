@@ -305,6 +305,11 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 				remove(t, driver, inst)
 			}
 		})
+		// A driver that fences makes no VM that holds the account, so a
+		// caller never has to look before it trusts a fence.
+		if caps.EgressTo && inst.AccountInGuest {
+			t.Errorf("a driver that reports EgressTo made %s with AccountInGuest set", inst.Name)
+		}
 		if inst.Name != spec.Name || inst.ID == "" || inst.Pool == "" {
 			t.Fatalf("created %+v for name %s", inst, spec.Name)
 		}
@@ -740,17 +745,17 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 			t.Skip("the driver fences no instance to another")
 		}
 		other := "conformance-" + run
-		od, targetSpec := driver, start
+		od, targetSpec, otherPool := driver, start, false
 		switch {
 		case cfg.OnePool:
 			refusedEgress(ctx, t, driver, named(machine.EgressTo{Pool: other, Instance: "target"}), machine.ErrUnauthorized, "another pool's instance, on a driver that reaches its own alone")
 		case cfg.Pool == nil:
 			t.Fatal("the driver fences an instance to another, and Config.Pool is nil")
 		case start.From == nil:
-			od = cfg.Pool(other)
+			od, otherPool = cfg.Pool(other), true
 		case cfg.From == "":
 			// Another pool's VM is made from what that pool holds.
-			od = cfg.Pool(other)
+			od, otherPool = cfg.Pool(other), true
 			installed, err := od.Install(ctx, cfg.Install, "installed")
 			if err != nil {
 				t.Fatalf("install in pool %s: %v", other, err)
@@ -759,6 +764,9 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 			targetSpec = of(installed)
 		default:
 			t.Logf("the target is in the driver's own pool: pool %s has no VM to make one from", other)
+			// Config.Pool's driver makes a VM others may be fenced to,
+			// which on boxd is one that holds the account.
+			od = cfg.Pool(start.From.Pool)
 		}
 		refusedEgress(ctx, t, driver, named(machine.EgressTo{Instance: "conformance-" + run + "-missing"}), machine.ErrNotFound, "an instance that does not exist")
 		if !cfg.OnePool {
@@ -818,7 +826,7 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 		}
 
 		targetSpec.Name, targetSpec.CPUs, targetSpec.Memory = "target", cfg.CPUs, cfg.Memory
-		if od == driver {
+		if !otherPool {
 			targetSpec.Name = newName()
 		}
 		target, err := od.Create(ctx, targetSpec)
@@ -828,7 +836,7 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 		// Whichever instance has the target's name at the end.
 		t.Cleanup(func() { remove(t, od, target) })
 		egress := machine.EgressTo{Pool: target.Pool, Instance: target.Name}
-		if caps.Keys.Mode == machine.KeysIssue && caps.Keys.Scope == machine.ScopePool && od != driver {
+		if caps.Keys.Mode == machine.KeysIssue && caps.Keys.Scope == machine.ScopePool && otherPool {
 			key, err := driver.IssueKey(ctx, machine.IssueRequest{Name: other + "-egress", TTL: time.Hour})
 			if err != nil {
 				t.Fatalf("issue: %v", err)
@@ -910,12 +918,18 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 		}
 		if outside {
 			// An open instance is the control, and one no fenced guest reaches.
-			open, om, openAnswer, _ := makeServing(driver, start)
-			control, err := fenceControl(ctx, t, om, cfg.Timeout)
+			// Config.Pool's driver makes it, so that on boxd it holds the
+			// account and reaches its pool's other VMs that do.
+			control := driver
+			if cfg.Pool != nil {
+				control = cfg.Pool(inst.Pool)
+			}
+			open, om, openAnswer, _ := makeServing(control, start)
+			beyond, err := fenceControl(ctx, t, om, cfg.Timeout)
 			if err != nil {
 				t.Errorf("what lies beyond the fence is not asked: %v", err)
 			} else {
-				holdsFence(ctx, t, m, control, egress, cfg.Timeout)
+				holdsFence(ctx, t, m, beyond, egress, cfg.Timeout)
 			}
 			var out bytes.Buffer
 			resolves := machine.ExecRequest{Argv: []string{"bash", "-c", resolveScript}}
@@ -1169,27 +1183,6 @@ func Run(t *testing.T, driver machine.Driver, cfg Config) {
 			t.Fatalf("destroy %s: %v", inst.Name, err)
 		}
 		none("once it is destroyed")
-	})
-
-	// A bare instance is made where the driver strips one or gives none
-	// anything, and reported bare; a driver that cannot refuses it.
-	t.Run("bare", func(t *testing.T) {
-		spec := copied
-		spec.Bare = true
-		if !caps.Bare.Strips() {
-			spec.Name, spec.CPUs, spec.Memory = newName(), cfg.CPUs, cfg.Memory
-			if inst, err := driver.Create(ctx, spec); !errors.Is(err, machine.ErrUnsupported) {
-				if err == nil {
-					remove(t, driver, inst)
-				}
-				t.Fatalf("a driver whose machines are never bare made a bare one: %v, want ErrUnsupported", err)
-			}
-		} else {
-			inst := create(t, spec)
-			if got, err := driver.Instance(ctx, inst.Name); err != nil || !got.Bare {
-				t.Fatalf("an instance made bare reports %+v: %v", got, err)
-			}
-		}
 	})
 
 	// A guest port is dialed through a machine another call attached to: the

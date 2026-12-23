@@ -85,10 +85,6 @@ type CreateOptions struct {
 	From   string
 	CPUs   int
 	Memory uint64
-	// Bare asks for an instance that holds nothing of the provider's
-	// account (machine.InstanceSpec.Bare); the driver must strip one or
-	// give none anything (Capabilities.Bare).
-	Bare bool
 	// URLs asks for each of the service's URLs, on or off, strictly or not
 	// (machine.InstanceSpec.URLs); the zero value is the driver's default. A
 	// strict request the driver cannot meet (Capabilities.URLs) is refused.
@@ -117,9 +113,6 @@ func (e *Engine) Create(ctx context.Context, opts CreateOptions) (Instance, erro
 			return Instance{}, err
 		}
 	}
-	if opts.Bare && !e.Driver.Capabilities().Bare.Strips() {
-		return Instance{}, fmt.Errorf("driver %s cannot make an instance that holds nothing of its provider's account: %w", e.Driver.Name(), machine.ErrUnsupported)
-	}
 	if err := opts.URLs.Check(e.Driver.Capabilities().URLs); err != nil {
 		return Instance{}, fmt.Errorf("driver %s: %w", e.Driver.Name(), err)
 	}
@@ -133,7 +126,7 @@ func (e *Engine) Create(ctx context.Context, opts CreateOptions) (Instance, erro
 	}
 	spec := machine.InstanceSpec{
 		Name: opts.Name, CPUs: opts.CPUs, Memory: opts.Memory,
-		Bare: opts.Bare, URLs: opts.URLs, Egress: opts.Egress,
+		URLs: opts.URLs, Egress: opts.Egress,
 	}
 	if opts.From != "" {
 		if !e.Driver.Capabilities().Commit {

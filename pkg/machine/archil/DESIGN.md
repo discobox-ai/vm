@@ -360,7 +360,7 @@ nothing on the host, and the guest runs systemd (ADR 26-11-20-447):
     while mounted (seen 2026-11-26). Only a VM an older release made has a
     disk, and its fence names no target, so it reads as fenced to nothing.
     Whether those hosts let its guest reach another account is open (vm#238).
-  - **Every machine is bare** (`BareAlways`): nothing of the account is in
+  - **Every machine is bare**: nothing of the account is in
     the guest. Nor is a data disk's mount token, as far as the guest's
     processes can see: Archil's client mounts the disk from outside the
     namespaces systemd and every guest operation run in, seeded with a

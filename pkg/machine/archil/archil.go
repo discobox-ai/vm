@@ -122,7 +122,6 @@ func (d *Driver) Capabilities() machine.Capabilities {
 		// token is visible in the namespaces the guest runs in: Archil's
 		// client holds it outside them (seen on client version 1006,
 		// 2026-11; see DESIGN.md).
-		Bare: machine.BareAlways,
 		// Archil reaches a sandbox only at its port's hostname, with a
 		// port token Service mints: its ingress URL, unless asked off, and
 		// its pool URL either way (ADR 26-11-17-311 §3).
@@ -447,7 +446,7 @@ func (d *Driver) baseName() string {
 func (d *Driver) instance(name string, sb sandbox) machine.Instance {
 	inst := machine.Instance{
 		ID: sb.ID, Name: name, Pool: d.pool, From: sb.Labels[labelFrom], GuestOS: machine.Linux,
-		CPUs: sb.VCPUs, Memory: sb.MemoryMiB << 20, Created: sb.Created, Bare: true,
+		CPUs: sb.VCPUs, Memory: sb.MemoryMiB << 20, Created: sb.Created,
 	}
 	return inst
 }

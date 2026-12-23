@@ -78,6 +78,10 @@ no key; they are for a scheduled run where the key is held.
 | `go tool task test:archil` | `ARCHIL_API_KEY`, `ARCHIL_REGION`, `DISCO_VM_ARCHIL_IMAGE` (a base with systemd and curl, such as `ghcr.io/discobox-ai/discobox-sandbox-base:v0.19.5`) | `DISCO_VM_E2E_IMAGE` |
 | `go tool task test:daytona` | `DAYTONA_API_KEY`, `DAYTONA_REGION`, `DISCO_VM_BASE` (a base with systemd) | `DISCO_VM_E2E_IMAGE` |
 
+`DISCO_VM_BOXD_FROM` names a committed VM in pool `conformance`. Make it with
+`BOXD_ACCOUNT_IN_GUEST=true`, because the suite restores its fence targets
+from it, and boxd restores a VM committed from an isolated one as isolated.
+
 Each task checks what it needs before it runs, and its comment in
 `Taskfile.yml` says what each variable is. A run cleans up after itself:
 `TestConformance` fails if it left anything, while `internal/e2e` sweeps

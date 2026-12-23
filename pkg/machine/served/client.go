@@ -114,8 +114,6 @@ func (d *Driver) Create(ctx context.Context, spec machine.InstanceSpec) (machine
 	}
 	req := createRequest{
 		Name: spec.Name, CPUs: spec.CPUs, Memory: spec.Memory, Egress: spec.Egress,
-		// A driver whose every machine is bare needs no request of it.
-		Bare:  spec.Bare && d.Capabilities().Bare != machine.BareAlways,
 		Start: spec.Start != nil,
 	}
 	if asked := asked(spec.URLs, reach); len(asked) > 0 {

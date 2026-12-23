@@ -270,9 +270,10 @@ Each is refused or left off in `Capabilities` rather than faked:
   which the organization's keys can't be given yet.
 - **Ports.** A guest port is reached only at its preview URL; `Dial` is
   `ErrUnsupported`.
-- **Bare.** The guest holds `DAYTONA_SANDBOX_ID` and Daytona's daemon, and
-  nothing was checked that it holds no credential, so the driver claims
-  nothing (`BareNever`).
+- **Every VM reports `AccountInGuest`** (ADR 26-12-17-886 §4). The guest
+  holds `DAYTONA_SANDBOX_ID` and Daytona's daemon, and nothing was checked
+  that it holds no credential of the account. A run on Daytona that shows it
+  holds none clears the field.
 
 ## Seen on Daytona
 

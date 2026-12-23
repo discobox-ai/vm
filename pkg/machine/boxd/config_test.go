@@ -16,7 +16,7 @@ func TestDecodeAppliesTheDefinitionsDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := map[string]string{"addr": cfg.Addr, "tokenUrl": cfg.TokenURL, "region": cfg.Region, "inMachine": strconv.FormatBool(cfg.InMachine)}
+	got := map[string]string{"addr": cfg.Addr, "tokenUrl": cfg.TokenURL, "region": cfg.Region, "inMachine": strconv.FormatBool(cfg.InMachine), "accountInGuest": strconv.FormatBool(cfg.AccountInGuest)}
 	for _, f := range Definition().ConfigFields {
 		if f.Required {
 			continue

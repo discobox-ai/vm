@@ -164,7 +164,7 @@ func (s *server) find(ctx context.Context, name string) (machine.Instance, error
 // client use, so an engine on the client refuses the rest before it asks.
 func (s *server) capabilities() machine.Capabilities {
 	caps := s.driver.Capabilities()
-	out := machine.Capabilities{
+	return machine.Capabilities{
 		GuestOS:     caps.GuestOS,
 		MaxRunning:  caps.MaxRunning,
 		MaxMachines: caps.MaxMachines,
@@ -182,14 +182,6 @@ func (s *server) capabilities() machine.Capabilities {
 		KillLimit: caps.KillLimit,
 		InMachine: caps.InMachine,
 	}
-	switch {
-	case caps.Bare == machine.BareAlways:
-		// Every machine is bare already: a create need not ask.
-		out.Bare = machine.BareAlways
-	case s.field(FieldBare):
-		out.Bare = caps.Bare
-	}
-	return out
 }
 
 func (s *server) info(w http.ResponseWriter, _ *http.Request) {
@@ -241,7 +233,7 @@ func (s *server) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	spec := machine.InstanceSpec{
-		Name: req.Name, CPUs: req.CPUs, Memory: req.Memory, Bare: req.Bare,
+		Name: req.Name, CPUs: req.CPUs, Memory: req.Memory,
 	}
 	if req.Egress != nil {
 		target, err := s.target(r.Context(), *req.Egress)

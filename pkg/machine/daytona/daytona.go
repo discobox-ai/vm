@@ -186,8 +186,6 @@ func (d *Driver) refuse(spec machine.InstanceSpec) error {
 		return fmt.Errorf("daytona: a window on the guest's display: %w", machine.ErrUnsupported)
 	case spec.From != nil && machine.OtherPool(spec.From.Pool, d.pool):
 		return fmt.Errorf("daytona: a VM from another pool's (%s): %w", spec.From.Pool, machine.ErrUnsupported)
-	case spec.Bare:
-		return fmt.Errorf("daytona: a bare machine: %w", machine.ErrUnsupported)
 	case spec.Egress != nil:
 		return fmt.Errorf("daytona: egress to one instance: %w", machine.ErrUnsupported)
 	}
@@ -409,11 +407,14 @@ func (d *Driver) baseName() string {
 	return d.base
 }
 
-// instance is a VM as its sandbox reports it, without its fence.
+// instance is a VM as its sandbox reports it, without its fence. Every one
+// reports AccountInGuest: nothing has shown that a Daytona guest holds no
+// credential of the account (ADR 26-12-17-886 §4).
 func (d *Driver) instance(name string, sb sandbox) machine.Instance {
 	return machine.Instance{
 		ID: sb.ID, Name: name, Pool: d.pool, From: sb.Labels[labelFrom], GuestOS: machine.Linux,
 		CPUs: sb.vcpus(), Memory: sb.memory(), Created: sb.Created,
+		AccountInGuest: true,
 	}
 }
 
