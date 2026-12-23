@@ -943,7 +943,12 @@ func TestRemovingByIDWhereTheNameCannotBeLookedUp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := client(t, serve(t, busyName{driver}, served.Options{Version: "v1", Allow: served.Ops}), "v1")
+	c := client(t, serve(t, busyName{driver}, served.Options{Version: "v1", Allow: served.Ops, Fields: served.Fields}), "v1")
+
+	// A From is never taken from the list, which reports no fence.
+	if _, err := c.Create(ctx, machine.InstanceSpec{Name: "copy", From: &inst}); err == nil || !strings.Contains(err.Error(), errBusyName.Error()) {
+		t.Fatalf("create from a VM its name does not find: %v, want the lookup's error", err)
+	}
 
 	// An ID the pool does not list gets the lookup's own error.
 	other := inst

@@ -152,17 +152,24 @@ func (s *server) target(ctx context.Context, e machine.EgressTo) (*machine.Egres
 	return &machine.EgressTo{Instance: e.Instance}, nil
 }
 
-// from is the VM a create copies. One the client found in another pool is
-// refused as that where this pool has a VM of its name, before the ID, which
-// is that other VM's, is looked for here.
+// from is the VM a create copies: the one that holds the name, with the ID.
+// It is never taken from the pool's list, which reports no fence, and the
+// embedder's hook may read From's.
 func (s *server) from(ctx context.Context, req createRequest) (machine.Instance, error) {
-	named, err := s.named(ctx, req.From)
-	if err == nil {
-		if err := notAnother(named, req.FromPool); err != nil {
-			return machine.Instance{}, err
-		}
+	if req.FromID == "" {
+		return machine.Instance{}, fmt.Errorf("create from %s: a request with no ID: %w", req.From, ErrRefused)
 	}
-	return s.find(ctx, req.From, req.FromID)
+	named, err := s.named(ctx, req.From)
+	if err != nil {
+		return machine.Instance{}, err
+	}
+	if err := notAnother(named, req.FromPool); err != nil {
+		return machine.Instance{}, err
+	}
+	if named.ID != req.FromID {
+		return machine.Instance{}, fmt.Errorf("VM %s of ID %s: %w", req.From, req.FromID, machine.ErrNotFound)
+	}
+	return named, nil
 }
 
 // find is the pool's VM of a name and an ID, never another VM of the name. An

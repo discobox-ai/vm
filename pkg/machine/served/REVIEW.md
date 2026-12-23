@@ -5,7 +5,10 @@
   returned by `server.find`, never one built from the request's ID. A new
   route about one VM goes through `vm`, and its client call through
   `vmPath`: a call by name alone acted on a later VM of the name, removing it
-  in place of the interrupted install the caller held.
+  in place of the interrupted install the caller held. A create's
+  `From` goes through `from`, never `find`: `find` can return a VM from the
+  pool's list, which reports no egress fence, and the create hook may read
+  `From`'s.
 - **A new route or body field is refused until it is listed.** Every route
   goes through `op` or `vm` with an `Op`; every create field is a `Field`
   checked in `createRequest.set`, and the body is decoded with unknown

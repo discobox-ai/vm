@@ -21,7 +21,10 @@ embedder authenticates the channel; the handler authenticates no one.
   since an interrupted install can have lost its name to a later VM. It looks
   in the list when the name lookup fails too. With no such VM it answers not
   found, or the lookup's own error. It refuses a request with no ID. It never
-  falls back to the name, which can be a later VM's by then. A create's egress target is
+  falls back to the name, which can be a later VM's by then. A create's
+  `From` is the exception to the list: it must be the VM that holds its name,
+  because a list reports no egress fence and the create hook may read
+  `From`'s. A create's egress target is
   a name alone, as `machine.EgressTo` has it.
 - **Allow-list.** `Options.Allow` lists operations (`Op`), each a group of
   driver calls in the engine's terms; `Options.Fields` lists what a create
