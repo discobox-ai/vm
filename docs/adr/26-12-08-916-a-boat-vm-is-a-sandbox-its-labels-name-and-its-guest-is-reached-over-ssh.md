@@ -147,18 +147,16 @@ three (Dec 9, 2026).
    Boat's port token, shared.** `Service` hosts port 7302 with `localhost:
    true`; the service listens on the guest's loopback (`Listen`), so nothing
    on the sandbox's addresses, another sandbox's included, reaches it, and
-   Boat's hosted URL with its token is the only way in. So that URL is the
-   pool URL, as there is no private address that reaches the service, and it
-   is the ingress URL too. The pool URL is always given; the ingress URL is
-   optional (`URLs{Ingress: optional, Pool: always}`), as on archil
-   (26-11-17-311 §3) and daytona (26-12-10-803 §1): a VM asked for no
-   ingress URL carries a label that says so, set from its own spec at a
-   create and at a copy, as daytona's are, never carried from a copy's
-   source, and its `Service` leaves `IngressURL` empty. That withholds the
-   URL as an ingress URL; it closes nothing, since the pool URL is the same
-   URL and answers from anywhere with its token. Were 26-12-17-180
-   (Proposed) accepted, a driver that reports no `EgressTo` would give no
-   pool URL, and Boat's would follow it. The credential is the token
+   Boat's hosted URL with its token is the only way in. That URL is the
+   ingress URL, which is optional (`URLs{Ingress: optional, Pool: never}`),
+   as on archil (26-11-17-311 §3) and daytona (26-12-10-803 §1): a VM asked
+   for no ingress URL carries a label that says so, set from its own spec
+   at a create and at a copy, as daytona's are, never carried from a copy's
+   source, and its `Service` hosts no port and gives no URL. That withholds
+   the URL; it closes nothing, since a port hosted for the sandbox by any
+   other means still answers from anywhere with its token. There is no pool URL: the driver reports no
+   `EgressTo` (§7), and such a driver gives none (26-12-17-180 §3). The
+   credential is the token
    in the URL (26-12-04-945: no header), and the driver reports it shared, a
    new `URLCapabilities.Shared`: every `Service` call gives the same token,
    with no `Credential.ID` (`RevokeCredential` is `ErrUnsupported`, which a
@@ -171,7 +169,8 @@ three (Dec 9, 2026).
    acceptance, which the owner has not stated: a token carried to a fork
    would open every copy of a committed VM to whoever held the original's
    URL. Boat hosts a port of a running sandbox alone (`400
-   machine_not_running`), so `Service` of a stopped VM is `ErrNotRunning`;
+   machine_not_running`), so `Service` of a stopped VM is `ErrNotRunning`
+   (one asked for no ingress URL is given none, running or not);
    whether a VM's URL and token are the same after a stop and start is not
    yet seen on Boat. `machinetest` checks that shape for a driver that
    reports `Shared`, in place of a new, finite credential per call: the same
@@ -251,7 +250,7 @@ three (Dec 9, 2026).
 - Checked on Boat (Dec 10, 2026, by hand with the CLI and `curl`, as
   SSH to a sandbox was not reachable from where it ran): `url` of a
   created, stopped VM refused; once running, the same URL and token at
-  each call, the pool URL the ingress URL; the wrong token, the token
+  each call; the wrong token, the token
   removed and the token as a bearer header answered 404; the token
   answered 302 with a cookie, and the cookie alone let the request
   through (502, no service listening); a stopped sandbox's URL answered
@@ -308,9 +307,9 @@ three (Dec 9, 2026).
   address alone. That address does not reach a VM's service, which
   listens on the loopback (§8); its hosted URL, a public host, does.
   Revisit when a pool that uses Boat is on that plan with such a key, as a
-  fence offered only there, off by default, and decide then what a fenced
-  VM reaches, against the egress design accepted by then
-  (26-12-17-180, Proposed, would have it reach one instance's service).
+  fence offered only there, off by default, that holds a VM to one other
+  instance's service (`EgressTo`, 26-12-17-180), and give the pool URL that
+  design gives with it.
 - **Removing old SSH keys**: revisit if Boat refuses a key past a cap, or
   a guest's keys grow enough to slow its SSH, by having a machine's first
   operation remove the driver's keys older than a bound.
