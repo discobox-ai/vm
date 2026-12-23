@@ -124,3 +124,8 @@
   through `Config.From` made an isolated target twice: first from the wrong
   driver, then from a committed VM that was isolated, which boxd restores
   as isolated under any driver.
+- **A boxd call that runs out its deadline does not always fail with a gRPC
+  status.** The driver gets the credential before it sends a call. If the
+  deadline passes while the driver is getting the credential, the error is a
+  plain wrapped `context.DeadlineExceeded`, and `status.Code` reads `Unknown`.
+  Check for both. (vm#438.)
