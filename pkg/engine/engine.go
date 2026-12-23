@@ -232,15 +232,22 @@ func (e *Engine) Get(ctx context.Context, ref string) (Instance, error) {
 }
 
 // reread is the VM Get found in a list, read again by name, since a list
-// reports no fence. A VM of that name with another ID is another VM: the one
-// asked for is gone.
+// reports no fence. A name that finds no VM, or one of another ID, means the
+// one asked for is gone.
+//
+// An interrupted install is returned as listed: its name may be a later VM's,
+// and nothing but its ID reaches it then. It cannot be booted, and its nil
+// Egress does not say it is open.
 func (e *Engine) reread(ctx context.Context, listed Instance) (Instance, error) {
-	inst, err := e.Driver.Instance(ctx, listed.Name)
-	if err != nil {
-		return Instance{}, err
+	if listed.Interrupted {
+		return listed, nil
 	}
-	if inst.ID != listed.ID {
+	inst, err := e.Driver.Instance(ctx, listed.Name)
+	switch {
+	case errors.Is(err, machine.ErrNotFound), err == nil && inst.ID != listed.ID:
 		return Instance{}, fmt.Errorf("%q: %w", listed.ID, ErrNotFound)
+	case err != nil:
+		return Instance{}, err
 	}
 	return inst, nil
 }

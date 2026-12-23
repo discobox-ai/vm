@@ -388,7 +388,8 @@ changes an instance's egress after Create.
   provider that reads fences one VM at a time cannot fail or hang the list on
   one of them. A nil from a list does not say that the VM is open. `Instance`
   reports the fence or fails, but for Archil's 404 (vm#413), and `Engine.Get`
-  reads a VM it found in a list again with it. A driver method that takes an
+  reads a VM it found in a list again with it, but for an interrupted install,
+  whose name may be another VM's. A driver method that takes an
   `Instance` reads the fence from its provider or record, never from the
   field.
 
