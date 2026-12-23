@@ -1,8 +1,11 @@
 # pkg/machine/served review notes
 
-- **Resolve instances by name in the server’s pool.** A local driver uses
-  the instance's ID as a directory. Always hand the driver the instance
-  returned by `server.find`.
+- **Resolve instances by name and ID in the server’s pool.** A local driver
+  uses the instance's ID as a directory. Always hand the driver the instance
+  returned by `server.find`, never one built from the request's ID. A new
+  route about one VM goes through `vm`, and its client call through
+  `vmPath`: a call by name alone acted on a later VM of the name, removing it
+  in place of the interrupted install the caller held.
 - **A new route or body field is refused until it is listed.** Every route
   goes through `op` or `vm` with an `Op`; every create field is a `Field`
   checked in `createRequest.set`, and the body is decoded with unknown

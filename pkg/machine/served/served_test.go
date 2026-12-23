@@ -216,7 +216,7 @@ func TestAllowListRefuses(t *testing.T) {
 		"GET /v1/files?path=/etc HTTP/1.1\r\nHost: guest\r\n\r\n",
 		"GET /v1/anything HTTP/1.1\r\nHost: guest\r\n\r\n",
 	} {
-		if status := rawGuest(t, dial, "allowed", req); status != http.StatusForbidden {
+		if status := rawGuest(t, dial, inst, req); status != http.StatusForbidden {
 			t.Fatalf("%q through the guest's upgrade: %d, want refused", req, status)
 		}
 	}
@@ -459,7 +459,7 @@ func raw(t *testing.T, dial func(context.Context) (net.Conn, error), method, pat
 
 // rawGuest upgrades a stream to the VM's guest operations, sends req in the
 // agent's protocol, and returns its status.
-func rawGuest(t *testing.T, dial func(context.Context) (net.Conn, error), name, req string) int {
+func rawGuest(t *testing.T, dial func(context.Context) (net.Conn, error), vm machine.Instance, req string) int {
 	t.Helper()
 	conn, err := dial(t.Context())
 	if err != nil {
@@ -467,7 +467,7 @@ func rawGuest(t *testing.T, dial func(context.Context) (net.Conn, error), name, 
 	}
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(30 * time.Second))
-	if _, err := io.WriteString(conn, "GET /v1/vms/"+name+"/guest HTTP/1.1\r\nHost: served\r\n"+served.VersionHeader+": v1\r\nConnection: Upgrade\r\nUpgrade: disco-vm-guest\r\n\r\n"); err != nil {
+	if _, err := io.WriteString(conn, "GET /v1/vms/"+vm.Name+"/guest?id="+vm.ID+" HTTP/1.1\r\nHost: served\r\n"+served.VersionHeader+": v1\r\nConnection: Upgrade\r\nUpgrade: disco-vm-guest\r\n\r\n"); err != nil {
 		t.Fatal(err)
 	}
 	r := bufio.NewReader(conn)
@@ -825,5 +825,136 @@ func TestRevokeCredential(t *testing.T) {
 	}
 	if len(driver.revoked) != 1 {
 		t.Fatal("a refused revoke reached the driver")
+	}
+}
+
+// A caller's record and machine of a VM act on that VM alone: once another has
+// its name, every request about it finds nothing and leaves the later one.
+func TestEveryRequestIsOfTheVMsID(t *testing.T) {
+	ctx := t.Context()
+	server := fakeDriver(t, agent(t), t.TempDir(), "p")
+	dial := serve(t, server, served.Options{Version: "v1", Allow: served.Ops, Fields: served.Fields})
+	c := client(t, dial, "v1")
+
+	held, err := c.Create(ctx, machine.InstanceSpec{Name: "m"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := c.Start(ctx, held, machine.BootOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Kill(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := server.Destroy(ctx, held); err != nil {
+		t.Fatal(err)
+	}
+	later, err := server.Create(ctx, machine.InstanceSpec{Name: "m"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	running, err := server.Start(ctx, later, machine.BootOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = running.Kill(context.Background())
+		_ = server.Destroy(context.Background(), later)
+	})
+
+	for name, request := range map[string]func() error{
+		"state":  func() error { _, err := c.State(ctx, held); return err },
+		"attach": func() error { _, err := c.Attach(ctx, held); return err },
+		"start":  func() error { _, err := c.Start(ctx, held, machine.BootOptions{}); return err },
+		"commit": func() error { _, err := c.Commit(ctx, held); return err },
+		"listen": func() error { _, err := c.Listen(ctx, held); return err },
+		"service": func() error {
+			_, err := c.Service(ctx, held)
+			return err
+		},
+		"create from": func() error {
+			_, err := c.Create(ctx, machine.InstanceSpec{Name: "copy", From: &held})
+			return err
+		},
+		"exec": func() error { _, err := m.Exec(ctx, machine.ExecRequest{Argv: []string{"true"}}); return err },
+		"copy in": func() error {
+			return m.CopyTo(ctx, "/scratch", bytes.NewReader(nil))
+		},
+		"copy out": func() error { _, err := m.CopyFrom(ctx, "/scratch"); return err },
+		"info":     func() error { _, err := m.Info(ctx); return err },
+		"shutdown": func() error { return m.Shutdown(ctx, false) },
+		"dial":     func() error { _, err := m.Dial(ctx, guest.AgentPort); return err },
+		"pause":    func() error { return m.Pause(ctx) },
+	} {
+		if err := request(); !errors.Is(err, machine.ErrNotFound) {
+			t.Errorf("%s of a replaced VM: %v, want ErrNotFound", name, err)
+		}
+	}
+	// Forcing off and removing a VM already gone are not errors.
+	if err := m.Kill(ctx); err != nil {
+		t.Errorf("kill of a replaced VM: %v", err)
+	}
+	if err := c.Destroy(ctx, held); err != nil {
+		t.Errorf("remove of a replaced VM: %v", err)
+	}
+	select {
+	case <-m.Done():
+	case <-time.After(30 * time.Second):
+		t.Error("a replaced VM's machine never stopped")
+	}
+	if state, err := server.State(ctx, later); err != nil || state != machine.StateRunning {
+		t.Fatalf("the later VM: %q, %v; want running", state, err)
+	}
+
+	// A request by name alone is refused, never answered for the name.
+	for _, req := range [][2]string{
+		{http.MethodDelete, "/v1/vms/m"},
+		{http.MethodPost, "/v1/vms/m/kill"},
+		{http.MethodGet, "/v1/vms/m/state"},
+	} {
+		if status := raw(t, dial, req[0], req[1], "v1", nil); status != http.StatusForbidden {
+			t.Errorf("%s %s with no ID: %d, want refused", req[0], req[1], status)
+		}
+	}
+	if status := raw(t, dial, http.MethodPost, "/v1/vms", "v1", []byte(`{"name":"copy","from":"m"}`)); status != http.StatusForbidden {
+		t.Errorf("create from a name with no ID: %d, want refused", status)
+	}
+	if state, err := server.State(ctx, later); err != nil || state != machine.StateRunning {
+		t.Fatalf("the later VM, after requests by name: %q, %v; want running", state, err)
+	}
+}
+
+// busyName is a driver whose lookup of any name fails, as the local driver's
+// does while the VM holding the name is being installed.
+type busyName struct{ machine.Driver }
+
+var errBusyName = errors.New("being installed")
+
+func (busyName) Instance(context.Context, string) (machine.Instance, error) {
+	return machine.Instance{}, errBusyName
+}
+
+// A VM is removed by its ID though looking its name up fails.
+func TestRemovingByIDWhereTheNameCannotBeLookedUp(t *testing.T) {
+	ctx := t.Context()
+	driver := fakeDriver(t, "/nonexistent", t.TempDir(), "p")
+	inst, err := driver.Create(ctx, machine.InstanceSpec{Name: "m"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := client(t, serve(t, busyName{driver}, served.Options{Version: "v1", Allow: served.Ops}), "v1")
+
+	// An ID the pool does not list gets the lookup's own error.
+	other := inst
+	other.ID = "replaced"
+	if err := c.Destroy(ctx, other); err == nil || !strings.Contains(err.Error(), errBusyName.Error()) {
+		t.Fatalf("remove of an ID the pool lacks: %v, want the lookup's error", err)
+	}
+	if err := c.Destroy(ctx, inst); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := driver.Instance(ctx, "m"); !errors.Is(err, machine.ErrNotFound) {
+		t.Fatalf("the removed VM: %v, want ErrNotFound", err)
 	}
 }

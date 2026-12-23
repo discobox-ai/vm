@@ -10,6 +10,9 @@
 //
 //   - **The driver's scope.** The served driver is made for one pool, and
 //     every name a call carries is resolved in it by the server.
+//   - **The VM meant.** A request about one VM, but Instance's, also carries
+//     its ID, and the server acts on the VM of both or on none: a name can
+//     be a later VM's by then.
 //   - **An allow-list** of operations (Op) and of the fields a create may
 //     set (Field). Anything not listed is refused (ErrRefused), and so is a
 //     field the protocol does not know. Capabilities are reported narrowed
@@ -42,6 +45,9 @@
 //	GET    /v1/vms/{name}/service   Driver.Service
 //	GET    /v1/vms/{name}/guest     101 disco-vm-guest, then the agent's protocol (guest.Relay)
 //	GET    /v1/vms/{name}/dial      ?port=N → 101 disco-vm-dial, then the guest port's stream
+//
+// Every /v1/vms/{name} request but GET of the VM itself carries ?id=ID, and
+// a create's From carries fromId.
 //
 // What is never served: Install, a boot in the serving process (Boot), a
 // window, host directories, caches, and keys. The client's Boot is its Start,
@@ -176,6 +182,10 @@ func (e *VersionError) Is(target error) bool { return target == ErrVersion }
 // VersionHeader carries the client's version on every request.
 const VersionHeader = "Disco-Vm-Version"
 
+// idParam is the query parameter every request about one VM carries its ID
+// in, but Instance's, which is by name.
+const idParam = "id"
+
 // driverInfo is GET /v1/driver: what the client reports as its own.
 type driverInfo struct {
 	Name         string               `json:"name"`
@@ -189,6 +199,9 @@ type driverInfo struct {
 type createRequest struct {
 	Name string `json:"name"`
 	From string `json:"from,omitempty"`
+	// FromID is that From's ID: the server copies that VM or none, never
+	// another of its name.
+	FromID string `json:"fromId,omitempty"`
 	// FromPool is the pool the client's From is in, as it found it: the
 	// server refuses one that is not its own, since another pool's VM is
 	// never served, and it finds From by name in its own.
@@ -212,7 +225,7 @@ func (r createRequest) set() []Field {
 			set = append(set, f)
 		}
 	}
-	add(FieldFrom, r.From != "" || r.FromPool != "")
+	add(FieldFrom, r.From != "" || r.FromID != "" || r.FromPool != "")
 	add(FieldCPUs, r.CPUs != 0)
 	add(FieldMemory, r.Memory != 0)
 	add(FieldBare, r.Bare)
