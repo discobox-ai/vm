@@ -258,6 +258,17 @@ func (e *Engine) List(ctx context.Context) ([]Instance, error) {
 	return e.Driver.Instances(ctx)
 }
 
+// ListedState is the state of an instance List returned: the one the list
+// read (Instance.State), or, where it read none, State's, which asks the
+// driver. It may be as old as the list, so it is for showing and polling:
+// what acts on an instance's power reads State.
+func (e *Engine) ListedState(ctx context.Context, inst Instance) State {
+	if inst.State != "" {
+		return State(inst.State)
+	}
+	return e.State(ctx, inst)
+}
+
 // State reports whether an instance is running, paused, or stopped, as its
 // driver finds it (Driver.State), waking nothing.
 func (e *Engine) State(ctx context.Context, inst Instance) State {

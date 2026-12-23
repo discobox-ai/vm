@@ -51,6 +51,10 @@ embedder authenticates the channel; the handler authenticates no one.
   state it does not know rather than guess. Its `Boot` (a Start) refuses a
   paused VM with `ErrPaused`, and one whose state could not be read with
   that error, never starting it, since a start resumes a paused VM.
+- **A list carries states only where `OpState` is allowed.** `OpList` passes
+  on the `Instance.State` the server's driver listed. The server clears it
+  for a client that may not ask for a state. The client clears a listed state
+  it does not know, so that its caller asks `State`.
 - **A pause is `OpPause`.** `POST /v1/vms/{name}/pause` attaches and pauses
   the VM (`Machine.Pause`); one already paused is not an error. The client
   reports `Capabilities.Pause` only where `OpPause` is listed, and its

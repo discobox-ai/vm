@@ -827,3 +827,36 @@ func TestRevokeCredential(t *testing.T) {
 		t.Fatal("a refused revoke reached the driver")
 	}
 }
+
+// listsStates is a driver whose list reports every VM running.
+type listsStates struct{ machine.Driver }
+
+func (d listsStates) Instances(ctx context.Context) ([]machine.Instance, error) {
+	all, err := d.Driver.Instances(ctx)
+	for i := range all {
+		all[i].State = machine.StateRunning
+	}
+	return all, err
+}
+
+// A list carries each VM's state to a client that may ask for one, and to no
+// other.
+func TestAListCarriesStatesOnlyWhereStateIsAllowed(t *testing.T) {
+	ctx := t.Context()
+	driver := fakeDriver(t, agent(t), t.TempDir(), "p")
+	inst, err := driver.Create(ctx, machine.InstanceSpec{Name: "listed"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = driver.Destroy(context.Background(), inst) })
+	for want, allow := range map[machine.State][]served.Op{
+		machine.StateRunning: {served.OpCapabilities, served.OpList, served.OpState},
+		"":                   {served.OpCapabilities, served.OpList},
+	} {
+		c := client(t, serve(t, listsStates{driver}, served.Options{Version: "v1", Allow: allow}), "v1")
+		all, err := c.Instances(ctx)
+		if err != nil || len(all) != 1 || all[0].State != want {
+			t.Errorf("allowed %v: listed %+v, %v; want state %q", allow, all, err, want)
+		}
+	}
+}

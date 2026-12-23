@@ -376,6 +376,10 @@ nothing on the host, and the guest runs systemd (ADR 26-11-20-447):
 
 ## Pool resources
 
+A listing of sandboxes sends no `limit`. Archil's OpenAPI document says that
+omitting it returns every sandbox, and that `limit` is at most 100, so sending
+one would only add requests.
+
 `PoolResources` lists the configured pool's sandboxes and data disks
 separately. It follows both listings to the last page and includes
 replacement sandboxes and disks left before sandbox creation.

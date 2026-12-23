@@ -107,6 +107,20 @@ through `machinetest.Config.Size`, is the size it was created with. A
 declaring driver's run that passes no `Size` fails, unless `SkipSize` says
 why (vz and hcs: nothing outside the framework reads it back yet).
 
+## A list reports states
+
+`Driver.Instances` sets `Instance.State` where the provider's list has it, so
+polling a pool takes no request per VM for a state, except on Daytona. No
+other method sets it, and a caller asks `Driver.State` where it is empty
+(`Engine.ListedState`). A listed state can be out of date, so anything that
+acts on a VM's power reads `State`.
+A driver sets the field only to what `State` would answer from the listed
+status. It leaves it empty for a status it does not know and for one still
+changing, but for boxd `starting` (running) and Archil and Daytona `pausing`
+(paused). hcs, vz, libkrun, and fake list none: only the VM's shim knows.
+Daytona fills it from the read its list already makes of each sandbox, one
+request per VM, since its search has shown deleted ones.
+
 ## A paused machine reads as paused, and Start resumes it
 
 `Driver.State` is a VM's power state as its provider has it now: `running`,
@@ -114,7 +128,7 @@ why (vz and hcs: nothing outside the framework reads it back yet).
 (Archil at a sandbox's session limit; discobox ADR 26-11-16-619 §5). It is
 required of every driver, and one whose provider pauses nothing reads only
 running and stopped. Reading it wakes nothing, so a listing of every VM
-(`Engine.State`, `ps`) leaves a paused one paused. `Start` resumes a paused
+(`Engine.ListedState`, `ps`) leaves a paused one paused. `Start` resumes a paused
 machine, booting nothing, and nothing else does: no guest operation, no
 attach, no listing (discobox-ai/vm ADR 26-11-21-438 §5). `Attach` and `Boot`
 of a paused VM return `ErrPaused`, which does not wrap `ErrNotRunning`,

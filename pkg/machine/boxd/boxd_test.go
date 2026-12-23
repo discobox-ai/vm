@@ -1267,3 +1267,64 @@ func TestKillLimitOutlastsKillsOwnBound(t *testing.T) {
 		t.Fatalf("Capabilities.KillLimit %s, want more than Kill's own bound, %s", limit, defaultKillLimit)
 	}
 }
+
+// A list reports the state of a machine whose status is settled, none for one
+// that is stopping or in a status the driver does not know, and a snapshot as
+// stopped.
+func TestAListReportsSettledStatesAlone(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the fake boxd's guests run on the host, and boxd guests are linux")
+	}
+	dir, err := os.MkdirTemp("", "boxd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	d, fake := fakeDriver(t, dir)
+	ctx := context.Background()
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "vm"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.Destroy(context.Background(), inst) })
+	for status, want := range map[string]machine.State{
+		"running":    machine.StateRunning,
+		"starting":   machine.StateRunning,
+		"suspended":  machine.StatePaused,
+		"standby":    machine.StatePaused,
+		"hibernated": machine.StatePaused,
+		"stopped":    machine.StateStopped,
+		"failed":     machine.StateStopped,
+		"stopping":   "", "novel": "",
+	} {
+		fake.mu.Lock()
+		fake.vms[inst.ID].status = status
+		fake.mu.Unlock()
+		all, err := d.Instances(ctx)
+		if err != nil || len(all) != 1 || all[0].State != want {
+			t.Errorf("a %s machine is listed as %+v, %v; want state %q", status, all, err, want)
+		}
+		if want == "" {
+			continue
+		}
+		// What the list does report is what State answers.
+		if state, err := d.State(ctx, inst); err != nil || state != want {
+			t.Errorf("a %s machine reads %q, %v; the list reports %q", status, state, err, want)
+		}
+	}
+	fake.mu.Lock()
+	fake.vms[inst.ID].status = "running"
+	fake.snapshots["dvm-default--base"] = &fakeSnapshot{id: "snap_base", name: "dvm-default--base", dir: dir, status: "ready"}
+	fake.mu.Unlock()
+	all, err := d.Instances(ctx)
+	i := slices.IndexFunc(all, func(i machine.Instance) bool { return i.Name == "base" })
+	if err != nil || i < 0 || all[i].State != machine.StateStopped {
+		t.Errorf("a committed VM is listed as %+v, %v; want stopped", all, err)
+	}
+	// A lookup that falls back to the list reports no state either.
+	fake.unlisted.Store(0)
+	got, err := d.Instance(ctx, "vm")
+	if err != nil || got.State != "" {
+		t.Errorf("a lookup reports the state %q, %v; only a list reports one", got.State, err)
+	}
+}

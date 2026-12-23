@@ -752,6 +752,15 @@ type Instance struct {
 	// driver method that takes an Instance and needs its fence reads it from
 	// the provider or its own record, never from this field.
 	Egress *EgressTo `json:"egress,omitempty"`
+	// State is the VM's power state as the provider's listing had it, so a
+	// caller of Instances asks nothing more about that VM. Only Instances
+	// sets it, and only to what State would answer. Empty is a state the
+	// list did not read, which does not say the VM is stopped: the driver's
+	// list has none, or the VM is between states, and State answers it.
+	//
+	// It is as old as the list, so anything that acts on a VM's power
+	// (start, stop, a commit) reads Driver.State instead.
+	State State `json:"state,omitempty"`
 	// Release is the guest OS release an install resolved its media to,
 	// carried by every VM created from it, so an embedder
 	// can key a base on it (discobox ADR 26-10-09-106 §5): what `latest`
@@ -997,6 +1006,10 @@ type Driver interface {
 	// Instances lists the pool's VMs, committed or not. It reports no fence:
 	// Egress is nil on every VM, on every driver, and does not say the VM is
 	// open. A caller that needs a VM's fence asks Instance.
+	//
+	// It reports each VM's state (Instance.State) where the provider's
+	// listing has it, with no request of the provider per VM for it. Where
+	// State is empty, the caller asks State.
 	Instances(ctx context.Context) ([]Instance, error)
 	// Destroy removes the VM, stopping it first if it runs. One already
 	// gone is not an error. A driver whose copies chain refuses a VM a

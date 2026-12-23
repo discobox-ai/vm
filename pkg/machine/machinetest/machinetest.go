@@ -1967,12 +1967,22 @@ func guestOutput(t *testing.T, g machine.Guest, argv []string) string {
 	return strings.TrimSpace(stdout.String())
 }
 
-// wantState fails t unless the driver reads inst's state as want.
+// wantState fails t unless the driver reads inst's state as want, and a list
+// reports for it that state or none.
 func wantState(t *testing.T, d machine.Driver, inst machine.Instance, want machine.State, when string) {
 	t.Helper()
 	state, err := d.State(context.Background(), inst)
 	if err != nil || state != want {
 		t.Fatalf("the state of an instance %s: %q, %v; want %q", when, state, err, want)
+	}
+	list, err := d.Instances(context.Background())
+	if err != nil {
+		t.Fatalf("list an instance %s: %v", when, err)
+	}
+	for _, listed := range list {
+		if listed.ID == inst.ID && listed.State != "" && listed.State != want {
+			t.Fatalf("a list reports an instance %s as %q; want %q or no state", when, listed.State, want)
+		}
 	}
 }
 

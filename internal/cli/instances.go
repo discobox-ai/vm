@@ -257,7 +257,7 @@ func lsCommand(g *globals) *cobra.Command {
 			w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
 			fmt.Fprintln(w, "ID\tNAME\tFROM\tOS\tRELEASE\tSTATE\tCREATED")
 			for _, inst := range instances {
-				state := e.State(cmd.Context(), inst)
+				state := e.ListedState(cmd.Context(), inst)
 				if state == engine.Stopped && !all {
 					continue
 				}
