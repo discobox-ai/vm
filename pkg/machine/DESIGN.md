@@ -352,18 +352,12 @@ mean that it is stopped.
 An instance holds nothing of its provider's account: no credential of the
 account, no tool in the guest that acts as it, no integration it set up, and
 no peer on a default network of the account's (`Driver.Create`; ADR
-26-12-17-886). On boxd two things are outside that. An isolated machine
-still mounts the account's coding-agent logins, and no run has had one
-connected to read them (vm#418). A restore keeps a token that a guest itself
-saved to disk.
-
-The other exception is an instance that reports `AccountInGuest`:
-
-- a boxd machine that is not isolated, which `accountInGuest` in the driver's
-  configuration makes, as an older release did when no bare machine was asked
-  for;
-- every Daytona VM, until a run on Daytona shows that its guest holds no
-  credential.
+26-12-17-886). Outside that on boxd: an isolated machine still mounts the
+account's coding-agent logins, not yet read with an agent connected (vm#418),
+and a restore keeps a token a guest saved to disk. Also excepted is any
+instance that reports `AccountInGuest`: a boxd machine that is not isolated,
+as `accountInGuest` or an older release made, and every Daytona VM, until a
+run on Daytona shows that its guest holds no credential.
 
 A new driver sets it on every instance until a run shows otherwise. No request
 in `InstanceSpec` turns it on or off. A committed VM on boxd reports it false,
