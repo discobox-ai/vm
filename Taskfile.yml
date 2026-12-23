@@ -564,7 +564,8 @@ tasks:
       - unset DISCO_VM_KRUN_RUNTIME DISCO_VM_BASE DISCO_VM_E2E_ROOT; DISCO_VM_TEST_BINARY='{{.ROOT_DIR}}/{{.BINARY}}' DISCO_VM_DRIVER=libkrun DISCO_VM_LIBKRUN_BASE=default go test -count=1 -timeout 30m -v -run '^TestPinnedRuntime$' ./internal/e2e
 
   # boxd itself, from any host: machinetest (TestConformance, in pool
-  # conformance; DISCO_VM_BOXD_FROM names a committed VM there to start from)
+  # conformance; DISCO_VM_BOXD_FROM names a committed VM there to start from,
+  # made with accountInGuest)
   # and internal/e2e (in pool e2e, or DISCO_VM_E2E_POOL's), each from a fresh
   # VM of boxd's default image (DISCO_VM_E2E_IMAGE names another for e2e).
   # Both make billable machines, and remove them.

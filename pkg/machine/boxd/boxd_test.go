@@ -30,8 +30,10 @@ import (
 )
 
 // FromEnv names a committed VM of the pool the real-boxd tests run in,
-// livePool, for them to start from. Unset, they start from a fresh VM of
-// boxd's default image.
+// livePool, for them to start from. It has to be made with accountInGuest:
+// the suite restores its fence targets from it, and boxd restores a VM
+// committed from an isolated one as isolated. Unset, they start from a fresh
+// VM of boxd's default image.
 const FromEnv = "DISCO_VM_BOXD_FROM"
 
 // livePool is the pool the tests against boxd itself make their VMs in, so
@@ -67,7 +69,8 @@ func TestConformance(t *testing.T) {
 		},
 		// TestConformanceFakeAPI runs it against the fake.
 		Pool: func(pool string) machine.Driver {
-			return envDriverIn(t, pool, machine.KeyFromEnv("boxd"))
+			// The suite's targets, which have to hold the account.
+			return holdsAccount(envDriverIn(t, pool, machine.KeyFromEnv("boxd")))
 		},
 		SkipMaxMachines: "filling the org's machine limit would refuse every other member's machines while the suite holds it",
 	})
@@ -217,16 +220,23 @@ func TestConformanceFakeAPI(t *testing.T) {
 				Keyed: func(keys machine.KeySource) machine.Driver {
 					return inPool(machine.DefaultPool, keys)
 				},
-				Pool: func(pool string) machine.Driver { return inPool(pool, d.api.keys) },
+				// The suite's targets, which have to hold the account.
+				Pool: func(pool string) machine.Driver { return holdsAccount(inPool(pool, d.api.keys)) },
 			})
 		})
 	}
 }
 
+// holdsAccount is d with accountInGuest on: the driver that makes the VMs
+// others are fenced to, since boxd peers no fenced VM with an isolated one.
+func holdsAccount(d *Driver) *Driver {
+	return &Driver{api: d.api, pool: d.pool, base: d.base, accountInGuest: true}
+}
+
 // fencedTarget makes a VM to fence others to.
 func fencedTarget(t *testing.T, d *Driver) machine.Instance {
 	t.Helper()
-	target, err := d.Create(t.Context(), machine.InstanceSpec{Name: "target"})
+	target, err := holdsAccount(d).Create(t.Context(), machine.InstanceSpec{Name: "target"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -760,7 +770,7 @@ func TestCreateWaitsForAMachineNotYetSeen(t *testing.T) {
 		if egress != nil {
 			fencedTarget(t, d)
 		}
-		spec := machine.InstanceSpec{Name: "unseen", Bare: true, Egress: egress, URLs: machine.URLRequests{Ingress: machine.URLRequest{Mode: machine.URLOff, Strict: true}}}
+		spec := machine.InstanceSpec{Name: "unseen", Egress: egress, URLs: machine.URLRequests{Ingress: machine.URLRequest{Mode: machine.URLOff, Strict: true}}}
 		// The first call on the machine, and the one made again after it.
 		fake.unseen.Store(2)
 		inst, err := d.Create(ctx, spec)

@@ -111,7 +111,7 @@ sudo systemd-run python3 -m http.server %d --directory /tmp/www`, marker, port)
 }
 
 // TestNoIngressURL makes a VM whose ingress URL is asked off, strictly, as a
-// sandbox's is (isolated), and checks on boxd itself that its default proxy,
+// sandbox's is, and checks on boxd itself that its default proxy,
 // which boxd keeps, stays locked to port 0 and is its only one across two
 // boots, and that servers on the service port and the ports boxd's proxy
 // picks on its own answer at no URL, where boxd answers as a closed proxy
@@ -126,7 +126,7 @@ func TestNoIngressURL(t *testing.T) {
 	}
 	d := envDriver(t, machine.KeyFromEnv("boxd"))
 	ctx := context.Background()
-	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "noingress-" + randomID()[:8], Bare: true, URLs: machine.URLRequests{Ingress: machine.URLRequest{Mode: machine.URLOff, Strict: true}}})
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "noingress-" + randomID()[:8], URLs: machine.URLRequests{Ingress: machine.URLRequest{Mode: machine.URLOff, Strict: true}}})
 	if err != nil {
 		t.Fatalf("create a VM with its ingress URL off: %v", err)
 	}

@@ -26,7 +26,7 @@
   26-11-04-412 §3). Every daemon connection must also half-close: an exec's
   stdin ends that way.
 - **Every VM on one daemon shares one network and one gateway address.**
-  `Create` refuses `spec.Bare` and `spec.Egress` (`ErrUnsupported`). A listener this driver binds to a
+  `Create` refuses `spec.Egress` (`ErrUnsupported`). A listener this driver binds to a
   network's gateway address, not a container's own, must pick its own
   port fresh (`:0`), never `guest.ServicePort` itself, or a second VM's
   listener collides with a first's (ADR 26-12-10-512 §2, a review found

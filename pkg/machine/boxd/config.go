@@ -18,6 +18,9 @@ const (
 	RegionEnv = "BOXD_REGION"
 	// InMachineEnv is where the command line reads Config.InMachine from.
 	InMachineEnv = "BOXD_IN_MACHINE"
+	// AccountInGuestEnv is where the command line reads
+	// Config.AccountInGuest from.
+	AccountInGuestEnv = "BOXD_ACCOUNT_IN_GUEST"
 
 	defaultAddr     = "boxd.sh:9443"
 	defaultTokenURL = "https://app.boxd.sh/api/v1/auth/token" //nolint:gosec // G101: an endpoint URL, not a credential
@@ -50,6 +53,16 @@ type Config struct {
 	// machine's metadata adapter mints. A key, when given, is used instead.
 	// It is privileged: it acts as the host machine's owner.
 	InMachine bool `json:"inMachine,omitempty"`
+	// AccountInGuest makes the driver create machines without boxd's
+	// isolated. A fresh machine, and a restore of a committed VM whose
+	// machine was not isolated, then hold the account as boxd gives it: the
+	// in-VM CLI and its token, the git credential helper, the integrations,
+	// the default network and its peers, and the metadata adapter that
+	// mints the owner's token. A restore of a committed VM whose machine was
+	// isolated stays isolated, as boxd's restores are one-way. It is
+	// privileged: a guest of such a driver holds what the driver's key
+	// reaches. Off, the default, every machine is isolated.
+	AccountInGuest bool `json:"accountInGuest,omitempty"`
 }
 
 // Definition describes the boxd driver and its configuration.
@@ -68,7 +81,9 @@ func Definition() machine.Definition {
 			{Key: "region", Label: "Region", Type: machine.ConfigString, Env: RegionEnv, Required: true, Placeholder: "fra",
 				Description: "The boxd region the driver's machines and snapshots are in, such as fra or nyc; the driver lists and makes only that region's. fra, the home region, is where a pool made before it was required keeps its VMs."},
 			{Key: "inMachine", Label: "In-Machine Auth", Type: machine.ConfigBoolean, Env: InMachineEnv, Default: "false", Privileged: true,
-				Description: "With no API key, authenticate as the boxd machine the driver runs on: the token its metadata adapter (port 9002 on the default gateway) mints for the machine's owner, which reaches every machine of the owner's in the org. A machine that is isolated has no adapter. An API key, when given, is used instead. The owner's org and personal scope must hold no host-bound secret, as for a member key. It works on a private machine only: boxd gives a machine shared with an org, as every one an org key makes is, a token that cannot run the driver."},
+				Description: "With no API key, authenticate as the boxd machine the driver runs on: the token its metadata adapter (port 9002 on the default gateway) mints for the machine's owner, which reaches every machine of the owner's in the org. A machine that is isolated has no adapter. An API key, when given, is used instead. The owner's org and personal scope must hold no host-bound secret, as for a member key. It works on a private machine only: boxd gives a machine shared with an org, as every one an org key makes is, a token that cannot run the driver. A driver makes a machine that is not isolated only with accountInGuest."},
+			{Key: "accountInGuest", Label: "Account in Guest", Type: machine.ConfigBoolean, Env: AccountInGuestEnv, Default: "false", Privileged: true,
+				Description: "Make machines that are not isolated, so their guests hold the account: the in-VM boxd CLI and its token, the git credential helper, the integrations, the org's default network, and the metadata adapter, whose token reaches every machine of the owner's in the org. It applies to every machine the driver makes. A committed VM whose machine was isolated is still restored isolated. A driver with it on makes no VM that reaches one VM alone, and the VM such a fenced VM reaches has to be made with it on."},
 		},
 		Secrets: []machine.SecretField{{
 			Key: "apiKey", Label: "API Key", Type: machine.ConfigSecret, Env: []string{APIKeyEnv, TokenEnv}, Placeholder: "bxd_...",

@@ -29,7 +29,6 @@ type createFlags struct {
 	// fresh VM.
 	fromSet  func() bool
 	cpus     int
-	bare     bool
 	urls     []string
 	egressTo string
 	// egressSet is whether --egress-to was given, empty or not.
@@ -41,7 +40,6 @@ func (f *createFlags) register(cmd *cobra.Command) {
 	f.fromSet = func() bool { return cmd.Flags().Changed("from") }
 	cmd.Flags().IntVar(&f.cpus, "cpus", 0, "vCPUs (default: the driver's)")
 	cmd.Flags().StringVar(&f.memory, "memory", "", "memory, e.g. 8GiB (default: the driver's)")
-	cmd.Flags().BoolVar(&f.bare, "bare", false, "make a machine that holds nothing of the provider's account (boxd strips the in-VM CLI and token, git credentials, integrations, and default-network peers, for good; archil's machines hold none of it already)")
 	cmd.Flags().StringArrayVar(&f.urls, "url", nil, "ask for one of the service's URLs, SCOPE=on|off[,strict], SCOPE ingress (where you reach it) or pool (where the instances fenced to it do, and the one it is fenced to) (repeatable; default: the driver's); strict refuses a VM the driver cannot give that, e.g. ingress=off,strict for none but the pool URL")
 	cmd.Flags().StringVar(&f.egressTo, "egress-to", "", "fence the machine to one instance, [POOL/]INSTANCE: it reaches that instance and nothing else (default: open; the pool is this one unless named)")
 	f.egressSet = func() bool { return cmd.Flags().Changed("egress-to") }
@@ -83,7 +81,7 @@ func (f *createFlags) create(ctx context.Context, e *engine.Engine, name string,
 		return engine.Instance{}, err
 	}
 	return e.Create(ctx, engine.CreateOptions{
-		Name: name, From: f.from, CPUs: f.cpus, Memory: memory, Bare: f.bare, URLs: urls, Egress: egress,
+		Name: name, From: f.from, CPUs: f.cpus, Memory: memory, URLs: urls, Egress: egress,
 		Start: start,
 	})
 }

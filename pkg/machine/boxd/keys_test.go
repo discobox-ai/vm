@@ -113,20 +113,21 @@ func TestTheKeyIsAskedOnEveryCall(t *testing.T) {
 	}
 }
 
-// TestIsolatedInstances: a bare VM is made isolated, and a VM created from a
-// committed one that was stays isolated, asked bare or not.
+// TestIsolatedInstances: every VM is made isolated, and a restore of a
+// committed one stays so, with accountInGuest too, since boxd's restores are
+// one-way.
 func TestIsolatedInstances(t *testing.T) {
-	d, _ := fakeDriver(t, t.TempDir())
+	d, fake := fakeDriver(t, t.TempDir())
 	ctx := t.Context()
 	e, err := engine.Open(d, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	inst, err := e.Create(ctx, engine.CreateOptions{Name: "iso", Bare: true})
+	inst, err := e.Create(ctx, engine.CreateOptions{Name: "iso"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !inst.Bare {
+	if inst.AccountInGuest || !fake.machineOf(t, inst).isolated {
 		t.Fatalf("created %+v", inst)
 	}
 	img, err := e.Commit(ctx, inst)
@@ -134,16 +135,92 @@ func TestIsolatedInstances(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = d.Destroy(context.Background(), img) })
-	for _, bare := range []bool{true, false} {
-		clone, err := e.Create(ctx, engine.CreateOptions{Name: "clone", From: img.Name, Bare: bare})
+	for name, driver := range map[string]*Driver{"plain": d, "account": holdsAccount(d)} {
+		clone, err := driver.Create(ctx, machine.InstanceSpec{Name: name, From: &img})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, err := d.Instance(ctx, "clone"); err != nil || !got.Bare {
-			t.Errorf("a VM created from a committed isolated one, asked bare %t: %+v, %v", bare, got, err)
+		if got, err := d.Instance(ctx, name); err != nil || got.AccountInGuest {
+			t.Errorf("a VM made by the %s driver from a committed isolated one: %+v, %v", name, got, err)
 		}
 		if err := d.Destroy(ctx, clone); err != nil {
 			t.Fatal(err)
+		}
+	}
+}
+
+// TestAccountInGuest: with accountInGuest a fresh VM, and a restore of one
+// committed from such a VM, are not isolated and report AccountInGuest, the
+// driver fences none and says so, and a bare driver restores the same
+// committed VM isolated.
+func TestAccountInGuest(t *testing.T) {
+	bare, fake := fakeDriver(t, t.TempDir())
+	d := holdsAccount(bare)
+	ctx := t.Context()
+	fencedTarget(t, bare)
+	if caps := d.Capabilities(); caps.EgressTo || !caps.InMachine || caps.URLs.Pool != machine.URLAlways {
+		t.Errorf("with accountInGuest it reports EgressTo %t, InMachine %t, pool URL %q", caps.EgressTo, caps.InMachine, caps.URLs.Pool)
+	}
+	if caps := bare.Capabilities(); !caps.EgressTo || caps.InMachine {
+		t.Errorf("without accountInGuest it reports EgressTo %t, InMachine %t", caps.EgressTo, caps.InMachine)
+	}
+	if _, err := d.Create(ctx, machine.InstanceSpec{Name: "fenced", Egress: &machine.EgressTo{Instance: "target"}}); !errors.Is(err, machine.ErrUnsupported) {
+		t.Errorf("a fence with accountInGuest: %v, want ErrUnsupported", err)
+	}
+	if _, err := d.Instance(ctx, "fenced"); !errors.Is(err, machine.ErrNotFound) {
+		t.Errorf("a refused create left a VM: %v", err)
+	}
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "host"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !inst.AccountInGuest || fake.machineOf(t, inst).isolated {
+		t.Errorf("with accountInGuest it made %+v", inst)
+	}
+	img, err := d.Commit(ctx, inst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if img.AccountInGuest {
+		t.Errorf("a committed VM, of which boxd says no isolation, reports AccountInGuest: %+v", img)
+	}
+	for name, c := range map[string]struct {
+		d     *Driver
+		holds bool
+	}{"copy": {d, true}, "stripped": {bare, false}} {
+		made, err := c.d.Create(ctx, machine.InstanceSpec{Name: name, From: &img})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if made.AccountInGuest != c.holds {
+			t.Errorf("%s reports AccountInGuest %t, want %t", name, made.AccountInGuest, c.holds)
+		}
+	}
+}
+
+// TestAMachineBoxdDidNotIsolateIsRemoved: a driver without accountInGuest
+// removes a machine boxd made without the isolation it asked for, and refuses
+// the create, fresh, restored, and fenced.
+func TestAMachineBoxdDidNotIsolateIsRemoved(t *testing.T) {
+	d, fake := fakeDriver(t, t.TempDir())
+	ctx := t.Context()
+	fencedTarget(t, d)
+	img, err := commitFresh(ctx, d, "base")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake.isolatedIgnored.Store(true)
+	for name, spec := range map[string]machine.InstanceSpec{
+		"fresh":  {},
+		"copy":   {From: &img},
+		"fenced": {Egress: &machine.EgressTo{Instance: "target"}},
+	} {
+		spec.Name = name
+		if _, err := d.Create(ctx, spec); !errors.Is(err, machine.ErrUnsupported) {
+			t.Errorf("%s: %v, want ErrUnsupported", name, err)
+		}
+		if _, err := d.Instance(ctx, name); !errors.Is(err, machine.ErrNotFound) {
+			t.Errorf("%s was left: %v", name, err)
 		}
 	}
 }

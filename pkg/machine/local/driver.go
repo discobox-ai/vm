@@ -456,9 +456,6 @@ func (d *Driver) create(ctx context.Context, spec machine.InstanceSpec) (machine
 	if spec.From != nil && machine.OtherPool(spec.From.Pool, d.pool) {
 		return machine.Instance{}, fmt.Errorf("%s copies no VM of another pool (%s): %w", d.hv.Name(), spec.From.Pool, machine.ErrUnsupported)
 	}
-	if spec.Bare {
-		return machine.Instance{}, fmt.Errorf("%s: a bare machine: %w", d.hv.Name(), machine.ErrUnsupported)
-	}
 	if err := spec.URLs.Check(d.Capabilities().URLs); err != nil {
 		return machine.Instance{}, fmt.Errorf("%s: %w", d.hv.Name(), err)
 	}

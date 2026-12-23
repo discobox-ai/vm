@@ -235,10 +235,23 @@ machines and snapshots (the root
   an API key it is `ErrCannotIssue`. `IssuedKeys` and `RevokeKey` read
   `ListApiKeys`, keep only the caller's `member` keys named for the pool,
   and `RevokeKey` deletes nothing else (ADR 26-10-24-562).
-- **A bare machine is boxd's `isolated`** (`Capabilities.Bare`: strip).
-  `Bare` is `CreateVm`'s and
-  `CreateVmFromSnapshot`'s `isolated`, which a restore inherits from its
-  snapshot.
+- **Every machine is isolated**, unless the configuration's `accountInGuest`
+  is on (ADR 26-12-17-886). `Create` passes `isolated` to `CreateVm` and
+  `CreateVmFromSnapshot`, then reads the machine back before it does anything
+  else with it. It removes a machine boxd did not isolate and refuses the
+  create (`checkIsolated`). boxd's restore is `snapshot.isolated || isolated`,
+  so a copy of an isolated machine is isolated under either setting.
+- **`accountInGuest` makes machines with the account.** Such a machine has the
+  in-guest CLI, the git credential helper, the integrations, the default
+  network, and the metadata adapter. The driver then reports no `EgressTo`,
+  because such a machine reaches the org's default network past any fence.
+  Only such a driver reports `InMachine`. `Instance.AccountInGuest` is
+  `!isolated` for a machine, and false for a committed VM. A fence's target
+  has to be such a machine, because boxd peers no fenced VM with an isolated
+  one. So the driver that makes a target, or a VM meant to run the driver
+  in-machine, has `accountInGuest`, and the driver that makes fenced VMs does
+  not. Both can use one pool. The driver with `accountInGuest` still gives a
+  pool URL, which is where the VMs fenced to its VM reach it.
 - **A fenced machine is isolated, allowed no host, and on one network**
   (`fence.go`; ADR 26-12-17-180 §5). The network is named for the target's
   machine (`targetNetwork`). boxd has an isolated machine peer with exactly
@@ -274,8 +287,8 @@ machines and snapshots (the root
     (`unfence`), or closes its egress, and `fence` then replaces the networks.
     The machine runs on its snapshot's networks until that call is answered,
     since boxd's restore takes no networks. The restore is `isolated` as its
-    snapshot is, which no call undoes, so a copy of a fenced VM is bare, and no
-    VM can be fenced to it.
+    snapshot is, which no call undoes, so a copy of a fenced VM is isolated,
+    and no VM can be fenced to it.
 - **A target leaves its org's default network.** boxd peers the machines that
   name no network with each other, and takes out one that names any. The first
   VM fenced to a target puts the target on `targetNetwork`, beside the networks

@@ -181,7 +181,7 @@ file fails is removed, so `run` leaves a running VM or none (ADR
 running VM is refused. On a driver that does not report
 `Capabilities.Commit` (ADR 26-11-03-868), the engine refuses `Commit` and
 a `From` with an error wrapping `machine.ErrUnsupported` that names the
-driver, before it asks the driver, as it refuses `Bare` and `Egress`; so
+driver, before it asks the driver, as it refuses `Egress`; so
 do `commit`, and `--from` on `create` and `run`. A caller there makes every
 VM fresh, and `info` reports `"commit": false` up front. To change a committed VM, create a VM from it, change
 that, and commit it under a new name; versions are names (`app-v1`,

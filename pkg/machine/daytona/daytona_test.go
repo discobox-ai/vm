@@ -67,6 +67,10 @@ func TestCreateWaitsForTheListing(t *testing.T) {
 	if err != nil || len(all) != 1 || all[0].Name != "a" {
 		t.Fatalf("instances once created: %+v, %v", all, err)
 	}
+	// Nothing shows that a Daytona guest holds nothing of the account.
+	if !inst.AccountInGuest || !all[0].AccountInGuest {
+		t.Fatalf("a VM reads as holding nothing of the account: made %+v, listed %+v", inst, all[0])
+	}
 	if err := d.Destroy(ctx, inst); err != nil {
 		t.Fatal(err)
 	}
