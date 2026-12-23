@@ -124,6 +124,9 @@ type fakeAPI struct {
 	egressIgnored atomic.Bool
 	// networksIgnored has SetVmNetworks answer and change nothing.
 	networksIgnored atomic.Bool
+	// isolatedIgnored makes both creates answer with a machine that is not
+	// isolated, whatever was asked.
+	isolatedIgnored atomic.Bool
 	// staleReads is how many reads of a machine answer, after each write of
 	// its networks or allowlist, with what it had before, as boxd was seen to.
 	staleReads atomic.Int32
@@ -534,7 +537,7 @@ func (f *fakeAPI) CreateVm(ctx context.Context, req *boxdapi.CreateVmRequest) (*
 		return nil, err
 	}
 	v := f.newVM(req.GetName(), req.GetConfig().GetVcpu(), req.GetConfig().GetMemoryBytes())
-	v.isolated, v.networks = req.GetIsolated(), req.GetNetworks()
+	v.isolated, v.networks = req.GetIsolated() && !f.isolatedIgnored.Load(), req.GetNetworks()
 	v.shared, v.maker = shared, callerOf(ctx)
 	v.imageRef = req.GetImageRef()
 	if v.imageRef == "" {
@@ -571,7 +574,7 @@ func (f *fakeAPI) CreateVmFromSnapshot(ctx context.Context, req *boxdapi.CreateV
 		return nil, err
 	}
 	v := f.newVM(req.GetName(), snap.vcpu, snap.memory)
-	v.isolated, v.shared, v.maker = snap.isolated || req.GetIsolated(), shared, callerOf(ctx)
+	v.isolated, v.shared, v.maker = (snap.isolated || req.GetIsolated()) && !f.isolatedIgnored.Load(), shared, callerOf(ctx)
 	v.networks = slices.Clone(snap.networks)
 	if err := fsutil.CopyTree(snap.dir, f.root(v)); err != nil {
 		return nil, err

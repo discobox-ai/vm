@@ -228,16 +228,15 @@ type Capabilities struct {
 	// says only that the driver has such a setting). A driver whose answer
 	// depends on its key knows it once Check has answered.
 	InMachine bool `json:"inMachine"`
-	// Bare is whether a machine holds nothing of the provider's account
-	// (InstanceSpec.Bare): never, when asked, or always (ADR 26-11-17-311
-	// §1).
-	Bare BareReach `json:"bare,omitempty"`
 	// EgressTo reports that the driver makes an instance that reaches one
 	// other and nothing else (InstanceSpec.Egress), held outside the guest,
 	// where its root cannot loosen it, for a target in any pool its caller's
 	// credential reaches (ADR 26-12-17-180 §2). A driver without it refuses a
 	// set Egress with ErrUnsupported, and gives no pool URL (URLNever), since
-	// no instance there is fenced to another.
+	// no instance there is fenced to another. boxd with accountInGuest is the
+	// exception: its VMs are what another configuration's VMs are fenced to,
+	// so they keep their pool URL. A driver that may make an instance
+	// reporting AccountInGuest does not report EgressTo.
 	EgressTo bool `json:"egressTo"`
 	// URLs is which of a service's URLs the driver gives an instance: never,
 	// when asked (it can give one and withhold one), or always
@@ -252,28 +251,6 @@ type Capabilities struct {
 	// before it.
 	KillLimit time.Duration `json:"killLimit,omitempty"`
 }
-
-// BareReach is whether a driver's machines hold nothing of its provider's
-// account (Capabilities.Bare): no credential of the account, no in-guest
-// tool that acts as it, no integration it set up, and no peer on its default
-// network.
-type BareReach string
-
-const (
-	// BareNever is a driver that claims nothing and cannot strip a machine:
-	// it refuses InstanceSpec.Bare with ErrUnsupported.
-	BareNever BareReach = ""
-	// BareStrip is a driver whose machines hold something of the account
-	// unless InstanceSpec.Bare asks for one stripped at create (boxd).
-	BareStrip BareReach = "strip"
-	// BareAlways is a driver that gives a machine nothing of the account,
-	// so InstanceSpec.Bare is already met (archil).
-	BareAlways BareReach = "always"
-)
-
-// Strips reports whether the driver makes a machine bare when asked:
-// BareStrip or BareAlways.
-func (r BareReach) Strips() bool { return r == BareStrip || r == BareAlways }
 
 // URLReach is whether a driver gives an instance one of its service's URLs
 // (Capabilities.URLs).
@@ -638,14 +615,6 @@ type InstanceSpec struct {
 	// CPUs and Memory size every boot; zero is the driver's default.
 	CPUs   int
 	Memory uint64
-	// Bare asks for a machine that holds nothing of the provider's account
-	// (Capabilities.Bare). A BareStrip driver strips it at create (boxd:
-	// the in-VM CLI and its token, the git credential helper and
-	// integrations, and the default network's peers), for good: a VM
-	// committed from it, and a VM created from that, stay bare. A
-	// BareAlways driver has met it already, and a BareNever driver refuses
-	// it with ErrUnsupported.
-	Bare bool
 	// URLs asks for each of the service's URLs, or for none; the zero value
 	// is the driver's default for each. An ingress URL on the internet is an
 	// inbound path to the guest that its egress fence never sees, answered
@@ -739,9 +708,11 @@ type Instance struct {
 	CPUs    int       `json:"cpus,omitempty"`
 	Memory  uint64    `json:"memory,omitempty"`
 	Created time.Time `json:"created,omitzero"`
-	// Bare is as InstanceSpec's, as the provider reports it: it is set on a
-	// BareAlways driver's every VM.
-	Bare bool `json:"bare,omitempty"`
+	// AccountInGuest is set on an instance its driver does not claim holds
+	// nothing of the provider's account (Driver.Create): a boxd machine that
+	// is not isolated, and every Daytona VM. What to do with one is the
+	// caller's.
+	AccountInGuest bool `json:"accountInGuest,omitempty"`
 	// Egress is the instance's fence, as the driver reads it back from what
 	// holds it. Nil is open. One that names no instance is a fence the driver
 	// did not write or did not finish, so the VM may still reach what its
@@ -988,6 +959,15 @@ type Driver interface {
 	// ErrUnsupported; an Egress whose target does not exist is ErrNotFound,
 	// and one in a pool the caller's key does not reach is ErrUnauthorized.
 	// Each makes nothing. Its workspace is on its root.
+	//
+	// A VM holds nothing of the provider's account unless its Instance
+	// reports AccountInGuest: its guest finds no credential of the account,
+	// no tool of the provider's that acts as it, none of its integrations,
+	// and no peer on a default network of the account's (ADR 26-12-17-886).
+	// On boxd two things are outside that: an isolated machine still mounts
+	// the account's coding-agent logins, which no run has had one connected
+	// to read (vm#418), and a restore keeps a token that a guest itself
+	// saved to disk.
 	Create(ctx context.Context, spec InstanceSpec) (Instance, error)
 	// Instance is the pool's VM of a name, committed or not, or
 	// ErrNotFound, which a VM deleted during the lookup is too. It reports

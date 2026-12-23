@@ -139,8 +139,9 @@ Then the calls that went wrong for other drivers:
 - read `/etc/machine-id` in a VM and in a copy of it.
 
 Use only the key you were given. A credential the provider leaves in a
-guest is not yours to try: if `Bare` can't be shown without it, don't
-declare it, and put it under "Not checked".
+guest is not yours to try. If you can't show without using it that a guest
+holds nothing of the account, set `AccountInGuest` on every instance, report
+no `EgressTo`, and put it under "Not checked".
 
 Make every probe as the driver will: name it `dvm-probe-<run>--<what>`,
 `<run>` eight hex digits of your own, with labels

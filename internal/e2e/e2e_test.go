@@ -1264,7 +1264,15 @@ func TestEgress(t *testing.T) {
 	for _, partial := range []string{"", "/", "pool/", "/target"} {
 		refused("--egress-to takes [POOL/]INSTANCE", "--egress-to", partial)
 	}
-	e.ok(create("target")...)
+	// boxd peers no fenced VM with an isolated one, so a boxd target has to
+	// be made with the account, and fresh: e2e's committed VM is isolated,
+	// and boxd restores it as isolated.
+	holder, targetArgs := e, create("target")
+	if tg.driver == "boxd" {
+		holder.extra = append(slices.Clone(e.extra), "BOXD_ACCOUNT_IN_GUEST=true")
+		targetArgs = []string{"create", "target"}
+	}
+	holder.ok(targetArgs...)
 	if !e.caps.EgressTo {
 		refused("not supported", "--egress-to", "target")
 		return

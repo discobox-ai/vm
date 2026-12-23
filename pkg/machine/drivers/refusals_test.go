@@ -22,7 +22,7 @@ import (
 // Install or of a guest OS it doesn't list, a key issued, listed or revoked
 // without KeysIssue (which answers ErrNoKey or ErrCannotIssue, and lists
 // none), a window without View, a fence to another VM without EgressTo, a
-// credential without one, a display, a bare machine it can't strip, another
+// credential without one, a display, another
 // pool's VM as From, and a strict URL request its reach can't meet. Each must
 // answer ErrUnsupported without a connection, so a driver can't take what its
 // Capabilities leave out, unseen without a provider account. The other
@@ -43,6 +43,9 @@ func TestEveryDriverRefusesWhatItDoesNotDeclare(t *testing.T) {
 	// refusals of a commit and a copy.
 	t.Run("fake-without-commit", func(t *testing.T) {
 		refusals(t, "fake", map[string]string{"noCommit": "true"})
+	})
+	t.Run("boxd-with-accountInGuest", func(t *testing.T) {
+		refusals(t, "boxd", map[string]string{"accountInGuest": "true"})
 	})
 }
 
@@ -120,7 +123,9 @@ func refusals(t *testing.T, name string, values map[string]string) {
 		create("a Create fenced to an instance without EgressTo", machine.InstanceSpec{Egress: &machine.EgressTo{Instance: "peer"}})
 		create("a Create fenced to another pool's instance without EgressTo", machine.InstanceSpec{Egress: &machine.EgressTo{Pool: "other", Instance: "peer"}})
 	}
-	if caps.EgressTo != (caps.URLs.Pool != machine.URLNever) {
+	// boxd with accountInGuest keeps its pool URL: its VMs are what another
+	// configuration's VMs are fenced to.
+	if (caps.EgressTo || values["accountInGuest"] == "true") != (caps.URLs.Pool != machine.URLNever) {
 		t.Errorf("EgressTo %t with a pool URL %s: only an instance fenced to another has a use for one", caps.EgressTo, caps.URLs.Pool)
 	}
 	if !caps.URLs.Credential {
@@ -134,9 +139,6 @@ func refusals(t *testing.T, name string, values map[string]string) {
 			_, err := d.Boot(ctx, inst, machine.BootOptions{GUI: true})
 			refused("a Boot shown on a display without Display", err)
 		}
-	}
-	if !caps.Bare.Strips() {
-		create("a bare Create the driver can't strip", machine.InstanceSpec{Bare: true})
 	}
 	if caps.Commit {
 		from := committed

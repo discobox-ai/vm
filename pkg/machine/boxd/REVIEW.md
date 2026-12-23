@@ -117,3 +117,10 @@
   as its arguments. (vm#354: `env K=V` on sudo's line logged every exec's
   variables, and moving them to `--preserve-env` still logged them, as
   `ENV=`.)
+- **Every fence target in a test needs `accountInGuest`.** boxd peers no
+  fenced VM with an isolated one. `machinetest` makes targets through
+  `Config.Pool` in another pool, and in the driver's own when `Config.From`
+  names a committed VM. Check each path after a change to either. The path
+  through `Config.From` made an isolated target twice: first from the wrong
+  driver, then from a committed VM that was isolated, which boxd restores
+  as isolated under any driver.

@@ -313,7 +313,7 @@ func TestAMachineTheNewKeyCannotSeeIsNotCalledGone(t *testing.T) {
 	for _, standIn := range []bool{false, true} {
 		_, fake := fakeDriver(t, t.TempDir())
 		member, org := fakeKeyOfKind(fake, "member"), fakeKeyOfKind(fake, "org")
-		if _, err := fakeKeyed(t, fake, machine.DefaultPool, machine.StaticKey(member)).Create(t.Context(), machine.InstanceSpec{Name: "target"}); err != nil {
+		if _, err := holdsAccount(fakeKeyed(t, fake, machine.DefaultPool, machine.StaticKey(member))).Create(t.Context(), machine.InstanceSpec{Name: "target"}); err != nil {
 			t.Fatal(err)
 		}
 		var current atomic.Pointer[machine.Key]
@@ -478,23 +478,33 @@ func TestAPlain403IsNoKind(t *testing.T) {
 // no VM.
 // They follow a key that is replaced by one of the other kind.
 func TestCapabilitiesFollowTheKeysKind(t *testing.T) {
+	for name, holds := range map[string]bool{"bare": false, "accountInGuest": true} {
+		t.Run(name, func(t *testing.T) { capabilitiesFollowTheKeysKind(t, holds) })
+	}
+}
+
+func capabilitiesFollowTheKeysKind(t *testing.T, holds bool) {
+	t.Helper()
 	_, fake := fakeDriver(t, t.TempDir())
 	ctx := t.Context()
 	var current atomic.Pointer[machine.Key]
 	org, member := fakeKeyOfKind(fake, "org"), fakeKeyOfKind(fake, "member")
 	current.Store(&org)
 	d := fakeKeyed(t, fake, machine.DefaultPool, func(context.Context) (machine.Key, error) { return *current.Load(), nil })
-	expect := func(when string, inMachine bool, keys machine.KeyMode) {
+	d.accountInGuest = holds
+	expect := func(when string, member bool, keys machine.KeyMode) {
 		t.Helper()
 		pool := machine.URLNever
-		if inMachine {
+		if member {
 			pool = machine.URLAlways
 		}
-		if caps := d.Capabilities(); caps.EgressTo != inMachine || caps.URLs.Pool != pool {
-			t.Errorf("%s: EgressTo %v and a pool URL %q, want %v and %q", when, caps.EgressTo, caps.URLs.Pool, inMachine, pool)
+		if caps := d.Capabilities(); caps.EgressTo != (member && !holds) || caps.URLs.Pool != pool {
+			t.Errorf("%s: EgressTo %v and a pool URL %q, want %v and %q", when, caps.EgressTo, caps.URLs.Pool, member && !holds, pool)
 		}
-		if caps := d.Capabilities(); caps.InMachine != inMachine || caps.Keys.Mode != keys {
-			t.Errorf("%s: InMachine %v and keys %s, want %v and %s", when, caps.InMachine, caps.Keys.Mode, inMachine, keys)
+		// Only a machine that holds the account has the metadata adapter,
+		// and only a member's has a token that runs the driver.
+		if caps := d.Capabilities(); caps.InMachine != (member && holds) || caps.Keys.Mode != keys {
+			t.Errorf("%s: InMachine %v and keys %s, want %v and %s", when, caps.InMachine, caps.Keys.Mode, member && holds, keys)
 		}
 	}
 	expect("before the kind is read", true, machine.KeysIssue)
@@ -623,7 +633,7 @@ func TestAFailedListingIsNoKind(t *testing.T) {
 			if err := d.Check(ctx); err != nil {
 				t.Fatal(err)
 			}
-			if d.Capabilities().InMachine {
+			if d.Capabilities().Keys.Mode != machine.KeysNone {
 				t.Error("the org key is not read as one once boxd answers")
 			}
 		})

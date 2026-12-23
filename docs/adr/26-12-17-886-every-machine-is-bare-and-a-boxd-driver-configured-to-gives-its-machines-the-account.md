@@ -1,9 +1,10 @@
 # 26-12-17-886 — Every machine is bare, and a boxd driver configured to gives its machines the account
 
-- **Status**: Proposed (would supersede in part, since it has shipped:
+- **Status**: Accepted (supersedes in part, since it has shipped:
   26-11-17-311 §1's `Bare` half, `Capabilities.Bare`, `BareReach`,
-  `InstanceSpec.Bare` and `Instance.Bare`; §5's bare conformance check; and
-  §6's `FieldBare`)
+  `InstanceSpec.Bare` and `Instance.Bare`; §5's bare conformance check;
+  §6's `FieldBare`; and 26-12-17-180 §3's rule that a driver reporting no
+  `EgressTo` gives no pool URL, for a boxd driver with `accountInGuest`)
 - **Date**: 2026-12-17
 - **Issue**: #374, which depends on #373
 - **Relates to**: 26-11-17-311 (the fence at a provider's edge),
@@ -11,6 +12,8 @@
   its privileged fields), and 26-12-17-180 (#373, proposed in #376), which
   removes `Networks` and replaces the egress allowlist with `EgressTo`, a
   fence to one instance
+
+Accepted by merging #375, 2026-12-23.
 
 ## Context
 
@@ -343,6 +346,39 @@ any is still there, this waits.
   has for `inMachine`, that holds it a privileged boolean defaulting to
   false. `Privileged` alone is advisory.
 - Where §2's check sits among `Create`'s undos, and the refusal's wording.
+
+**Amended 2026-12-23, while delivering #374: what `accountInGuest` changes on
+boxd besides the fence.** ADR 26-12-17-180 §5, as delivered, fences a boxd VM
+on a network with its target, and boxd connects no isolated machine to another
+isolated one. Three rules follow that §5 and §6 above do not state.
+
+- **A fence's target on boxd is made with `accountInGuest`.** A driver with its
+  default configuration makes fenced VMs, and cannot make the VM they are
+  fenced to. The target comes from the base, or from a VM committed from a
+  machine that holds the account, because boxd restores a VM committed from an
+  isolated machine as isolated.
+- **A boxd driver with `accountInGuest` still gives a pool URL**, although it
+  reports no `EgressTo`. This is an exception to ADR 26-12-17-180 §3, which
+  gives no pool URL where a driver reports no `EgressTo`. The VMs of such a
+  driver are the ones another driver fences to, and discobox reads the pool
+  machine's pool URL from the driver that makes the pool machine.
+- **`Capabilities.InMachine` is true on boxd only with `accountInGuest`** and a
+  `member` key, because only such a machine has the metadata adapter (§6).
+
+§11's question about an isolated restore was checked on boxd in fra on
+2026-12-23. The restore had no `boxd` CLI, git credential helper, token file of
+boxd's, or metadata adapter, and the coding-agent credential files held `{}`.
+The org had no GitHub integration and no coding-agent account connected, so
+the run does not show what a restore does with a real token of either kind.
+The run also did not search `/home/boxd` for a token that the `boxd` CLI or
+another tool had cached. A bare driver restores without a further check, which
+is a risk this change accepts. [docs/drivers/boxd.md](../drivers/boxd.md)
+records what was looked at.
+
+§1 has one more exception that this ADR did not know of. An isolated boxd
+machine still mounts the account's coding-agent logins. No run has had an agent
+connected to read them
+([vm#418](https://github.com/discobox-ai/vm/issues/418)).
 
 ## Alternatives rejected
 

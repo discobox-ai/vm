@@ -50,7 +50,11 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o <its own dir>/disco-vm ./cmd/d
   starts with `dvm-` too (`run dvm-dev`), although the machine is named
   `dvm-<pool>--...` either way.
 - Check the key's kind before a run that is meant to prove one: `disco-vm
-  info` reports `keys.mode` `none` and `inMachine` `false` for an `org` key.
+  info` reports `keys.mode` `none` for an `org` key.
+- A fence's target must hold the account: `BOXD_ACCOUNT_IN_GUEST=true
+  disco-vm create target`, then `disco-vm create box --egress-to target`
+  without the variable. `info` reports `inMachine` `true` only with the
+  variable set and a `member` key.
 - boxd exchanges at most 30 API keys a minute from one address, and every CLI
   command exchanges the key again. `internal/e2e` with `BOXD_API_KEY` fails
   with 429s from a fast box. Exchange the key once (POST `{"api_key": ...}` to

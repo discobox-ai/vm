@@ -129,10 +129,6 @@ const (
 	FieldCPUs Field = "cpus"
 	// FieldMemory is InstanceSpec.Memory.
 	FieldMemory Field = "memory"
-	// FieldBare is InstanceSpec.Bare. A driver that gives no machine
-	// anything of its account (machine.BareAlways) needs no request, so the
-	// client sends none, and reports it allowed or not.
-	FieldBare Field = "bare"
 	// FieldEgress is InstanceSpec.Egress, whose target a client names in its
 	// own pool alone. Only Options.Create sets one of another pool.
 	FieldEgress Field = "egress"
@@ -148,7 +144,7 @@ const (
 
 // Fields is every field a served create can carry.
 var Fields = []Field{
-	FieldFrom, FieldCPUs, FieldMemory, FieldBare, FieldEgress, FieldURLs,
+	FieldFrom, FieldCPUs, FieldMemory, FieldEgress, FieldURLs,
 }
 
 // ErrRefused reports a call, or a field of one, that the embedder's
@@ -195,7 +191,6 @@ type createRequest struct {
 	FromPool string               `json:"fromPool,omitempty"`
 	CPUs     int                  `json:"cpus,omitempty"`
 	Memory   uint64               `json:"memory,omitempty"`
-	Bare     bool                 `json:"bare,omitempty"`
 	Egress   *machine.EgressTo    `json:"egress,omitempty"`
 	URLs     *machine.URLRequests `json:"urls,omitempty"`
 	// Start asks for the VM running when the create returns
@@ -215,7 +210,6 @@ func (r createRequest) set() []Field {
 	add(FieldFrom, r.From != "" || r.FromPool != "")
 	add(FieldCPUs, r.CPUs != 0)
 	add(FieldMemory, r.Memory != 0)
-	add(FieldBare, r.Bare)
 	add(FieldEgress, r.Egress != nil)
 	add(FieldURLs, r.URLs != nil)
 	return set

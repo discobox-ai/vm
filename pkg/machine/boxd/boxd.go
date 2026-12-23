@@ -93,6 +93,9 @@ type Driver struct {
 	// kind is the key's kind, once Check or an operation that needs it has
 	// read it.
 	kind kindCache
+	// accountInGuest is Config.AccountInGuest: machines are made without
+	// boxd's isolated.
+	accountInGuest bool
 }
 
 var _ machine.Driver = (*Driver)(nil)
@@ -115,7 +118,7 @@ func New(cfg machine.Config) (*Driver, error) {
 	if pool == "" {
 		pool = machine.DefaultPool
 	}
-	return &Driver{api: newClient(conf, cfg), pool: pool, base: cfg.Base}, nil
+	return &Driver{api: newClient(conf, cfg), pool: pool, base: cfg.Base, accountInGuest: conf.AccountInGuest}, nil
 }
 
 func (*Driver) Name() string { return "boxd" }
@@ -128,7 +131,9 @@ func (d *Driver) Capabilities() machine.Capabilities {
 		maxMachines = map[machine.OS]int{machine.Linux: int(n)}
 	}
 	// Until the kind is known these are a member key's. An org key makes no
-	// fenced VM (Create).
+	// fenced VM (Create), and neither does accountInGuest, whose machines are
+	// on the default network. Only such a machine has the metadata adapter,
+	// so only accountInGuest makes one that can run the driver in-machine.
 	kind := d.kind.last()
 	keys := keyCapabilities
 	if kind == kindOrg {
@@ -140,9 +145,8 @@ func (d *Driver) Capabilities() machine.Capabilities {
 		Commit:      true,
 		Pause:       true,
 		Keys:        keys,
-		InMachine:   kind == kindMember,
-		Bare:        machine.BareStrip,
-		EgressTo:    kind == kindMember,
+		InMachine:   kind == kindMember && d.accountInGuest,
+		EgressTo:    kind == kindMember && !d.accountInGuest,
 		// Kill asks boxd to stop the machine and waits for it, for
 		// defaultKillLimit at most. The engine waits killMargin longer, so
 		// it does not abandon a stop boxd is still carrying out (vm#385),
@@ -256,6 +260,10 @@ func (d *Driver) baseImage(ctx context.Context, api boxdapi.BoxdApiClient) (stri
 // start is removed. With a member key the machine is private to the key's
 // owner; with an org key it is shared with the org, and one boxd does not
 // report shared is removed (ADR 26-12-22-440 §2).
+//
+// The machine is isolated unless the driver has accountInGuest, and one boxd
+// does not report isolated is removed (ADR 26-12-17-886 §2). With
+// accountInGuest a fence is refused (§5).
 func (d *Driver) Create(ctx context.Context, spec machine.InstanceSpec) (machine.Instance, error) {
 	if err := machine.ValidateName(spec.Name); err != nil {
 		return machine.Instance{}, err
@@ -282,6 +290,9 @@ func (d *Driver) Create(ctx context.Context, spec machine.InstanceSpec) (machine
 			return machine.Instance{}, fmt.Errorf("boxd: %w", err)
 		}
 		spec.Egress = &target
+	}
+	if spec.Egress != nil && d.accountInGuest {
+		return machine.Instance{}, fmt.Errorf("boxd: a VM that reaches one VM alone, with accountInGuest on: its machine would be on the org's default network; use a driver with accountInGuest off: %w", machine.ErrUnsupported)
 	}
 	restore := spec.From != nil
 	cred, kind, err := d.keyKind(ctx)
@@ -329,10 +340,9 @@ func (d *Driver) Create(ctx context.Context, spec machine.InstanceSpec) (machine
 	case held.GetStatus() == "ready" || held.GetStatus() == "failed":
 		return machine.Instance{}, fmt.Errorf("boxd: a VM named %q: %w", spec.Name, machine.ErrExists)
 	}
-	// A fenced machine is isolated, whatever the spec says of Bare: any other
-	// keeps the default network's peers and the adapter that mints its
-	// owner's token.
-	isolated := spec.Bare || spec.Egress != nil
+	// A restore of an isolated snapshot is isolated whatever is asked, since
+	// boxd's restores are one-way.
+	isolated := !d.accountInGuest
 	var networks []string
 	if spec.Egress != nil {
 		if err := joinTarget(ctx, api, *spec.Egress); err != nil {
@@ -393,12 +403,22 @@ func (d *Driver) Create(ctx context.Context, spec machine.InstanceSpec) (machine
 	}
 	vm := created.GetVmId()
 	fresh := newlyMade{deadline: time.Now().Add(appearLimit)}
-	if spec.Egress != nil {
-		// Neither create takes an allowlist, and the machine runs until it
-		// is set, so it is fenced before anything else.
+	// Neither create takes an allowlist, and a restore takes no networks, so
+	// the machine runs as open as that until these calls: nothing comes first.
+	switch {
+	case spec.Egress != nil:
 		err = fresh.step(ctx, func() error { return fence(ctx, api, vm, *spec.Egress) })
-	} else if restore {
+	case restore:
 		err = fresh.step(ctx, func() error { return unfence(ctx, api, vm) })
+	}
+	if isolated {
+		// A bare driver's every promise rests on boxd having isolated the
+		// machine. One it did not is also why a fence does not read back, so
+		// that refusal answers before the fence's error.
+		bare := fresh.step(ctx, func() error { return checkIsolated(ctx, api, vm, name) })
+		if err == nil || errors.Is(bare, machine.ErrUnsupported) {
+			err = bare
+		}
 	}
 	if err == nil && cred.given {
 		err = d.checkKind(ctx, cred, kind)
@@ -471,6 +491,19 @@ func (d *Driver) Create(ctx context.Context, spec machine.InstanceSpec) (machine
 		}
 	}
 	return inst, nil
+}
+
+// checkIsolated is an error for a machine asked to be isolated that boxd does
+// not report so.
+func checkIsolated(ctx context.Context, api boxdapi.BoxdApiClient, id, name string) error {
+	vm, err := api.GetVm(ctx, &boxdapi.GetVmRequest{VmId: id})
+	if err != nil {
+		return fmt.Errorf("boxd: machine %s: %w", name, err)
+	}
+	if !vm.GetIsolated() {
+		return fmt.Errorf("boxd: %s was asked to be isolated, and boxd made it without, so its guest would hold the account: %w", name, machine.ErrUnsupported)
+	}
+	return nil
 }
 
 // newlyMade is a machine boxd has just made, which boxd may answer NotFound

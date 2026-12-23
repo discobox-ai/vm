@@ -16,7 +16,7 @@ func TestDecodeAppliesTheDefinitionsDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := map[string]string{"addr": cfg.Addr, "tokenUrl": cfg.TokenURL, "region": cfg.Region, "inMachine": strconv.FormatBool(cfg.InMachine)}
+	got := map[string]string{"addr": cfg.Addr, "tokenUrl": cfg.TokenURL, "region": cfg.Region, "inMachine": strconv.FormatBool(cfg.InMachine), "accountInGuest": strconv.FormatBool(cfg.AccountInGuest)}
 	for _, f := range Definition().ConfigFields {
 		if f.Required {
 			continue
@@ -59,5 +59,19 @@ func TestRegionIsRequired(t *testing.T) {
 	}
 	if f, ok := Definition().Field("region"); !ok || !f.Required || f.Default != "" {
 		t.Errorf("region is %+v: required, with no default", f)
+	}
+}
+
+// TestNewTakesAccountInGuest: the configuration's accountInGuest reaches the
+// driver New makes, which then fences nothing and runs in-machine.
+func TestNewTakesAccountInGuest(t *testing.T) {
+	for on, config := range map[bool]string{false: `{"region":"fra"}`, true: `{"region":"fra","accountInGuest":true}`} {
+		d, err := New(machine.Config{DriverConfig: json.RawMessage(config)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if caps := d.Capabilities(); caps.EgressTo == on || caps.InMachine != on {
+			t.Errorf("accountInGuest %t: EgressTo %t and InMachine %t", on, caps.EgressTo, caps.InMachine)
+		}
 	}
 }

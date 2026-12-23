@@ -30,8 +30,10 @@ import (
 )
 
 // FromEnv names a committed VM of the pool the real-boxd tests run in,
-// livePool, for them to start from. Unset, they start from a fresh VM of
-// boxd's default image.
+// livePool, for them to start from. It has to be made with accountInGuest:
+// the suite restores its fence targets from it, and boxd restores a VM
+// committed from an isolated one as isolated. Unset, they start from a fresh
+// VM of boxd's default image.
 const FromEnv = "DISCO_VM_BOXD_FROM"
 
 // livePool is the pool the tests against boxd itself make their VMs in, so
@@ -67,7 +69,8 @@ func TestConformance(t *testing.T) {
 		},
 		// TestConformanceFakeAPI runs it against the fake.
 		Pool: func(pool string) machine.Driver {
-			return envDriverIn(t, pool, machine.KeyFromEnv("boxd"))
+			// The suite's targets, which have to hold the account.
+			return holdsAccount(envDriverIn(t, pool, machine.KeyFromEnv("boxd")))
 		},
 		SkipMaxMachines: "filling the org's machine limit would refuse every other member's machines while the suite holds it",
 	})
@@ -150,8 +153,12 @@ func TestConformanceFakeAPI(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("the fake boxd's guests run on the host, and boxd guests are linux")
 	}
-	for _, region := range []string{"fra", "nyc"} {
-		t.Run("region="+region, func(t *testing.T) {
+	for _, c := range []struct {
+		name, region string
+		holds        bool
+	}{{name: "region=fra", region: "fra"}, {name: "region=nyc", region: "nyc"}, {name: "accountInGuest", region: "fra", holds: true}} {
+		region := c.region
+		t.Run(c.name, func(t *testing.T) {
 			// A short directory: unix socket paths are limited to about 100
 			// bytes.
 			dir, err := os.MkdirTemp("", "boxd")
@@ -167,8 +174,11 @@ func TestConformanceFakeAPI(t *testing.T) {
 				served = fakeRegion(t, home, dir, region, "enabled")
 				d = fakeIn(t, home, region, machine.DefaultPool, d.api.keys)
 			}
+			d.accountInGuest = c.holds
 			inPool := func(pool string, keys machine.KeySource) *Driver {
-				return fakeIn(t, home, region, pool, keys)
+				driver := fakeIn(t, home, region, pool, keys)
+				driver.accountInGuest = c.holds
+				return driver
 			}
 			// Registered first, so it runs once the suite's own cleanups
 			// have.
@@ -197,6 +207,7 @@ func TestConformanceFakeAPI(t *testing.T) {
 			})
 
 			machinetest.Run(t, d, machinetest.Config{
+				PoolURLUnfenced: c.holds,
 				// Not the fake's default size, so every clone is made at its
 				// own.
 				CPUs:       4,
@@ -217,16 +228,23 @@ func TestConformanceFakeAPI(t *testing.T) {
 				Keyed: func(keys machine.KeySource) machine.Driver {
 					return inPool(machine.DefaultPool, keys)
 				},
-				Pool: func(pool string) machine.Driver { return inPool(pool, d.api.keys) },
+				// The suite's targets, which have to hold the account.
+				Pool: func(pool string) machine.Driver { return holdsAccount(inPool(pool, d.api.keys)) },
 			})
 		})
 	}
 }
 
+// holdsAccount is d with accountInGuest on: the driver that makes the VMs
+// others are fenced to, since boxd peers no fenced VM with an isolated one.
+func holdsAccount(d *Driver) *Driver {
+	return &Driver{api: d.api, pool: d.pool, base: d.base, accountInGuest: true}
+}
+
 // fencedTarget makes a VM to fence others to.
 func fencedTarget(t *testing.T, d *Driver) machine.Instance {
 	t.Helper()
-	target, err := d.Create(t.Context(), machine.InstanceSpec{Name: "target"})
+	target, err := holdsAccount(d).Create(t.Context(), machine.InstanceSpec{Name: "target"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -749,18 +767,25 @@ func TestCreateWaitsForAMachineNotYetSeen(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("the fake boxd's guests run on the host, and boxd guests are linux")
 	}
-	for _, egress := range []*machine.EgressTo{nil, {Instance: "target"}} {
+	// accountInGuest skips the isolation read, which would otherwise answer
+	// both NotFounds before the calls after it.
+	for _, c := range []struct {
+		egress *machine.EgressTo
+		holds  bool
+	}{{}, {egress: &machine.EgressTo{Instance: "target"}}, {holds: true}} {
+		egress := c.egress
 		dir, err := os.MkdirTemp("", "boxd")
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = os.RemoveAll(dir) })
 		d, fake := fakeDriver(t, dir)
+		d.accountInGuest = c.holds
 		ctx := context.Background()
 		if egress != nil {
 			fencedTarget(t, d)
 		}
-		spec := machine.InstanceSpec{Name: "unseen", Bare: true, Egress: egress, URLs: machine.URLRequests{Ingress: machine.URLRequest{Mode: machine.URLOff, Strict: true}}}
+		spec := machine.InstanceSpec{Name: "unseen", Egress: egress, URLs: machine.URLRequests{Ingress: machine.URLRequest{Mode: machine.URLOff, Strict: true}}}
 		// The first call on the machine, and the one made again after it.
 		fake.unseen.Store(2)
 		inst, err := d.Create(ctx, spec)

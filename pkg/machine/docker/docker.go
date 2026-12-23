@@ -422,9 +422,6 @@ func (d *Driver) create(ctx context.Context, spec machine.InstanceSpec) (machine
 	if spec.From != nil && machine.OtherPool(spec.From.Pool, d.pool) {
 		return machine.Instance{}, fmt.Errorf("docker: a VM from another pool's (%s): %w", spec.From.Pool, machine.ErrUnsupported)
 	}
-	if spec.Bare {
-		return machine.Instance{}, fmt.Errorf("docker: a bare machine: %w", machine.ErrUnsupported)
-	}
 	if err := spec.URLs.Check(d.Capabilities().URLs); err != nil {
 		return machine.Instance{}, fmt.Errorf("docker: %w", err)
 	}

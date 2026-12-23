@@ -13,7 +13,10 @@
   26-12-10-512 is Proposed, and its docker pool URL row changes with
   §6 below. §1's nil `Egress` for an open instance is narrowed by
   [26-12-22-165](26-12-22-165-a-list-of-vms-reports-no-egress-fence-and-only-a-lookup-of-one-vm-does.md):
-  `Instances` reports no fence)
+  `Instances` reports no fence;
+  §3's rule that a driver reporting no `EgressTo` gives no pool URL
+  superseded, for a boxd driver with `accountInGuest`, by
+  [26-12-17-886](26-12-17-886-every-machine-is-bare-and-a-boxd-driver-configured-to-gives-its-machines-the-account.md))
 - **Date**: 2026-12-17
 - **Supersedes**: 26-12-08-374
 

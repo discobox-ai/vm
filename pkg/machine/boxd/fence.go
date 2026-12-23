@@ -202,7 +202,7 @@ func joinTarget(ctx context.Context, api boxdapi.BoxdApiClient, target machine.E
 	case vm == nil:
 		return fmt.Errorf("boxd: the VM to reach, %s: %w", target, machine.ErrNotFound)
 	case vm.GetIsolated():
-		return fmt.Errorf("boxd: the VM to reach, %s, is bare, and boxd lets no fenced VM reach a bare one: %w", target, machine.ErrUnsupported)
+		return fmt.Errorf("boxd: the VM to reach, %s, is isolated, and boxd lets no fenced VM reach an isolated one: make it with accountInGuest on, from the base or from a committed VM that holds the account: %w", target, machine.ErrUnsupported)
 	case unfenced(vm):
 		return fmt.Errorf("boxd: the VM to reach, %s: %w", target, errUnfinished)
 	case slices.Contains(vm.GetNetworks(), network):
