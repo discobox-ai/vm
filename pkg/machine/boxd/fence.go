@@ -98,10 +98,13 @@ func unfenced(vm *boxdapi.GetVmResponse) bool {
 	})
 }
 
-// writeShows bounds readBack, and writeShowsEvery is how often it reads.
+// writeShows bounds readBack and fence's read-back, writeShowsEvery is how
+// often they read, and writeAgain how often fence writes again what does not
+// show.
 var (
 	writeShows      = 10 * time.Second
 	writeShowsEvery = 250 * time.Millisecond
+	writeAgain      = 2 * time.Second
 )
 
 // readBack reads a machine whose networks or allowlist were just written until
@@ -239,31 +242,60 @@ func unfence(ctx context.Context, api boxdapi.BoxdApiClient, id string) error {
 }
 
 // fence closes an isolated machine's egress, puts it on its target's network
-// alone, and reads both back. The allowlist is set first. A restored machine
-// is on its snapshot's networks, which may be another target's, until it is
-// put on this one, since boxd's restore takes none.
+// alone, and reads both back until they show, or for writeShows. A write that
+// does not show is made again every writeAgain, since boxd may have answered
+// one it did not keep. A write made again that fails is reported only if the
+// fence never shows. The allowlist is set first. A restored machine is on
+// its snapshot's networks, which may be another target's, until it is put on
+// this one, since boxd's restore takes none. A fresh one is made on it, and
+// its networks are written only if a read says otherwise.
 func fence(ctx context.Context, api boxdapi.BoxdApiClient, id string, target machine.EgressTo) error {
-	if _, err := api.SetVmEgressAllow(ctx, &boxdapi.SetVmEgressAllowRequest{Vm: id, Entries: nothingAllowed}); err != nil {
-		return fmt.Errorf("boxd: close %s's egress: %w", id, err)
+	closeEgress := func() error {
+		if _, err := api.SetVmEgressAllow(ctx, &boxdapi.SetVmEgressAllowRequest{Vm: id, Entries: nothingAllowed}); err != nil {
+			return fmt.Errorf("boxd: close %s's egress: %w", id, err)
+		}
+		return nil
 	}
-	vm, err := api.GetVm(ctx, &boxdapi.GetVmRequest{VmId: id})
-	if network := []string{targetNetwork(target)}; err == nil && !slices.Equal(vm.GetNetworks(), network) {
-		if _, err := api.SetVmNetworks(ctx, &boxdapi.SetVmNetworksRequest{VmId: id, Networks: network}); err != nil {
-			return fmt.Errorf("boxd: networks of %s: %w", id, err)
+	if err := closeEgress(); err != nil {
+		return err
+	}
+	network := []string{targetNetwork(target)}
+	deadline := time.Now().Add(writeShows)
+	// When each was last written: the networks not yet.
+	closed, joined := time.Now(), time.Time{}
+	var again error
+	for {
+		vm, err := api.GetVm(ctx, &boxdapi.GetVmRequest{VmId: id})
+		if err != nil {
+			return fmt.Errorf("boxd: read back %s's fence: %w", id, err)
+		}
+		if got := egressOf(vm); got != nil && *got == target {
+			return nil
+		}
+		if !time.Now().Before(deadline) {
+			err := fmt.Errorf("boxd: %s was fenced to %s, and boxd has it isolated %t, on networks %q, with egress %q", id, target, vm.GetIsolated(), vm.GetNetworks(), vm.GetEgressAllow())
+			return errors.Join(err, again)
+		}
+		if !slices.Equal(vm.GetEgressAllow(), nothingAllowed) && time.Since(closed) >= writeAgain {
+			if err := closeEgress(); err != nil {
+				again = err
+			}
+			closed = time.Now()
+		}
+		if !slices.Equal(vm.GetNetworks(), network) && time.Since(joined) >= writeAgain {
+			if _, err := api.SetVmNetworks(ctx, &boxdapi.SetVmNetworksRequest{VmId: id, Networks: network}); err != nil {
+				err = fmt.Errorf("boxd: networks of %s: %w", id, err)
+				if joined.IsZero() {
+					return err
+				}
+				again = err
+			}
+			joined = time.Now()
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("boxd: read back %s's fence: %w", id, ctx.Err())
+		case <-time.After(writeShowsEvery):
 		}
 	}
-	fenced := func(vm *boxdapi.GetVmResponse) bool {
-		got := egressOf(vm)
-		return got != nil && *got == target
-	}
-	if err == nil {
-		vm, err = readBack(ctx, api, id, fenced)
-	}
-	if err != nil {
-		return fmt.Errorf("boxd: read back %s's fence: %w", id, err)
-	}
-	if !fenced(vm) {
-		return fmt.Errorf("boxd: %s was fenced to %s, and boxd has it isolated %t, on networks %q, with egress %q", id, target, vm.GetIsolated(), vm.GetNetworks(), vm.GetEgressAllow())
-	}
-	return nil
 }
