@@ -127,6 +127,12 @@ type fakeAPI struct {
 	// staleReads is how many reads of a machine answer, after each write of
 	// its networks or allowlist, with what it had before, as boxd was seen to.
 	staleReads atomic.Int32
+	// networksLost and egressLost are how many SetVmNetworks and
+	// SetVmEgressAllow to come answer and change nothing.
+	networksLost, egressLost atomic.Int32
+	// egressRefusedAgain has SetVmEgressAllow fail every call after the
+	// first one that lost took (egressLost).
+	egressRefusedAgain atomic.Bool
 	// onStart is called with a machine StartVm boots, under the lock.
 	onStart       func(*fakeVM)
 	egressRefused atomic.Bool
@@ -588,7 +594,7 @@ func (f *fakeAPI) SetVmNetworks(_ context.Context, req *boxdapi.SetVmNetworksReq
 		return nil, err
 	}
 	v.outdate(int(f.staleReads.Load()))
-	if !f.networksIgnored.Load() {
+	if !f.networksIgnored.Load() && !lost(&f.networksLost) {
 		v.networks = req.GetNetworks()
 	}
 	return &boxdapi.SetVmNetworksResponse{Networks: v.networks}, nil
@@ -611,8 +617,10 @@ func (f *fakeAPI) SetVmEgressAllow(_ context.Context, req *boxdapi.SetVmEgressAl
 		entries = slices.DeleteFunc(slices.Clone(entries), func(e string) bool { return e == "none" })
 	}
 	v.outdate(int(f.staleReads.Load()))
-	if !f.egressIgnored.Load() {
+	if !f.egressIgnored.Load() && !lost(&f.egressLost) {
 		v.egress = entries
+	} else if f.egressRefusedAgain.Load() {
+		f.egressRefused.Store(true)
 	}
 	return &boxdapi.SetVmEgressAllowResponse{Entries: entries}, nil
 }
@@ -654,6 +662,15 @@ func (f *fakeAPI) GetVm(_ context.Context, req *boxdapi.GetVmRequest) (*boxdapi.
 		info.Status = "starting"
 	}
 	return info, nil
+}
+
+// lost takes one of the writes left to lose.
+func lost(left *atomic.Int32) bool {
+	if left.Load() == 0 {
+		return false
+	}
+	left.Add(-1)
+	return true
 }
 
 // outdate has the next reads of the machine answer with the networks and

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -182,6 +183,67 @@ func TestFencedInstances(t *testing.T) {
 	}
 	if _, err := d.Create(ctx, machine.InstanceSpec{Name: "lost", Egress: &machine.EgressTo{Pool: "provider", Instance: bare.Name}}); !errors.Is(err, machine.ErrUnsupported) {
 		t.Errorf("fenced to a bare VM, which boxd peers with no fenced one: %v, want ErrUnsupported", err)
+	}
+}
+
+// TestAFenceThatReadsBackEmpty: an allowlist boxd reports only on a later
+// read still fences the VM.
+func TestAFenceThatReadsBackEmpty(t *testing.T) {
+	d, fake := fakeDriver(t, t.TempDir())
+	target := fencedTarget(t, d)
+	fake.staleReads.Store(2)
+	to := machine.EgressTo{Pool: target.Pool, Instance: target.Name}
+	inst, err := d.Create(t.Context(), machine.InstanceSpec{Name: "box", Egress: &to})
+	if err != nil {
+		t.Fatalf("Create, with two empty read-backs: %v", err)
+	}
+	if inst.Egress == nil || *inst.Egress != to {
+		t.Errorf("fenced to %+v, want %s", inst.Egress, to)
+	}
+}
+
+// TestALostFenceWriteIsMadeAgain: a write of the allowlist or the networks
+// that boxd answers and does not keep is made again, and the VM is fenced.
+func TestALostFenceWriteIsMadeAgain(t *testing.T) {
+	d, fake := fakeDriver(t, t.TempDir())
+	ctx := t.Context()
+	target := fencedTarget(t, d)
+	base, err := commitFresh(ctx, d, "base")
+	if err != nil {
+		t.Fatal(err)
+	}
+	to := machine.EgressTo{Pool: target.Pool, Instance: target.Name}
+	// The first VM fenced to a target puts it on its network, a write of its
+	// own that must not be the one lost.
+	if _, err := d.Create(ctx, machine.InstanceSpec{Name: "first", Egress: &to}); err != nil {
+		t.Fatal(err)
+	}
+	// Only a restore's networks are written: a fresh VM is made on them.
+	for name, write := range map[string]*atomic.Int32{"allowlist": &fake.egressLost, "networks": &fake.networksLost} {
+		write.Store(1)
+		inst, err := d.Create(ctx, machine.InstanceSpec{Name: name, From: &base, Egress: &to})
+		if err != nil {
+			t.Errorf("Create, with the first write of the %s lost: %v", name, err)
+			continue
+		}
+		v := fake.machineOf(t, inst)
+		if !slices.Equal(v.networks, []string{targetNetwork(to)}) || !slices.Equal(v.egress, nothingAllowed) {
+			t.Errorf("%s: on networks %q, with allowlist %q", name, v.networks, v.egress)
+		}
+	}
+
+	// A fence that never shows fails the create, saying what boxd had and why
+	// writing it again failed.
+	defer func(limit, again time.Duration) { writeShows, writeAgain = limit, again }(writeShows, writeAgain)
+	writeShows, writeAgain = time.Second, 100*time.Millisecond
+	fake.egressLost.Store(1)
+	fake.egressRefusedAgain.Store(true)
+	_, err = d.Create(ctx, machine.InstanceSpec{Name: "never", Egress: &to})
+	if status.Code(err) != codes.Unavailable || !strings.Contains(err.Error(), "with egress []") {
+		t.Errorf("Create, with its allowlist lost and then refused: %v", err)
+	}
+	if _, err := d.Instance(ctx, "never"); !errors.Is(err, machine.ErrNotFound) {
+		t.Errorf("the VM was left: %v", err)
 	}
 }
 

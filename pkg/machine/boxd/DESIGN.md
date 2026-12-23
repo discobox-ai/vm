@@ -250,9 +250,14 @@ machines and snapshots (the root
   - **The order of the calls.** Neither create takes an allowlist, so
     `SetVmEgressAllow` with `["none"]` is the first call once `CreateVm` or
     `CreateVmFromSnapshot` answers. A restore takes no networks, so
-    `SetVmNetworks` follows it. All three are read back from `GetVm`, and a
-    machine that reports anything else is destroyed. Start puts a target made
-    again under its name on the network.
+    `SetVmNetworks` follows it. All three are read back from `GetVm` for up
+    to 10 s (`writeShows`), since boxd can answer a read with what was there
+    before a write. A write of the allowlist or the networks that does not
+    show is made again every 2 s (`writeAgain`), since boxd may have answered
+    one it did not keep. A repeated write that fails does not end the wait,
+    since the one before may still show. A machine that still reports anything
+    else is
+    destroyed. Start puts a target made again under its name on the network.
   - **What boxd was seen to hold** (`TestTheFenceOnBoxd`, 2026-12-22, fra and
     nyc, before and after a stop and a start). No resolver gives a fenced
     machine an outside name. boxd's own refuses the query (`REFUSED`) in under
