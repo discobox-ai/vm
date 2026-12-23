@@ -81,10 +81,6 @@ type fakeAPI struct {
 	// noSSH refuses installing an SSH key as Boat does a key without the
 	// ssh action.
 	noSSH bool
-	// readsFailAfterDelete is how many reads of a sandbox just deleted
-	// answer 503 before they answer 404: a delete Boat took whose wait
-	// failed.
-	readsFailAfterDelete int
 	// failReads answers the next reads of a sandbox, by ID, 503.
 	failReads map[string]int
 	// refuseResume starts a stopped sandbox at the next resume, as another
@@ -469,7 +465,6 @@ func (f *fakeAPI) deleteSandbox(w http.ResponseWriter, r *http.Request) {
 		s.ssh = nil
 	}
 	s.deleted = time.Now()
-	f.failReads[s.id] = f.readsFailAfterDelete
 	op := randomHex32()
 	f.deletions[op] = s.id
 	reply(w, http.StatusAccepted, map[string]any{"ok": true, "type": "sandbox.deleting", "operation": map[string]any{

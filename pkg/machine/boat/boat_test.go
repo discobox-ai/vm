@@ -203,10 +203,10 @@ func TestCommandLineRoundTrips(t *testing.T) {
 	}
 }
 
-// TestACommitRemovesAForkLeftByAnEarlierOne: a commit cut short leaves its
-// fork beside the VM, newer, so not the VM; the next commit removes it, and
-// the VM is the one fork left.
-func TestACommitRemovesAForkLeftByAnEarlierOne(t *testing.T) {
+// TestACommitKeepsTheStoppedSandbox: the committed VM is the VM's stopped
+// sandbox itself (ADR 26-12-08-916 §5): a commit forks nothing and deletes
+// nothing, and a copy of it is a fork of that sandbox.
+func TestACommitKeepsTheStoppedSandbox(t *testing.T) {
 	if testing.Short() {
 		t.Skip("boots the fake's guests")
 	}
@@ -217,37 +217,39 @@ func TestACommitRemovesAForkLeftByAnEarlierOne(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	old, err := d.sandboxOf(ctx, inst)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// The fork of a commit that stopped before it deleted the old sandbox.
-	left, err := d.api.fork(ctx, old.ID, forkSandbox{Labels: old.Labels}, "left")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := d.waitListed(ctx, "vm", left, true); err != nil {
-		t.Fatal(err)
-	}
-	if vm, err := d.Instance(ctx, "vm"); err != nil || vm.ID != old.ID {
-		t.Fatalf("with a commit's fork left, the VM is %+v, %v; want sandbox %s", vm, err, old.ID)
-	}
+	t.Cleanup(func() { _ = d.Destroy(context.Background(), inst) })
 	committed, err := d.Commit(ctx, inst)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if committed.ID == old.ID || committed.ID == left {
-		t.Fatalf("committed %+v: want a new fork, not %s or %s", committed, old.ID, left)
+	if committed.ID != inst.ID || committed.Name != inst.Name {
+		t.Fatalf("committed %+v: want the VM's own sandbox %s", committed, inst.ID)
+	}
+	f.mu.Lock()
+	var calls []string
+	for _, r := range f.requests {
+		if r.Method == http.MethodDelete || strings.HasSuffix(r.URL.Path, "/fork") {
+			calls = append(calls, r.Method+" "+r.URL.Path)
+		}
+	}
+	f.mu.Unlock()
+	if len(calls) != 0 {
+		t.Fatalf("a commit made calls %v; want no fork and no delete", calls)
 	}
 	all, err := d.listed(ctx, d.poolLabels("vm"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(all) != 1 || all[0].ID != committed.ID || all[0].State != stateArchived {
-		t.Fatalf("after the commit the VM's sandboxes are %+v; want %s alone, stopped", all, committed.ID)
+	if len(all) != 1 || all[0].ID != inst.ID || all[0].State != stateArchived {
+		t.Fatalf("after the commit the VM's sandboxes are %+v; want %s alone, stopped", all, inst.ID)
 	}
-	if err := d.Destroy(ctx, committed); err != nil {
+	copied, err := d.Create(ctx, machine.InstanceSpec{Name: "copy", From: &committed})
+	if err != nil {
 		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.Destroy(context.Background(), copied) })
+	if copied.ID == inst.ID || copied.From != "vm" {
+		t.Fatalf("a copy of the committed VM is %+v: want a fork of its own, from vm", copied)
 	}
 }
 
@@ -300,42 +302,6 @@ func TestAFreeTrialGetsAnAutoStop(t *testing.T) {
 	}
 	if resumes := f.requestsTo(http.MethodPost, "/resume"); len(resumes) != 1 {
 		t.Fatalf("%d resumes, want one, taken with the auto-stop learned at the create", len(resumes))
-	}
-}
-
-// TestACommitKeepsItsForkOnceTheOldSandboxsDeleteMayHaveBeenTaken: Boat
-// took the delete of the old sandbox, but the wait for it failed. The fork
-// may be the VM's only disk, so the commit keeps it, and the VM is it.
-func TestACommitKeepsItsForkOnceTheOldSandboxsDeleteMayHaveBeenTaken(t *testing.T) {
-	if testing.Short() {
-		t.Skip("boots the fake's guests")
-	}
-	f := newFakeAPI(t, t.TempDir())
-	d := f.driver(t, "p")
-	ctx := context.Background()
-	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "vm"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	old := inst.ID
-	f.mu.Lock()
-	f.readsFailAfterDelete = 2
-	f.mu.Unlock()
-	if _, err := d.Commit(ctx, inst); err == nil || !strings.Contains(err.Error(), "is kept") {
-		t.Fatalf("a commit whose delete wait failed: %v, want an error that keeps the fork", err)
-	}
-	// The 503s left over are cleared too: the fake may list the deleted
-	// sandbox a moment longer (a coarse clock), and Instance reads it.
-	f.mu.Lock()
-	f.readsFailAfterDelete = 0
-	delete(f.failReads, old)
-	f.mu.Unlock()
-	vm, err := d.Instance(ctx, "vm")
-	if err != nil || vm.ID == old {
-		t.Fatalf("after the commit the VM is %+v, %v; want its fork, not %s", vm, err, old)
-	}
-	if err := d.Destroy(ctx, vm); err != nil {
-		t.Fatal(err)
 	}
 }
 
@@ -487,78 +453,10 @@ func TestKillIsBoundedWhileTheSandboxWontStop(t *testing.T) {
 	}
 }
 
-// TestACommitWhoseForkWentLeavesTheVM: the fork was removed before the old
-// sandbox's delete (by another commit's clearLeftovers, or a person), so
-// the commit fails and deletes nothing: the VM is as it was.
-func TestACommitWhoseForkWentLeavesTheVM(t *testing.T) {
-	if testing.Short() {
-		t.Skip("boots the fake's guests")
-	}
-	f := newFakeAPI(t, t.TempDir())
-	d := f.driver(t, "p")
-	ctx := context.Background()
-	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "vm"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = d.Destroy(context.Background(), inst) })
-	commitStep = func(step, id string) {
-		if step == "before-delete" {
-			if err := d.removeSandbox(ctx, id); err != nil {
-				t.Errorf("remove the fork: %v", err)
-			}
-		}
-	}
-	t.Cleanup(func() { commitStep = func(_, _ string) {} })
-	if _, err := d.Commit(ctx, inst); err == nil {
-		t.Fatal("a commit whose fork went succeeded")
-	}
-	vm, err := d.Instance(ctx, "vm")
-	if err != nil || vm.ID != inst.ID {
-		t.Fatalf("after the failed commit the VM is %+v, %v; want sandbox %s, as it was", vm, err, inst.ID)
-	}
-}
-
-// TestACommitKeepsItsForkOnceAnotherDeletedTheOldSandbox: another commit
-// of the VM deleted the old sandbox, then this one failed before its own
-// delete; its undo keeps the fork, which is now the VM's only disk.
-func TestACommitKeepsItsForkOnceAnotherDeletedTheOldSandbox(t *testing.T) {
-	if testing.Short() {
-		t.Skip("boots the fake's guests")
-	}
-	f := newFakeAPI(t, t.TempDir())
-	d := f.driver(t, "p")
-	ctx := context.Background()
-	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "vm"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = d.Destroy(context.Background(), inst) })
-	commitStep = func(step, id string) {
-		if step == "before-delete" {
-			if err := d.removeSandbox(ctx, inst.ID); err != nil {
-				t.Errorf("remove the old sandbox: %v", err)
-			}
-			f.mu.Lock()
-			f.failReads[id] = 1
-			f.mu.Unlock()
-		}
-	}
-	t.Cleanup(func() { commitStep = func(_, _ string) {} })
-	if _, err := d.Commit(ctx, inst); err == nil || !strings.Contains(err.Error(), "is kept") {
-		t.Fatalf("commit: %v, want its fork kept", err)
-	}
-	vm, err := d.Instance(ctx, "vm")
-	if err != nil || vm.ID == inst.ID {
-		t.Fatalf("after the failed commit the VM is %+v, %v; want its fork", vm, err)
-	}
-	t.Cleanup(func() { _ = d.Destroy(context.Background(), vm) })
-}
-
 // TestACallWhoseAnswerIsLostLeavesNothing: Boat takes a create or fork and
 // its answer is lost (a 502), so the driver has no ID for what it made. It
 // finds the sandbox by the token it labeled it with, behind a lagging
-// listing, and removes it: a failed create, copy or commit leaves nothing
+// listing, and removes it: a failed create or copy leaves nothing
 // but the VM as it was.
 func TestACallWhoseAnswerIsLostLeavesNothing(t *testing.T) {
 	if testing.Short() {
@@ -601,12 +499,6 @@ func TestACallWhoseAnswerIsLostLeavesNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = d.Destroy(context.Background(), inst) })
-	lose()
-	if _, err := d.Commit(ctx, inst); err == nil || strings.Contains(err.Error(), "is kept") {
-		t.Fatalf("a commit whose fork's answer was lost: %v, want it failed with its fork removed", err)
-	}
-	only("vm", inst.ID)
-
 	committed, err := d.Commit(ctx, inst)
 	if err != nil {
 		t.Fatal(err)
@@ -666,10 +558,10 @@ func TestHostedTokenTakesOnlyAPrivateHTTPSPort(t *testing.T) {
 	}
 }
 
-// Service gives the port's hosted URL, as both URLs, with its token in the
-// URL as the shared credential: the same at every call, with no ID and no
-// expiry; and asks Boat to relay the port to the guest's loopback, where
-// Listen has the service.
+// Service gives the port's hosted URL, as both URLs by default, with its
+// token in the URL as the shared credential: the same at every call, with
+// no ID and no expiry; and asks Boat to relay the port to the guest's
+// loopback, where Listen has the service.
 func TestServiceGivesTheSharedPortToken(t *testing.T) {
 	f := newFakeAPI(t, t.TempDir())
 	d := f.driver(t, "p")
@@ -737,5 +629,44 @@ func TestServiceGivesTheSharedPortToken(t *testing.T) {
 	}
 	if err := d.Destroy(ctx, inst); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestIngressAskedOffIsTheVMsOwn: a VM whose ingress URL is asked off is
+// given the pool URL alone, and a copy of it, asked nothing, takes its
+// ingress from its own spec, not its source's label (ADR 26-12-08-916 §8).
+func TestIngressAskedOffIsTheVMsOwn(t *testing.T) {
+	f := newFakeAPI(t, t.TempDir())
+	d := f.driver(t, "p")
+	ctx := context.Background()
+	off := machine.URLRequests{Ingress: machine.URLRequest{Mode: machine.URLOff, Strict: true}}
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "a", URLs: off})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.Destroy(context.Background(), inst) })
+	committed, err := d.Commit(ctx, inst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	copied, err := d.Create(ctx, machine.InstanceSpec{Name: "b", From: &committed})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.Destroy(context.Background(), copied) })
+	// Boat hosts a port of a running sandbox alone; the guests are not
+	// needed here, only Boat's reading.
+	f.mu.Lock()
+	for _, s := range f.sandboxes {
+		s.state = stateRunning
+	}
+	f.mu.Unlock()
+	s, err := d.Service(ctx, inst)
+	if err != nil || s.IngressURL != "" || s.PoolURL == "" {
+		t.Fatalf("service of a VM asked for no ingress URL: ingress %t, pool %t, %v; want the pool URL alone", s.IngressURL != "", s.PoolURL != "", err)
+	}
+	s, err = d.Service(ctx, copied)
+	if err != nil || s.IngressURL == "" || s.IngressURL != s.PoolURL {
+		t.Fatalf("service of its copy, asked nothing: ingress %t, pool %t, %v; want both, one URL", s.IngressURL != "", s.PoolURL != "", err)
 	}
 }

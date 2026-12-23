@@ -10,7 +10,8 @@ Dec 8, 2026), except those marked as seen on Boat, which were checked live
 on Dec 8, 2026. `TestConformance` passed on Boat itself on Dec 8, 2026
 (a free trial, 808 s), and again on Dec 9, 2026 at `9389a9f`, after the
 review of PR #289 (846 s): every subtest it runs, the commit, copy, and
-copy-of-a-copy ones included, and nothing left behind.
+copy-of-a-copy ones included, and nothing left behind. Both ran while a
+commit still forked the VM's sandbox and deleted it.
 
 ## How a VM is kept
 
@@ -22,10 +23,9 @@ copy-of-a-copy ones included, and nothing left behind.
   (`ErrUnsupported`). The name isn't versioned: it follows Boat's image.
 - **A VM is a sandbox** labeled `ai.discobox.vm.pool` and
   `ai.discobox.vm.instance`, a fresh one named `dvm-<pool>--<name>`
-  (`names.go`; Boat takes no name for a fork, so a committed VM has
-  Boat's), and
-  found by label (`GET /sandboxes?label=k=v`, oldest first). Of two
-  sandboxes labeled for one VM, the oldest is the VM, and a create that
+  (`names.go`; Boat takes no name for a fork, so a copy of a committed VM
+  has Boat's), and found by label (`GET /sandboxes?label=k=v`, oldest
+  first). Of two sandboxes labeled for one VM, the oldest is the VM, and a create that
   finds an older one gives way (`ErrExists`) and removes its own, as on
   archil.
 - **Each sandbox names the call that made it** in
@@ -33,7 +33,7 @@ copy-of-a-copy ones included, and nothing left behind.
   idempotency key. Where Boat may have taken a create or fork whose answer
   never came (no answer, a canceled call, a 5xx), the driver reads Boat's
   listing for that token for up to two minutes and removes what it finds,
-  as it removes what any failed create or commit made (`Driver.made`). A
+  as it removes what any failed create or copy made (`Driver.made`). A
   4xx made nothing and is not looked for. One not listed by then is named
   in the error by its label. So such a failure usually takes the full two
   minutes to report, even when Boat never took the call (a gateway's
@@ -42,8 +42,9 @@ copy-of-a-copy ones included, and nothing left behind.
   few clean listings would leave a late-listed sandbox behind, which is
   what the wait is for. Seen on Boat (Dec 9, 2026): a listing's labels are
   ANDed (one label that differs lists nothing), and a fork takes the
-  labels it is given and none of its source's, so a commit's fork carries
-  its own token and the labels the driver copies from the old sandbox.
+  labels it is given and none of its source's, so a copy's fork carries
+  its own token and the labels of its own spec (`labels`), its ingress
+  included.
 - **`ttlSeconds` is null**, so Boat never stops a VM on its own. A free
   trial refuses that (400 `trial_auto_stop_required`, seen on Boat), so
   the driver asks again with two hours, the most a trial takes, and sends
@@ -72,29 +73,18 @@ copy-of-a-copy ones included, and nothing left behind.
   no-env guest still has an `ASCII_TOKEN`, but Boat's API answered it 401
   for the account, its sandboxes, its limits, its keys, and the guest's own
   sandbox.
-- **A committed VM is a fork of its stopped sandbox** (`POST .../fork`,
-  under the VM's labels), stopped, since Boat starts a fork, and the old
-  sandbox deleted. Until it is deleted the old sandbox is the older, so the
-  VM. A commit first removes every other sandbox labeled for the VM
-  (`clearLeftovers`), as one left by a commit cut short may hold an older
-  disk than the VM's, reading the VM before each removal. It reads its
-  fork again right before it deletes the old sandbox, and once that delete
-  is sent it never removes the fork, even if the delete fails: Boat can't
-  take a delete back, and one whose answer was lost may still be taken, so
-  the fork may be the VM's only disk. Where the old sandbox stays, it is
-  still the VM, being older. Before its delete, a commit that fails
-  removes its fork only while the old sandbox is read still there, as
-  another commit of the VM may have deleted it; and a commit whose fork
-  another's outlived removes its own only once that one reads stopped. A
-  VM
-  made from a committed VM is a fork of its sandbox, labeled
-  `ai.discobox.vm.from`, at the committed VM's size unless one is asked. A
-  fork kept its source's files once the source was deleted (seen on Boat).
-- **One narrow race is known and left**: two commits of one VM at once,
-  where one removes the other's finished fork between that commit's read
-  of it and its delete of the old sandbox, and the first has not forked yet.
-  The VM's disk is then lost. discobox commits a VM once, and Boat has no
-  compare-and-set to close it.
+- **A committed VM is its stopped sandbox itself**, as archil's (ADR
+  26-12-08-916 §5): `Commit` waits out a stop under way, refuses a VM not
+  stopped, and changes nothing on Boat. Its port's token stays, as Boat
+  can't revoke one, and reaches only the stopped committed VM, which a
+  request does not start (seen on Boat) and the caller never starts again.
+  A commit that forked and deleted the old sandbox, as the driver first
+  did, could lose the VM's only disk (two commits at once, or a retry after
+  a delete's answer was lost); the owner chose this instead (Dec 23,
+  2026). A VM made from a committed VM is a fork of its sandbox, labeled
+  `ai.discobox.vm.from`, at the committed VM's size unless one is asked,
+  with a host and a token of its own. A fork kept its source's files once
+  the source was deleted (seen on Boat).
 - **Two starts of one stopped VM at once can't tell whose resume started
   it.** Boat answers a second resume 202, even of a sandbox already
   running (seen Dec 8, 2026), so a start that fails after its resume,
@@ -102,9 +92,10 @@ copy-of-a-copy ones included, and nothing left behind.
   the other start returned. A resume Boat refuses (4xx) is never taken
   back. discobox starts a VM from one place.
 - **Every driver process installs its own key** on each machine's first
-  operation,
-  and Boat keeps adding them to the guest's authorized keys, which a commit
-  and a copy carry along. The private keys are only ever in memory.
+  operation, each CLI command included, and Boat keeps adding them to the
+  guest's authorized keys with no bound the driver knows, which a copy
+  carries along. The private keys are only ever in memory, so an old key
+  opens nothing once its process ends (ADR 26-12-08-916 §2, Deferred).
 - **In an organization**, Boat's listing holds every sandbox the
   organization pays for, whoever made it, so two members using one pool
   name see each other's VMs. Use a pool of your own there.
@@ -115,20 +106,22 @@ copy-of-a-copy ones included, and nothing left behind.
 ## The service's URL
 
 - **The URL is the service port's hosted URL** (`Service`: `POST
-  .../host` with port 7302 and `localhost: true`), given as the ingress
-  URL and the pool URL both, since sandboxes have no path to each other.
-  Boat's edge relays it to the guest's loopback, where the service listens
-  (`Listen`, `127.0.0.1:7302`), so the port is never open on the sandbox's
-  public address, which its SSH server has.
+  .../host` with port 7302 and `localhost: true`), given as the pool URL,
+  since no private address reaches the service, and as the ingress URL
+  unless the VM's was asked off (`ai.discobox.vm.ingress=off`, from its
+  own spec), which withholds it and closes nothing. Boat's edge relays it
+  to the guest's loopback, where the service listens (`Listen`,
+  `127.0.0.1:7302`), so the port is never open on the sandbox's addresses,
+  which other sandboxes reach over IPv6 (#289) and its SSH server has.
 - **The credential is the port's token, in the URL's `_token`**, with no
   header (ADR 26-12-04-945). Boat answers the same URL and token at every
   call, to every caller, with no expiry, and revokes none alone, so it is
   shared (`URLCapabilities.Shared`): no `Credential.ID`, no `Expires`, and
-  `RevokeCredential` is `ErrUnsupported`. It ends with the sandbox: a
-  destroy deletes it, and a commit deletes it for a fork, whose URL has a
-  host of its own, and, as the conformance suite checks, a token of its
-  own (ADR 26-12-08-916, which supersedes the per-call, finite, revocable
-  credential for Boat).
+  `RevokeCredential` is `ErrUnsupported`. It ends with the sandbox, at a
+  destroy; after a commit it reaches only the stopped committed VM, and a
+  copy's fork has a host and, as the conformance suite checks, a token of
+  its own (ADR 26-12-08-916, which supersedes the per-call, finite,
+  revocable credential for Boat).
 - **The URL is a secret**, so `hostedToken` refuses one that is not
   `https`, one Boat hosts public (no token), and one not relayed to the
   loopback, and no error holds the URL.
@@ -141,20 +134,20 @@ copy-of-a-copy ones included, and nothing left behind.
   request with the token in its `_token` with `302` to the same path and
   query without it, setting the port's `_port_auth` cookie (seven days,
   `HttpOnly`, not the token), and lets a request with that cookie through
-  to the guest: `502` while the service doesn't answer. A client keeps
-  cookies across that redirect, as a browser does and `machinetest`'s
-  GETs do; one that sends each request with the token alone, and no
-  cookie, gets the redirect every time, and a `POST`'s body is lost to
-  it.
+  to the guest: `502` while the service doesn't answer. The driver
+  reports it (`URLCapabilities.Cookie`): a client gets the cookie first,
+  with a `GET` whose redirect it follows, as `machinetest`'s GETs do, then
+  sends the cookie without the token, and gets it again when redirected
+  again. One that sends each request with the token alone gets the
+  redirect every time, and a `POST`'s body is lost to it.
 - **Seen on Boat (Dec 10, 2026):** the edge answers `404` for a wrong
   token, for the token removed, for a header in its place, and, after a
   redirect, for a deleted sandbox's URL, so `URLRefusalStatus` is `404` in
   its conformance runs; a stopped sandbox's URL answers `302` then `502`
-  and leaves it stopped; a commit's fork and a copy of it each have a
-  host and a token of their own, and the token from before the commit
-  opens neither (`404`). The fake's edge does the same, a deleted
-  sandbox's token earning its redirect before the 404; its tokens are
-  32 characters where Boat's are 64.
+  and leaves it stopped; a fork has a host and a token of its own, and
+  its source's token does not open it (`404`). The fake's edge does the
+  same, a deleted sandbox's token earning its redirect before the 404;
+  its tokens are 32 characters where Boat's are 64.
 
 ## The guest
 

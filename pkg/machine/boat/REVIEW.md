@@ -1,18 +1,17 @@
 # pkg/machine/boat review notes
 
-- **Once the old sandbox's delete is sent, a commit never removes its
-  fork.** Boat can't take a delete back, and one whose answer was lost may
-  still be taken, so the fork may be the VM's only disk. Before that, a
-  commit that fails removes its fork only while a read shows the old
-  sandbox still there, since another commit of the VM may have deleted it.
-  (PR #289 review: a 503 after the delete, and two commits at once, each
-  lost the VM.)
+- **A commit makes and deletes nothing.** The committed VM is the stopped
+  sandbox itself (ADR 26-12-08-916 §5). A commit that forked and deleted
+  the old sandbox could lose the VM's only disk: a delete Boat can't take
+  back, two commits at once, a retry after a lost answer (PR #289 review;
+  the merge score of #367). `TestACommitKeepsTheStoppedSandbox` fails a
+  commit that forks or deletes.
 - **A create or fork whose outcome is unknown is looked for by its
   token.** Every one labels its sandbox `ai.discobox.vm.made-by` with a
   token of its own, and a failure that isn't a 4xx goes through
   `Driver.made`, which finds it in the listing so the caller removes it
-  (`TestACallWhoseAnswerIsLostLeavesNothing`: a lost answer to a create,
-  a commit's fork and a copy's fork each leave nothing).
+  (`TestACallWhoseAnswerIsLostLeavesNothing`: a lost answer to a create
+  and to a copy's fork each leave nothing).
 - **Only a resume whose outcome is unknown is taken back.** A resume Boat
   refused (a 4xx, such as the 409 `sandbox_not_stopped` Boat's OpenAPI
   documents, or 429 at the cap) did nothing, and a stop then could stop
@@ -44,12 +43,16 @@
   name what is wrong, never the URL), and the service listens on the
   guest's loopback alone, so the token is the only way in
   (`TestServiceGivesTheSharedPortToken`).
-- **A commit or a copy must not carry the port's token.** The owner
-  accepted a shared token on the premise that a commit retires it; a fork
-  that answers its source's token would open every copy to whoever held
-  the original's URL. `machinetest` credentialed-url asks a committed VM
-  and a copy of it for theirs; a fake that carries tokens to a fork, or a
-  driver that copies hosted ports into one, fails there.
+- **A copy must not carry the port's token.** A commit keeps its
+  sandbox's token, which then reaches only the stopped committed VM, never
+  started again; a fork that answered its source's token would open every
+  copy to whoever held the original's URL. `machinetest` credentialed-url
+  asks a copy of the committed VM for its own; a fake that carries tokens
+  to a fork, or a driver that copies hosted ports into one, fails there.
+- **A VM's labels come from its own spec.** A copy takes its ingress
+  (`ai.discobox.vm.ingress`) from the spec it is made with, never from its
+  source, or a copy asked strictly for ingress would get none
+  (`TestIngressAskedOffIsTheVMsOwn`).
 - **Nothing a request carries goes through sudo but its argv.** sudo writes
   its command line (`COMMAND=`) and each variable it lets through (`ENV=`,
   `--preserve-env` included) to the guest's journal. A request's variables

@@ -522,8 +522,8 @@ type forkSandbox struct {
 	// sandbox made before the driver sent it becomes no-env at its first
 	// fork. KeepFiles goes with it: without it Boat removes credential
 	// files from the fork's disk (~/.aws/credentials, ~/.netrc, Docker
-	// logins), which in a VM are the guest's own writes that a commit and
-	// a copy must carry.
+	// logins), which in a VM are the guest's own writes that a copy must
+	// carry.
 	NoEnv      bool `json:"noEnv"`
 	KeepFiles  bool `json:"keepFiles"`
 	TTLSeconds *int `json:"ttlSeconds"`

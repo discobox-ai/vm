@@ -10,8 +10,8 @@ import (
 // documents no unique sandbox name, so two sandboxes may be labeled for one
 // VM (a second create racing the first): the oldest is the VM (vms), as on
 // archil. A fresh VM's sandbox is named dvm-<pool>--<name>, for a person
-// reading Boat's dashboard; a fork takes no name (Boat names it), so a
-// committed VM, and one made from it, is known by its labels alone.
+// reading Boat's dashboard; a fork takes no name (Boat names it), so a VM
+// copied from a committed VM is known by its labels alone.
 // Nothing else is kept: Boat holds every fact the driver reports.
 
 const (
@@ -22,21 +22,26 @@ const (
 )
 
 // A sandbox the driver makes carries labels naming its pool, its VM, and
-// the committed VM it was copied from, if any, and the call that made it:
-// a token of that create or fork alone, by which a sandbox whose answer
-// was lost is found (Driver.made).
+// the committed VM it was copied from, if any, whether its ingress URL was
+// asked off, and the call that made it: a token of that create or fork
+// alone, by which a sandbox whose answer was lost is found (Driver.made).
 const (
 	labelPool     = "ai.discobox.vm.pool"
 	labelInstance = "ai.discobox.vm.instance"
 	labelFrom     = "ai.discobox.vm.from"
 	labelMadeBy   = "ai.discobox.vm.made-by"
+	labelIngress  = "ai.discobox.vm.ingress"
 )
 
-// labels are the labels of the sandbox of a VM spec makes.
+// labels are the labels of the sandbox of a VM spec makes: all from spec,
+// so a copy takes its ingress from its own spec, never its source's.
 func (d *Driver) labels(spec machine.InstanceSpec) map[string]string {
 	labels := d.poolLabels(spec.Name)
 	if spec.From != nil {
 		labels[labelFrom] = spec.From.Name
+	}
+	if spec.URLs.Ingress.Mode == machine.URLOff {
+		labels[labelIngress] = "off"
 	}
 	return labels
 }

@@ -16,7 +16,8 @@ makes and installs at every start.
    created from it runs.
 
 Status: started on Dec 8, 2026. Create, start, stop, exec, copies, and
-commit as a fork are done. The conformance suite passes against Boat itself
+commit are done; since Dec 23, 2026 a commit keeps the stopped sandbox as
+the committed VM. The conformance suite passes against Boat itself
 (Dec 8, 2026, a free trial: every subtest it runs, nothing left behind;
 again on Dec 9, 2026 at `9389a9f`, after the review of PR #289, 846 s)
 and against a fake of Boat's API. A VM's service is at its port's hosted
@@ -67,8 +68,8 @@ sandbox's newest snapshot, and starts it.
 A VM is a sandbox labeled with its pool and its name. Boat boots it with
 systemd as PID 1, and its account `user` has passwordless `sudo`, so the
 driver runs every operation as root over SSH and starts nothing in the
-guest. A committed VM is a fork of the VM's stopped sandbox, and the old
-sandbox is deleted. A VM created from it is a fork of that.
+guest. A committed VM is the VM's stopped sandbox itself, as archil's. A
+VM created from it is a fork of that, with a URL and token of its own.
 
 Boat stops a sandbox on its own after `ttlSeconds`. The driver sends none
 (never), except on a free trial, which refuses that: there a VM stops two
@@ -84,12 +85,16 @@ is Boat's hosted port (`POST .../host`, relayed to the loopback), at
 `https://<sandbox>-7302.on.boat.dev?_token=<token>`. That URL is a secret:
 the token in it is the port's, the same for every caller and every call,
 with no expiry, and Boat revokes none alone. It ends with the sandbox, so a
-destroy or a commit retires it. `disco-vm url --credential` prints `(in the
+destroy retires it; after a commit it reaches only the stopped committed VM,
+which a request does not start. `disco-vm url --credential` prints `(in the
 URL)` and `never` for it. The owner accepted such a token on Dec 9, 2026
 (#290), in place of a credential minted per caller. Boat hosts a port of a
 running sandbox alone, so `url` of a stopped VM is refused as not running.
-The URL is a link: Boat's edge answers it with a redirect that drops the
-token and sets a cookie, so a client keeps cookies, as a browser does.
+The URL is the pool URL, and the ingress URL unless asked off. It is a
+link: Boat's edge answers it with a redirect that drops the token and sets
+a cookie, which a request then needs. The driver reports that
+(`URLs.Cookie`): a client gets the cookie first with a `GET`, as a redirect
+drops a `POST`'s body, and sends the cookie after.
 
 These facts are from Boat's documents and from Boat itself, read and seen on
 2026-12-08.

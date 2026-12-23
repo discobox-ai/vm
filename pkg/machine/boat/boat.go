@@ -16,7 +16,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"net/url"
 	"slices"
 	"strings"
@@ -97,15 +96,16 @@ func (*Driver) Capabilities() machine.Capabilities {
 	return machine.Capabilities{
 		GuestOS: []machine.OS{machine.Linux},
 		Keys:    machine.KeyCapabilities{Mode: machine.KeysNone},
-		// A committed VM is a fork of its stopped sandbox, and a copy a
-		// fork of that (Commit).
+		// A committed VM is its stopped sandbox, and a copy a fork of that
+		// (Commit).
 		Commit: true,
 		// The service is at its port's hosted URL, which answers only the
 		// port's token, in the URL: the same for every caller and call, with
 		// no expiry, and revoked by no handle (Service; ADR 26-12-08-916).
-		// Sandboxes have no path to each other's services, so a peer
-		// reaches one there too.
-		URLs: machine.URLCapabilities{Ingress: machine.URLAlways, Pool: machine.URLAlways, Credential: true, Shared: true},
+		// No private address reaches the service on the guest's loopback, so
+		// that URL is the pool URL, and the ingress URL unless asked off. A
+		// request needs the cookie Boat's redirect sets (Cookie).
+		URLs: machine.URLCapabilities{Ingress: machine.URLOptional, Pool: machine.URLAlways, Credential: true, Shared: true, Cookie: true},
 		// Kill asks Boat for its forced stop and waits for the sandbox to
 		// stop, all within waitLimit. How long Boat's stop takes has not been
 		// measured; archil's regularly takes more than the engine's default
@@ -793,134 +793,27 @@ func (d *Driver) Attach(ctx context.Context, inst machine.Instance) (machine.Mac
 	return newMachine(d, sb, inst.Name), nil
 }
 
-// Commit makes the stopped VM a committed VM: it
-// forks the VM's sandbox under the VM's labels, stops the fork (Boat starts
-// a fork), and deletes the old sandbox, so the committed VM has an identity
-// of its own and a VM made from it is a fork that stands alone. Until the
-// old sandbox is deleted it is the older of the two, so it stays the VM
-// (vms), and a commit cut short leaves the VM as it was, with a fork beside
-// it that the next commit or Destroy removes. A running VM is refused.
+// Commit makes the stopped VM a committed VM, as archil does: its sandbox
+// itself, changed in nothing (ADR 26-12-08-916 §5). A stop under way is
+// waited out, and a VM not stopped is refused. Boat can't revoke its port's
+// token, so the URL handed out for the running VM stays, and reaches only
+// the stopped committed VM, which a request to it does not start (seen on
+// Boat, Dec 10, 2026) and the caller never starts again. A VM made from it
+// is a fork with a host and a token of its own.
 func (d *Driver) Commit(ctx context.Context, inst machine.Instance) (machine.Instance, error) {
-	old, err := d.sandboxOf(ctx, inst)
+	sb, err := d.sandboxOf(ctx, inst)
 	if err != nil {
 		return machine.Instance{}, fmt.Errorf("boat: commit %s: %w", inst.Name, err)
 	}
-	if old.State == stateArchiving {
-		if old, err = waitFor(ctx, d.api, old.ID, d.poll, isState(stateArchived)); err != nil {
+	if sb.State == stateArchiving {
+		if sb, err = waitFor(ctx, d.api, sb.ID, d.poll, isState(stateArchived)); err != nil {
 			return machine.Instance{}, fmt.Errorf("boat: commit %s: %w", inst.Name, err)
 		}
 	}
-	if old.State != stateArchived {
-		return machine.Instance{}, fmt.Errorf("boat: commit needs a stopped VM; %s is %s", inst.Name, old.State)
+	if sb.State != stateArchived {
+		return machine.Instance{}, fmt.Errorf("boat: commit needs a stopped VM; %s is %s", inst.Name, sb.State)
 	}
-	if err := d.clearLeftovers(ctx, inst.Name, old); err != nil {
-		return machine.Instance{}, fmt.Errorf("boat: commit %s: %w", inst.Name, err)
-	}
-	token := fsutil.RandomHex(16)
-	labels := maps.Clone(old.Labels)
-	labels[labelMadeBy] = token
-	var id string
-	// undo removes the fork, but only while the old sandbox is read still
-	// there: another commit of the VM may have deleted it, and then this
-	// fork may be the VM's only disk.
-	undo := func(cause error) (machine.Instance, error) {
-		undoCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
-		defer cancel()
-		if sb, err := d.api.sandbox(undoCtx, old.ID); err != nil || !live(sb) {
-			return machine.Instance{}, fmt.Errorf("boat: commit %s: %w; its fork %s is kept, as the old sandbox %s may be gone", inst.Name, cause, id, old.ID)
-		}
-		if err := d.removeSandbox(undoCtx, id); err != nil {
-			return machine.Instance{}, fmt.Errorf("boat: commit %s: %w (and its fork %s may be left: %w)", inst.Name, cause, id, err)
-		}
-		return machine.Instance{}, fmt.Errorf("boat: commit %s: %w", inst.Name, cause)
-	}
-	id, err = d.api.fork(ctx, old.ID, forkSandbox{Labels: labels}, token)
-	if err != nil {
-		// A fork whose answer was lost is found by its token and undone.
-		cause := fmt.Errorf("fork sandbox %s: %w", old.ID, err)
-		if id, err = d.made(ctx, inst.Name, token, cause); id == "" {
-			return machine.Instance{}, fmt.Errorf("boat: commit %s: %w", inst.Name, err)
-		}
-		return undo(cause)
-	}
-	if _, err := waitFor(ctx, d.api, id, d.poll, up); err != nil {
-		return undo(err)
-	}
-	if err := d.stopAndWait(ctx, id, false); err != nil {
-		return undo(err)
-	}
-	if err := d.waitListed(ctx, inst.Name, id, true); err != nil {
-		return undo(err)
-	}
-	commitStep("before-delete", id)
-	// The fork must still be there when the old sandbox goes, or the VM
-	// would have no disk (another commit's clearLeftovers, or a person).
-	if f, err := d.api.sandbox(ctx, id); err != nil || !live(f) || f.State != stateArchived {
-		if err == nil {
-			err = fmt.Errorf("its fork %s is %s", id, f.State)
-		}
-		return undo(fmt.Errorf("before deleting the old sandbox: %w", err))
-	}
-	if err := d.removeSandbox(ctx, old.ID); err != nil {
-		// A delete Boat took can't be taken back, and one whose answer was
-		// lost may still be taken after a read finds the old sandbox there,
-		// so once it is sent the fork is never removed: it may be the VM's
-		// only disk. Where the old sandbox stays, it is still the VM, being
-		// older, and the next commit or Destroy removes the fork.
-		return machine.Instance{}, fmt.Errorf("boat: commit %s: delete the old sandbox %s: %w; its fork %s is kept, as it may be the VM's only disk", inst.Name, old.ID, err, id)
-	}
-	if err := d.waitListed(ctx, inst.Name, old.ID, false); err != nil {
-		return machine.Instance{}, fmt.Errorf("boat: commit %s: %w", inst.Name, err)
-	}
-	// Two commits at once each forked the VM: the oldest fork is the VM
-	// now, and a commit whose own fork is not it removes its own.
-	vm, err := d.sandboxOf(ctx, machine.Instance{Name: inst.Name})
-	if err != nil {
-		return machine.Instance{}, fmt.Errorf("boat: commit %s: %w", inst.Name, err)
-	}
-	// This commit's fork is removed only once the VM's sandbox reads
-	// stopped and whole: a winner still being made by another commit may
-	// yet fail, and then this fork is the VM. A fork kept is removed by the
-	// next commit or Destroy.
-	if vm.ID != id && vm.State == stateArchived {
-		if err := d.removeSandbox(ctx, id); err != nil {
-			return machine.Instance{}, fmt.Errorf("boat: commit %s: remove its fork %s, which another commit's fork outlived: %w", inst.Name, id, err)
-		}
-	}
-	return d.instance(inst.Name, vm), nil
-}
-
-// commitStep is called at a step of a commit with its fork's ID; a test
-// sets it to act there, as another commit or a person might.
-var commitStep = func(_, _ string) {}
-
-// clearLeftovers removes the sandboxes labeled for a VM other than its own
-// (vm) that a commit or a create cut short left: each is newer than the
-// VM, so none is the VM, and one may hold an older disk than the VM's (it
-// was forked before the VM last ran), so none may become it. A fork of
-// another commit still in flight is removed too, and that commit then
-// fails with the VM as it was (Commit reads its fork before it deletes the
-// old sandbox). The VM is read before each removal, and once it is gone
-// nothing more is removed: another commit has published its fork, which
-// may be among these.
-func (d *Driver) clearLeftovers(ctx context.Context, name string, vm sandbox) error {
-	all, err := d.listed(ctx, d.poolLabels(name))
-	if err != nil {
-		return err
-	}
-	for _, sb := range all {
-		if sb.ID == vm.ID || sb.Labels[labelPool] != d.pool || sb.Labels[labelInstance] != name ||
-			!older(vm, sb) {
-			continue
-		}
-		if _, err := d.api.sandbox(ctx, vm.ID); err != nil {
-			return fmt.Errorf("read the VM's sandbox %s before removing what an earlier commit left: %w", vm.ID, err)
-		}
-		if err := d.removeSandbox(ctx, sb.ID); err != nil {
-			return fmt.Errorf("remove sandbox %s left by an earlier commit: %w", sb.ID, err)
-		}
-	}
-	return nil
+	return d.instance(inst.Name, sb), nil
 }
 
 // View is unsupported: the driver opens no window on a guest's desktop.
@@ -956,17 +849,21 @@ func (*Driver) Listen(context.Context, machine.Instance) (string, error) {
 	return fmt.Sprintf("tcp:127.0.0.1:%d", guest.ServicePort), nil
 }
 
-// Service hosts guest.ServicePort (POST .../host) and gives its URL, as the
-// ingress URL and the pool URL both, since sandboxes have no path to each
-// other. Boat's edge answers it only with the port's token, in the URL's
-// _token, and relays it to the guest's loopback (Listen). The token is the
-// port's: Boat gives the same one at every call, to every caller, with no
-// expiry, and revokes none alone, so the credential is shared
-// (URLCapabilities.Shared), with no ID and no Expires. It ends with the
-// sandbox: a destroy deletes it, and a commit deletes it for a fork with
-// URLs of its own (ADR 26-12-08-916). Boat hosts a port of a running
-// sandbox alone, so a stopped VM's is ErrNotRunning. The URL is a secret,
-// so no error holds it.
+// Service hosts guest.ServicePort (POST .../host) and gives its URL as the
+// pool URL, since no private address reaches the service on the guest's
+// loopback, and as the ingress URL unless the VM's was asked off
+// (labelIngress), which withholds it and closes nothing. Boat's edge
+// answers it only with the port's token, in the URL's _token, by a
+// redirect that sets the cookie a request then needs
+// (URLCapabilities.Cookie), and relays it to the guest's loopback
+// (Listen). The token is the port's: Boat gives the same one at every
+// call, to every caller, with no expiry, and revokes none alone, so the
+// credential is shared (URLCapabilities.Shared), with no ID and no
+// Expires. It ends with the sandbox's deletion, at a destroy; after a
+// commit it reaches only the stopped committed VM, and a copy has its own
+// (ADR 26-12-08-916). Boat hosts a port of a running sandbox alone, so a
+// stopped VM's is ErrNotRunning. The URL is a secret, so no error holds
+// it.
 func (d *Driver) Service(ctx context.Context, inst machine.Instance) (machine.Service, error) {
 	sb, err := d.sandboxOf(ctx, inst)
 	if err != nil {
@@ -989,7 +886,11 @@ func (d *Driver) Service(ctx context.Context, inst machine.Instance) (machine.Se
 	if err != nil {
 		return machine.Service{}, fmt.Errorf("boat: %s's service: %w", inst.Name, err)
 	}
-	return machine.Service{IngressURL: h.URL, PoolURL: h.URL, Credential: &machine.Credential{Token: token}}, nil
+	service := machine.Service{PoolURL: h.URL, Credential: &machine.Credential{Token: token}}
+	if sb.Labels[labelIngress] != "off" {
+		service.IngressURL = h.URL
+	}
+	return service, nil
 }
 
 // tokenParam is the query parameter of a hosted URL that holds its port's
@@ -1021,8 +922,9 @@ func hostedToken(h hosted) (string, error) {
 
 // RevokeCredential is ErrUnsupported: Boat's port token is the port's, one
 // for every caller, and Boat revokes none alone, so Service's credentials
-// carry no ID (ADR 26-12-08-916). A destroy and a commit still leave none
-// honored: the sandbox they name goes.
+// carry no ID (ADR 26-12-08-916). A destroy leaves none honored, as the
+// sandbox goes; a commit keeps the sandbox, and its token then reaches only
+// the stopped committed VM.
 func (*Driver) RevokeCredential(context.Context, string) error {
 	return fmt.Errorf("boat: Boat revokes no single port token, so a credential lasts as its machine does: %w", machine.ErrUnsupported)
 }
