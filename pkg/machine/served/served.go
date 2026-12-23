@@ -129,7 +129,7 @@ var Ops = []Op{
 type Field string
 
 const (
-	// FieldFrom is InstanceSpec.From: a committed VM of the pool, by name.
+	// FieldFrom is InstanceSpec.From: a committed VM of the pool, by name and ID.
 	FieldFrom Field = "from"
 	// FieldCPUs is InstanceSpec.CPUs.
 	FieldCPUs Field = "cpus"
@@ -204,7 +204,7 @@ type createRequest struct {
 	FromID string `json:"fromId,omitempty"`
 	// FromPool is the pool the client's From is in, as it found it: the
 	// server refuses one that is not its own, since another pool's VM is
-	// never served, and it finds From by name in its own.
+	// never served, and it finds From by name and ID in its own.
 	FromPool string               `json:"fromPool,omitempty"`
 	CPUs     int                  `json:"cpus,omitempty"`
 	Memory   uint64               `json:"memory,omitempty"`

@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"testing"
 	"time"
 
@@ -67,6 +68,7 @@ func TestRemovingByIDLeavesALaterVMOfTheName(t *testing.T) {
 	if getErr != nil || got.ID != later.ID {
 		t.Fatalf("after removing %s by ID (error %v), the VM taken is %q, %v; want %s", orphan.ID, err, got.ID, getErr, later.ID)
 	}
+	gone(t, server, orphan, err)
 }
 
 // Nor does a forced removal of it stop the later VM, running under its name.
@@ -95,5 +97,22 @@ func TestForceRemovingByIDLeavesALaterVMRunning(t *testing.T) {
 	state, err := server.State(t.Context(), later)
 	if err != nil || state != machine.StateRunning {
 		t.Fatalf("after removing %s by force (error %v), the later VM is %q, %v; want running", orphan.ID, removeErr, state, err)
+	}
+	gone(t, server, orphan, removeErr)
+}
+
+// gone fails the test unless removing inst succeeded and the server no longer
+// lists it. A removal that answered not found would succeed on the client too.
+func gone(t *testing.T, server machine.Driver, inst machine.Instance, removeErr error) {
+	t.Helper()
+	if removeErr != nil {
+		t.Fatalf("removing %s: %v", inst.ID, removeErr)
+	}
+	all, err := server.Instances(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.ContainsFunc(all, func(i machine.Instance) bool { return i.ID == inst.ID }) {
+		t.Fatalf("instances = %+v, want %s gone", all, inst.ID)
 	}
 }

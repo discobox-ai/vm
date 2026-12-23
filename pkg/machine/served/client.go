@@ -102,8 +102,8 @@ func (d *Driver) Report(context.Context, machine.Instance) (machine.Report, erro
 	return machine.Report{}, nil
 }
 
-// Create makes a VM on the server, which finds its From by name in its
-// pool, and starts it there if requested. Start with a window is refused.
+// Create makes a VM on the server, which finds its From by name and ID in
+// its pool, and starts it there if requested. Start with a window is refused.
 func (d *Driver) Create(ctx context.Context, spec machine.InstanceSpec) (machine.Instance, error) {
 	if spec.Start != nil && spec.Start.GUI {
 		return machine.Instance{}, fmt.Errorf("served: a window is never served: %w", machine.ErrUnsupported)
