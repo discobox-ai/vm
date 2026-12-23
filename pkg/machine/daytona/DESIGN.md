@@ -131,7 +131,9 @@ driver was rewritten on it, along archil's lines.
   deleted listed for about 14 s more. A create, a commit, and a destroy wait
   for it (`waitListed`), and a call given an instance reads its sandbox by
   ID first, which never lags (`sandboxOf`). A page with nothing on it that
-  names another is followed.
+  names another is followed. It asks for pages of 200, the most Daytona's
+  OpenAPI document gives a sandbox listing; that document does not describe
+  the search.
 - **A fork has no labels until they are written**, since Daytona takes none
   with a fork. One left so (a commit or a create from a VM cut short) is
   found by `name_prefix`: `PoolResources` lists it under its VM's name and

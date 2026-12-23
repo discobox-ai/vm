@@ -338,3 +338,57 @@ func TestLegacyStorageBlocksDockerLifecycle(t *testing.T) {
 		})
 	}
 }
+
+// A list reports the state of a container the daemon lists as settled, none
+// for one that is between states, and a committed VM as stopped.
+func TestAListReportsSettledStatesAlone(t *testing.T) {
+	states := map[string]machine.State{
+		"running":    machine.StateRunning,
+		"paused":     machine.StatePaused,
+		"created":    machine.StateStopped,
+		"exited":     machine.StateStopped,
+		"dead":       machine.StateStopped,
+		"restarting": "", "removing": "", "novel": "",
+	}
+	var containers []containerSummary
+	for state := range states {
+		containers = append(containers, containerSummary{
+			ID: state + "-id", Names: []string{"/" + containerName(machine.DefaultPool, state)}, State: state,
+			Labels: map[string]string{labelPool: machine.DefaultPool, labelInstance: state},
+		})
+	}
+	images := []map[string]any{{
+		"Id":       "sha256:base",
+		"RepoTags": []string{vmTag(machine.DefaultPool, "base")},
+		"Labels":   map[string]string{labelPool: machine.DefaultPool, labelInstance: "base", labelCommitted: "true"},
+	}}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body any
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/images/json"):
+			body = images
+		case strings.HasSuffix(r.URL.Path, "/containers/json"):
+			body = containers
+		default:
+			t.Errorf("a list sent %s %s, one request more than the images' and the containers'", r.Method, r.URL)
+			http.Error(w, "missing", http.StatusNotFound)
+			return
+		}
+		if err := json.NewEncoder(w).Encode(body); err != nil {
+			t.Error(err)
+		}
+	}))
+	defer server.Close()
+	cfg := machine.Config{}
+	d := newDriver(cfg, Config{}, HostDaemon("tcp://"+strings.TrimPrefix(server.URL, "http://"), cfg.Dialer()))
+	all, err := d.Instances(t.Context())
+	if err != nil || len(all) != len(states)+1 {
+		t.Fatalf("listed %+v, %v; want %d VMs", all, err, len(states)+1)
+	}
+	states["base"] = machine.StateStopped
+	for _, inst := range all {
+		if inst.State != states[inst.Name] {
+			t.Errorf("%s is listed as %q, want %q", inst.Name, inst.State, states[inst.Name])
+		}
+	}
+}

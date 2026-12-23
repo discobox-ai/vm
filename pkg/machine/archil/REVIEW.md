@@ -7,8 +7,8 @@
   back again fails the listing rather than end it. The fake API pages both
   two at a time under the conformance suite. A lookup of one name uses
   Archil's `?name=` filter instead of a listing.
-- **Asking about a VM changes nothing about it.** `Engine.State` reads
-  every VM a listing shows (State), so neither State nor Attach resumes a
+- **Asking about a VM changes nothing about it.** A poller reads the state
+  of every VM a listing shows, so neither State nor Attach resumes a
   paused sandbox or starts a watcher; only Start resumes it (an Attach of
   one is `machine.ErrPaused`, so no guest operation reaches it), and only
   `Done`/`Err`/`Kill` watch. A poller started by Start, or a resume by
