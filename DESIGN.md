@@ -470,17 +470,14 @@ Debian sid at a snapshot.debian.org timestamp (2026-12-01, #185).
 - **Rust** for the libkrun runtime is Ubuntu's own `rustc` and `cargo` (the
   owner, 2026-12-01): it moves with the LTS and has no pin of its own.
 
-Every local build pulls `UBUNTU_IMAGE` first, for each platform its stages
-run on (`pull:ubuntu`, `scripts/pull-base.sh`), retrying with a backoff.
-buildx's default builder, the docker driver, then builds from the daemon's
-store without asking the registry (seen on Docker 29.9.3 with the containerd
-store, 2026-11-21: a digest-pinned base built with its registry stopped once
-pulled, and failed to resolve when not), so public ECR failing a request now
-and then (vm#203) does not fail the build. When every attempt fails, the log
-says the pull failed before the build started, names the digest, and says
-whether the pin's tag still gives it, or another digest, which likely means
-it was removed upstream and how to move the pin (public ECR answers a digest
-it does not have with `401 Unauthorized`, so its error alone does not tell).
+Every local build pulls `UBUNTU_IMAGE` first, per platform (`pull:ubuntu`,
+`scripts/pull-base.sh`, which says each rule's why). buildx's docker driver
+then builds from the daemon's store, so a failed request (vm#203) is retried
+and does not fail the build. Public ECR's data limit outlasts retries
+(vm#423), so a failed attempt also asks `mirror.gcr.io` for the same digest,
+and a BuildKit source policy points the build there: no build argument, so no
+prebuilt key, changes. When every attempt fails, the log says the pull, not
+the build, failed, and whether the pin's digest was likely removed upstream.
 Another builder (docker-container) and Depot pull for themselves, unretried.
 
 Images users name as a base (`DISCO_VM_BASE`, such as `debian:sid` for
