@@ -236,26 +236,26 @@ driver was rewritten on it, along archil's lines.
 - **URLs.** `Service` gives a signed preview URL of `guest.ServicePort`
   (`POST .../ports/7302/signed-preview-urls`), `https://{port}-{token}.{domain}`,
   whose token is in the hostname, so its credential has no header and the URL
-  is the secret: no error or log names it. It lasts 50 to 60
-  minutes. It is the ingress URL, unless asked off (a label, since a preview
-  URL has no such setting; ADR 26-12-10-803). There is no pool URL, since no
-  VM is fenced to another.
+  is the secret: no error or log names it. It lasts an hour (`urlLife`), new
+  at each call. It is the ingress URL, unless asked off (a label, since
+  a preview URL has no such setting; ADR 26-12-10-803). There is no pool URL,
+  since no VM is fenced to another.
 - **One driver never gives two URLs one token.** Daytona makes the token
   from the sandbox, the port, and the second the URL expires, whatever
   lifetime was asked: 3600 s and 3595 s ending on one second got one token
   (Dec 24, 2026). The driver remembers the expiry seconds Daytona answered
-  for each sandbox, never a token or a URL, and asks again when an answer
-  repeats one with a random lifetime, up to 10 tries, then fails as
-  `ErrUnavailable`. A VM has 600 or so seconds to give at any moment, so
-  past a few hundred URLs for one VM within ten minutes a call can fail,
-  and more than one a second cannot be sustained. It forgets a
-  second once no later answer can reach it, judged by the latest expiry
-  Daytona gave, not the host's clock (`signURL`, `claim`).
-- **Each call asks its own lifetime** (`nextURLLife`): 7 s more than the one
-  before, from a random start, so a repeat is rare and two processes rarely
-  ask for one second. Two drivers, in one process or two, don't know each
-  other's seconds and can still be given one token, about one time in 600
-  for two calls.
+  for each sandbox, never a token or a URL. When an answer repeats one, it
+  asks again at once for a lifetime that ends on the nearest free second
+  below, less whatever the last answer ran past its own aim while
+  Daytona's clock went on. So a call that clashes with another for the same VM gets a URL a
+  little shorter than an hour, never under 50 minutes (`urlFloor`). After 20
+  tries, or with no free second above the floor, it fails as
+  `ErrUnavailable` (`signURL`, `aim`, `claim`). It forgets a second once no
+  later answer can end on it, judged by the latest expiry Daytona gave, not
+  the host's clock.
+- **Two drivers don't know each other's seconds**, in one process or two, as
+  two `disco-vm url` commands are. Both ask for an hour, so asks of theirs in
+  one second get one token.
 
 ## Pool resources
 
