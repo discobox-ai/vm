@@ -240,6 +240,22 @@ driver was rewritten on it, along archil's lines.
   at each call. It is the ingress URL, unless asked off (a label, since
   a preview URL has no such setting; ADR 26-12-10-803). There is no pool URL,
   since no VM is fenced to another.
+- **One driver never gives two URLs one token.** Daytona makes the token
+  from the sandbox, the port, and the second the URL expires, whatever
+  lifetime was asked: 3600 s and 3595 s ending on one second got one token
+  (Dec 24, 2026). The driver remembers the expiry seconds Daytona answered
+  for each sandbox, never a token or a URL. When an answer repeats one, it
+  asks again at once for a lifetime that ends on the nearest free second
+  below, less whatever the last answer ran past its own aim while
+  Daytona's clock went on. So a call that clashes with another for the same VM gets a URL a
+  little shorter than an hour, never under 50 minutes (`urlFloor`). After 20
+  tries, or with no free second above the floor, it fails as
+  `ErrUnavailable` (`signURL`, `aim`, `claim`). It forgets a second once no
+  later answer can end on it, judged by the latest expiry Daytona gave, not
+  the host's clock.
+- **Two drivers don't know each other's seconds**, in one process or two, as
+  two `disco-vm url` commands are. Both ask for an hour, so asks of theirs in
+  one second get one token.
 
 ## Pool resources
 

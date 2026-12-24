@@ -382,7 +382,8 @@ func urlCommand(g *globals) *cobra.Command {
 			"callers.\n\n" +
 			"--scope ingress (the default) prints where you, the instance's caller,\n" +
 			"reach it: on boxd and archil an HTTPS URL, the same across stop and start;\n" +
-			"on daytona a signed HTTPS URL that lasts an hour;\n" +
+			"on daytona a signed HTTPS URL that lasts an hour, the same one for two\n" +
+			"commands that ask within one second;\n" +
 			"on docker and fake http://127.0.0.1:PORT while it runs, a new port at each\n" +
 			"start; on vz, libkrun, and hcs a socket only you can open, unix:///PATH (or\n" +
 			"npipe:////./pipe/NAME on Windows), while it runs, e.g.\n" +

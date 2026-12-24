@@ -51,9 +51,16 @@ type fakeAPI struct {
 	procs     map[string]*fakeProc
 	images    []*fakeImage
 	tokens    []*fakeToken
-	seq       int
-	pageSize  int
-	lag       time.Duration
+	// urlAsks counts the signed URLs asked for. The next pinned of them
+	// expire at pinnedExpiry, whatever they ask.
+	urlAsks int
+	pinned  int
+	// urlDelay is how long a signed URL's answer takes.
+	urlDelay     time.Duration
+	pinnedExpiry time.Time
+	seq          int
+	pageSize     int
+	lag          time.Duration
 	// stdinCalls counts the calls that carried stdin.
 	stdinCalls int
 	// breakStreams cuts each process's first output stream after its first
@@ -1014,7 +1021,9 @@ const fakeDomain = "example.com"
 
 // signedPreviewURL makes a signed preview URL of a sandbox's port, its
 // token in the hostname, lasting what is asked, 60 s by default and 7 days
-// at most.
+// at most. As on Daytona (Dec 24, 2026), the sandbox, the port, and the
+// second the URL expires make the token: a second ask that ends on that
+// second gets the same one, whatever lifetime it asked.
 func (f *fakeAPI) signedPreviewURL(w http.ResponseWriter, r *http.Request) {
 	port, err := strconv.ParseUint(r.PathValue("port"), 10, 32)
 	if err != nil {
@@ -1033,6 +1042,10 @@ func (f *fakeAPI) signedPreviewURL(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	f.mu.Lock()
+	delay := f.urlDelay
+	f.mu.Unlock()
+	time.Sleep(delay)
+	f.mu.Lock()
 	defer f.mu.Unlock()
 	s := f.sandbox(w, r)
 	switch {
@@ -1042,8 +1055,20 @@ func (f *fakeAPI) signedPreviewURL(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusConflict, "CONFLICT", "the sandbox is in a terminal status")
 		return
 	}
-	t := &fakeToken{sandbox: s.id, secret: "sgn" + randomHex(16), port: uint32(port), expires: time.Now().Add(time.Duration(req.Expires) * time.Second).Truncate(time.Second)}
-	f.tokens = append(f.tokens, t)
+	expires := time.Now().Add(time.Duration(req.Expires) * time.Second).Truncate(time.Second)
+	f.urlAsks++
+	if f.pinned > 0 {
+		f.pinned--
+		expires = f.pinnedExpiry
+	}
+	i := slices.IndexFunc(f.tokens, func(t *fakeToken) bool {
+		return t.sandbox == s.id && t.port == uint32(port) && t.expires.Equal(expires)
+	})
+	if i < 0 {
+		i = len(f.tokens)
+		f.tokens = append(f.tokens, &fakeToken{sandbox: s.id, secret: "sgn" + randomHex(16), port: uint32(port), expires: expires})
+	}
+	t := f.tokens[i]
 	_, gwPort, _ := net.SplitHostPort(f.gateway.Listener.Addr().String())
 	reply(w, http.StatusCreated, map[string]any{
 		"url":   fmt.Sprintf("https://%d-%s.%s:%s/", port, t.secret, fakeDomain, gwPort),

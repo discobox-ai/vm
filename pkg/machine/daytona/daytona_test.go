@@ -1511,6 +1511,170 @@ func TestAServiceURLHoldsItsToken(t *testing.T) {
 	}
 }
 
+// serviceURLs calls Service n times, at once or one after another, checks
+// each was given a token of its own, and returns the shortest and longest a
+// URL lasts.
+func serviceURLs(t *testing.T, d *Driver, inst machine.Instance, n int, atOnce bool) (shortest, longest time.Duration) {
+	t.Helper()
+	tokens := make([]string, n)
+	lives := make([]time.Duration, n)
+	var wg sync.WaitGroup
+	for i := range n {
+		call := func() {
+			before := time.Now()
+			svc, err := d.Service(t.Context(), inst)
+			if err != nil || svc.Credential == nil {
+				t.Errorf("call %d: a credential %v, %v", i, svc.Credential != nil, err)
+				return
+			}
+			tokens[i], lives[i] = svc.Credential.Token, svc.Credential.Expires.Sub(before)
+		}
+		if atOnce {
+			wg.Go(call)
+		} else {
+			call()
+		}
+	}
+	wg.Wait()
+	slices.Sort(tokens)
+	if got := len(slices.Compact(tokens)); got != n {
+		t.Fatalf("%d calls of Service gave %d tokens", n, got)
+	}
+	return slices.Min(lives), slices.Max(lives)
+}
+
+// TestEveryServiceCallGivesItsOwnURL: Daytona gives one token to every ask
+// that ends on one second, and calls made back to back or at once still get a
+// token each. The first lasts the full hour, and the rest only seconds less
+// (vm#416).
+func TestEveryServiceCallGivesItsOwnURL(t *testing.T) {
+	for name, atOnce := range map[string]bool{"back to back": false, "at once": true} {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeAPI(t, t.TempDir())
+			d := f.driver(t, "p", "")
+			inst, err := d.Create(t.Context(), machine.InstanceSpec{Name: "a"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			const calls = 40
+			shortest, longest := serviceURLs(t, d, inst, calls, atOnce)
+			// The expiry is given to the second.
+			if longest < urlLife-2*time.Second || longest > urlLife+time.Minute {
+				t.Fatalf("the longest URL lasts %s, want %s", longest, urlLife)
+			}
+			if shortest < urlLife-2*calls*time.Second {
+				t.Fatalf("the shortest of %d URLs lasts %s", calls, shortest)
+			}
+			if f.urlAsks > 6*calls {
+				t.Fatalf("%d calls of Service asked Daytona %d times", calls, f.urlAsks)
+			}
+		})
+	}
+}
+
+// TestSlowServiceURLsAtOnceStillGetTheirOwn: where a request takes over a
+// second, Daytona's clock has moved on by the next one, and a retry that did
+// not allow for it would land on the same taken second until its tries ran
+// out.
+func TestSlowServiceURLsAtOnceStillGetTheirOwn(t *testing.T) {
+	f := newFakeAPI(t, t.TempDir())
+	d := f.driver(t, "p", "")
+	inst, err := d.Create(t.Context(), machine.InstanceSpec{Name: "a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	f.urlDelay = 1100 * time.Millisecond
+	f.mu.Unlock()
+	serviceURLs(t, d, inst, 4, true)
+	if f.urlAsks > 16 {
+		t.Fatalf("4 calls of Service asked Daytona %d times", f.urlAsks)
+	}
+}
+
+// pinnedDriver is a driver with a VM, on a fake whose next pinned asks all
+// end on one second, whatever they ask.
+func pinnedDriver(t *testing.T, pinned int) (*fakeAPI, *Driver, machine.Instance) {
+	t.Helper()
+	f := newFakeAPI(t, t.TempDir())
+	d := f.driver(t, "p", "")
+	inst, err := d.Create(t.Context(), machine.InstanceSpec{Name: "a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	// Past urlLife, so no unpinned answer ends there.
+	f.pinned, f.pinnedExpiry = pinned, time.Now().Add(urlLife+time.Minute).Truncate(time.Second)
+	return f, d, inst
+}
+
+// TestAServiceURLThatWouldShareATokenIsAskedAgain: an answer that ends when a
+// URL already given does is not given out, and the driver asks again.
+func TestAServiceURLThatWouldShareATokenIsAskedAgain(t *testing.T) {
+	f, d, inst := pinnedDriver(t, 3)
+	serviceURLs(t, d, inst, 2, false)
+	// One ask for the first, two repeats and a new second for the second.
+	if f.urlAsks != 4 {
+		t.Fatalf("asked Daytona %d times, want 4", f.urlAsks)
+	}
+	if len(d.aimed) != 0 {
+		t.Fatalf("left %d seconds aimed at", len(d.aimed))
+	}
+}
+
+// TestAServiceURLIsGivenUpOn: where every ask repeats a second, Service fails
+// after urlTries rather than share a token.
+func TestAServiceURLIsGivenUpOn(t *testing.T) {
+	f, d, inst := pinnedDriver(t, urlTries+1)
+	if _, err := d.Service(t.Context(), inst); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Service(t.Context(), inst); !errors.Is(err, machine.ErrUnavailable) {
+		t.Fatalf("every ask ending on a second given out: %v, want ErrUnavailable", err)
+	}
+	if f.urlAsks != urlTries+1 {
+		t.Fatalf("asked Daytona %d times, want %d", f.urlAsks, urlTries+1)
+	}
+	if len(d.aimed) != 0 {
+		t.Fatalf("left %d seconds aimed at", len(d.aimed))
+	}
+}
+
+// TestAServiceURLNeverLastsUnderTheFloor: with every second down to urlFloor
+// taken, Service fails at once rather than give a shorter URL.
+func TestAServiceURLNeverLastsUnderTheFloor(t *testing.T) {
+	f, d, inst := pinnedDriver(t, 0)
+	now := time.Now()
+	for life := urlFloor - 5*time.Second; life <= urlLife+5*time.Second; life += time.Second {
+		d.claim(inst.ID, now.Add(life))
+	}
+	if _, err := d.Service(t.Context(), inst); !errors.Is(err, machine.ErrUnavailable) {
+		t.Fatalf("no second free above the floor: %v, want ErrUnavailable", err)
+	}
+	if f.urlAsks != 1 {
+		t.Fatalf("asked Daytona %d times, want 1", f.urlAsks)
+	}
+}
+
+// TestOnlySecondsStillReachableAreKept: an expiry second a later answer can
+// still end on is kept, one none can is forgotten, and another sandbox's
+// same second is its own.
+func TestOnlySecondsStillReachableAreKept(t *testing.T) {
+	d := &Driver{}
+	at := time.Date(2026, 12, 24, 0, 0, 0, 0, time.UTC)
+	if !d.claim("a", at) || d.claim("a", at) || !d.claim("b", at) {
+		t.Fatal("a second is claimed once for each sandbox")
+	}
+	kept := urlLife - urlFloor + urlLag
+	if !d.claim("a", at.Add(kept)) || d.claim("a", at) || d.claim("b", at) {
+		t.Fatal("a second a later answer can end on was forgotten")
+	}
+	if !d.claim("a", at.Add(2*kept+time.Second)) || len(d.given) != 1 {
+		t.Fatalf("kept %d seconds, want the latest alone", len(d.given))
+	}
+}
+
 // TestKillIsBoundedWhileTheSandboxStaysPausing: killLimit bounds the whole
 // Kill, the wait for a sandbox still pausing before its stop included, and
 // the engine waits longer for it (Capabilities.KillLimit), so a Daytona stop
