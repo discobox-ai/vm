@@ -1514,7 +1514,8 @@ func TestAServiceURLHoldsItsToken(t *testing.T) {
 
 // TestEveryServiceCallGivesItsOwnURL: Daytona gives one token to every ask
 // that ends on one second, and calls made back to back still get a token
-// each, the lifetimes coming round included (vm#416).
+// each, the lifetimes coming round included, with no need to ask twice
+// (vm#416).
 func TestEveryServiceCallGivesItsOwnURL(t *testing.T) {
 	f := newFakeAPI(t, t.TempDir())
 	d := f.driver(t, "p", "")
@@ -1523,8 +1524,9 @@ func TestEveryServiceCallGivesItsOwnURL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A few calls short of the last lifetime, so they come round.
-	d.urls.Store(uint64(urlSpread/time.Second) - 5)
+	// The 86th call asks near the longest lifetime and the next near the
+	// shortest, so they come round: 85*urlStep is 595 and 86*urlStep 602.
+	d.urls.Store(80)
 	tokens := map[string]bool{}
 	for range 10 {
 		svc, err := d.Service(ctx, inst)
@@ -1538,6 +1540,129 @@ func TestEveryServiceCallGivesItsOwnURL(t *testing.T) {
 	}
 	if len(tokens) != 10 {
 		t.Fatalf("10 calls of Service gave %d tokens", len(tokens))
+	}
+	if f.urlAsks != 10 {
+		t.Fatalf("10 calls of Service asked Daytona %d times", f.urlAsks)
+	}
+}
+
+// TestServiceCallsAtOnceGiveTheirOwnURLs: an embedder calls Service on one
+// driver from many requests at once, and each gets a token of its own.
+func TestServiceCallsAtOnceGiveTheirOwnURLs(t *testing.T) {
+	f := newFakeAPI(t, t.TempDir())
+	d := f.driver(t, "p", "")
+	ctx := t.Context()
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const calls = 32
+	tokens := make([]string, calls)
+	var wg sync.WaitGroup
+	for i := range calls {
+		wg.Go(func() {
+			svc, err := d.Service(ctx, inst)
+			if err != nil || svc.Credential == nil {
+				t.Errorf("call %d: a credential %v, %v", i, svc.Credential != nil, err)
+				return
+			}
+			tokens[i] = svc.Credential.Token
+		})
+	}
+	wg.Wait()
+	slices.Sort(tokens)
+	if n := len(slices.Compact(tokens)); n != calls {
+		t.Fatalf("%d calls of Service at once gave %d tokens", calls, n)
+	}
+}
+
+// TestAServiceURLThatWouldShareATokenIsAskedAgain: whatever the order calls
+// reach Daytona in, an answer that ends when a URL already given does is not
+// given out. The driver asks again, and fails after urlTries.
+func TestAServiceURLThatWouldShareATokenIsAskedAgain(t *testing.T) {
+	f := newFakeAPI(t, t.TempDir())
+	d := f.driver(t, "p", "")
+	ctx := t.Context()
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pin := func(n int, life time.Duration) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.pinned, f.urlAsks = n, 0
+		f.pinnedExpiry = time.Now().Add(life).Truncate(time.Second)
+	}
+	// Pinned above every lifetime asked, so no other answer lands there.
+	pin(3, urlLife+time.Minute)
+	first, err := d.Service(ctx, inst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := d.Service(ctx, inst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Credential.Token == second.Credential.Token {
+		t.Fatal("two calls were given one token")
+	}
+	// One ask for the first, two repeats and a new second for the second.
+	if f.urlAsks != 4 {
+		t.Fatalf("asked Daytona %d times, want 4", f.urlAsks)
+	}
+
+	pin(urlTries+1, urlLife+2*time.Minute)
+	if _, err := d.Service(ctx, inst); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Service(ctx, inst); !errors.Is(err, machine.ErrUnavailable) {
+		t.Fatalf("every ask ending on a second given out: %v, want ErrUnavailable", err)
+	}
+	if f.urlAsks != urlTries+1 {
+		t.Fatalf("asked Daytona %d times, want %d", f.urlAsks, urlTries+1)
+	}
+}
+
+// TestARepeatIsNotAskedAlongAClaimedRun: the lifetimes next in turn can all
+// end on seconds earlier calls took, so a retry picks another at random.
+func TestARepeatIsNotAskedAlongAClaimedRun(t *testing.T) {
+	f := newFakeAPI(t, t.TempDir())
+	d := f.driver(t, "p", "")
+	ctx := t.Context()
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.urls.Store(0)
+	now := time.Now()
+	for n := range uint64(urlTries + 2) {
+		life := urlLifeAt((n + 1) * urlStep)
+		for late := range 5 {
+			d.claim(inst.ID, now.Add(life+time.Duration(late-1)*time.Second))
+		}
+	}
+	if _, err := d.Service(ctx, inst); err != nil {
+		t.Fatal(err)
+	}
+	if f.urlAsks < 2 {
+		t.Fatal("the first ask did not repeat a second, so nothing was retried")
+	}
+}
+
+// TestOnlySecondsStillReachableAreKept: an expiry second a later answer can
+// still land on is kept, one none can is forgotten, and another sandbox's
+// same second is its own.
+func TestOnlySecondsStillReachableAreKept(t *testing.T) {
+	d := &Driver{}
+	at := time.Date(2026, 12, 24, 0, 0, 0, 0, time.UTC)
+	if !d.claim("a", at) || d.claim("a", at) || !d.claim("b", at) {
+		t.Fatal("a second is claimed once for each sandbox")
+	}
+	if !d.claim("a", at.Add(2*urlSpread)) || d.claim("a", at) || d.claim("b", at) {
+		t.Fatal("a second a later answer can land on was forgotten")
+	}
+	if !d.claim("a", at.Add(4*urlSpread+time.Second)) || len(d.given) != 1 {
+		t.Fatalf("kept %d seconds, want the latest alone", len(d.given))
 	}
 }
 

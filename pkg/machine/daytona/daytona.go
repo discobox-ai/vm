@@ -69,6 +69,11 @@ type Driver struct {
 	poll time.Duration
 	// urls counts the service URLs asked for (nextURLLife).
 	urls atomic.Uint64
+	// mu guards given, the expiry seconds of the service URLs given out, and
+	// latest, the latest of them (claim).
+	mu     sync.Mutex
+	given  map[urlSecond]struct{}
+	latest int64
 }
 
 var _ machine.Driver = (*Driver)(nil)
