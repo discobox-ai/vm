@@ -236,10 +236,19 @@ driver was rewritten on it, along archil's lines.
 - **URLs.** `Service` gives a signed preview URL of `guest.ServicePort`
   (`POST .../ports/7302/signed-preview-urls`), `https://{port}-{token}.{domain}`,
   whose token is in the hostname, so its credential has no header and the URL
-  is the secret: no error or log names it. It lasts an hour (`urlLife`), new
-  at each call. It is the ingress URL, unless asked off (a label, since
-  a preview URL has no such setting; ADR 26-12-10-803). There is no pool URL,
-  since no VM is fenced to another.
+  is the secret: no error or log names it. It lasts 50 to 60
+  minutes. It is the ingress URL, unless asked off (a label, since a preview
+  URL has no such setting; ADR 26-12-10-803). There is no pool URL, since no
+  VM is fenced to another.
+- **Each call asks its own lifetime** (`nextURLLife`). Daytona makes the
+  token from the sandbox, the port, and the second the URL expires,
+  whatever lifetime was asked: 3600 s and 3595 s ending on one second got
+  one token (Dec 24, 2026). Each call asks a second longer than the one
+  before, so calls made back to back in one process share no token. The
+  lifetimes come round from the longest to the shortest once in 600 calls,
+  at a random point in the count, and two calls with that between them share
+  a token if they are as many seconds apart as their lifetimes differ. Two
+  processes' calls share one about one time in 600.
 
 ## Pool resources
 

@@ -1483,7 +1483,8 @@ func TestACopyInSendsFullChunks(t *testing.T) {
 }
 
 // TestAServiceURLHoldsItsToken: a service's URL is a signed preview URL,
-// its token in the URL and no header to send, lasting urlLife, with no ID,
+// its token in the URL and no header to send, lasting an hour at most and
+// urlSpread under it at least, with no ID,
 // since Daytona revokes no signed URL alone.
 func TestAServiceURLHoldsItsToken(t *testing.T) {
 	f := newFakeAPI(t, t.TempDir())
@@ -1506,8 +1507,37 @@ func TestAServiceURLHoldsItsToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The expiry is given to the second.
-	if life := c.Expires.Sub(before); life < urlLife-2*time.Second || life > urlLife+time.Minute {
-		t.Fatalf("a URL that lasts %s, want %s", life, urlLife)
+	if life := c.Expires.Sub(before); life < urlLife-urlSpread-2*time.Second || life > urlLife+time.Minute {
+		t.Fatalf("a URL that lasts %s, want %s to %s", life, urlLife-urlSpread, urlLife)
+	}
+}
+
+// TestEveryServiceCallGivesItsOwnURL: Daytona gives one token to every ask
+// that ends on one second, and calls made back to back still get a token
+// each, the lifetimes coming round included (vm#416).
+func TestEveryServiceCallGivesItsOwnURL(t *testing.T) {
+	f := newFakeAPI(t, t.TempDir())
+	d := f.driver(t, "p", "")
+	ctx := t.Context()
+	inst, err := d.Create(ctx, machine.InstanceSpec{Name: "a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A few calls short of the last lifetime, so they come round.
+	d.urls.Store(uint64(urlSpread/time.Second) - 5)
+	tokens := map[string]bool{}
+	for range 10 {
+		svc, err := d.Service(ctx, inst)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if svc.Credential == nil {
+			t.Fatal("no credential")
+		}
+		tokens[svc.Credential.Token] = true
+	}
+	if len(tokens) != 10 {
+		t.Fatalf("10 calls of Service gave %d tokens", len(tokens))
 	}
 }
 

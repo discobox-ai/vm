@@ -151,18 +151,39 @@ func (*Driver) Listen(context.Context, machine.Instance) (string, error) {
 	return fmt.Sprintf("tcp:0.0.0.0:%d", guest.ServicePort), nil
 }
 
-// urlLife is how long a service URL lasts. Its token is in the hostname,
+// urlLife is the longest a service URL lasts. Its token is in the hostname,
 // so it is in DNS queries and the TLS SNI in the clear, and Daytona revokes
 // no signed URL alone: the life is what bounds both (Daytona allows 7 days).
 // A holder renews before it ends, by asking Service again.
 const urlLife = time.Hour
 
+// urlSpread is how much under urlLife a service URL may last. Daytona makes
+// a signed URL's token from the sandbox, the port, and the second it
+// expires, whatever lifetime was asked: two asks that end on one second get
+// one token (Dec 24, 2026, vm#416).
+const urlSpread = 10 * time.Minute
+
+// nextURLLife is the lifetime to ask for the next URL, a whole number of
+// seconds in (urlLife-urlSpread, urlLife]. Each call asks a second more than
+// the one before, so calls one after another in one process end on different
+// seconds, until the lifetimes come round to the shortest. They can do that
+// between any two calls, since the count starts at random (New). Two calls
+// with that between them share a second only if they are as far apart in
+// time as their lifetimes differ, which calls made back to back are not.
+// The random start makes two processes rarely ask for the same second. It counts calls rather
+// than keeping the last expiry, which would set this host's clock against the
+// second boundaries of Daytona's.
+func (d *Driver) nextURLLife() time.Duration {
+	n := d.urls.Add(1) % uint64(urlSpread/time.Second)
+	return urlLife - urlSpread + time.Duration(n+1)*time.Second
+}
+
 // Service gives a signed preview URL of guest.ServicePort, whose token is
 // in its hostname, so its credential has no header, as the ingress URL. A VM
 // whose ingress URL is asked off has none, and no token is made for it.
 // There is no pool URL: Daytona gives sandboxes no path to each other. The
-// URL is for that port alone, lasts urlLife, is new at each call, never kept
-// and never put in the guest.
+// URL is for that port alone, lasts nextURLLife, is new at each call (as
+// nearly as nextURLLife says), never kept and never put in the guest.
 func (d *Driver) Service(ctx context.Context, inst machine.Instance) (machine.Service, error) {
 	sb, err := d.sandboxOf(ctx, inst)
 	if err != nil {
@@ -171,7 +192,7 @@ func (d *Driver) Service(ctx context.Context, inst machine.Instance) (machine.Se
 	if sb.Labels[labelIngress] == "off" {
 		return machine.Service{}, nil
 	}
-	pv, err := d.api.signedPreviewURL(ctx, sb.ID, guest.ServicePort, urlLife)
+	pv, err := d.api.signedPreviewURL(ctx, sb.ID, guest.ServicePort, d.nextURLLife())
 	if err != nil {
 		return machine.Service{}, fmt.Errorf("daytona: %s's service: %w", inst.Name, err)
 	}
