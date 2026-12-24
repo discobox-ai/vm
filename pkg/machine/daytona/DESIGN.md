@@ -240,15 +240,22 @@ driver was rewritten on it, along archil's lines.
   minutes. It is the ingress URL, unless asked off (a label, since a preview
   URL has no such setting; ADR 26-12-10-803). There is no pool URL, since no
   VM is fenced to another.
-- **Each call asks its own lifetime** (`nextURLLife`). Daytona makes the
-  token from the sandbox, the port, and the second the URL expires,
-  whatever lifetime was asked: 3600 s and 3595 s ending on one second got
-  one token (Dec 24, 2026). Each call asks a second longer than the one
-  before, so calls made back to back in one process share no token. The
-  lifetimes come round from the longest to the shortest once in 600 calls,
-  at a random point in the count, and two calls with that between them share
-  a token if they are as many seconds apart as their lifetimes differ. Two
-  processes' calls share one about one time in 600.
+- **One driver never gives two URLs one token.** Daytona makes the token
+  from the sandbox, the port, and the second the URL expires, whatever
+  lifetime was asked: 3600 s and 3595 s ending on one second got one token
+  (Dec 24, 2026). The driver remembers the expiry seconds Daytona answered
+  for each sandbox, never a token or a URL, and asks again when an answer
+  repeats one with a random lifetime, up to 10 tries, then fails as
+  `ErrUnavailable`. A VM has 600 or so seconds to give at any moment, so
+  past a few hundred URLs for one VM within ten minutes a call can fail,
+  and more than one a second cannot be sustained. It forgets a
+  second once no later answer can reach it, judged by the latest expiry
+  Daytona gave, not the host's clock (`signURL`, `claim`).
+- **Each call asks its own lifetime** (`nextURLLife`): 7 s more than the one
+  before, from a random start, so a repeat is rare and two processes rarely
+  ask for one second. Two drivers, in one process or two, don't know each
+  other's seconds and can still be given one token, about one time in 600
+  for two calls.
 
 ## Pool resources
 

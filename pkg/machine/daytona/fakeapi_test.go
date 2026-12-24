@@ -51,9 +51,14 @@ type fakeAPI struct {
 	procs     map[string]*fakeProc
 	images    []*fakeImage
 	tokens    []*fakeToken
-	seq       int
-	pageSize  int
-	lag       time.Duration
+	// urlAsks counts the signed URLs asked for. The next pinned of them
+	// expire at pinnedExpiry, whatever they ask.
+	urlAsks      int
+	pinned       int
+	pinnedExpiry time.Time
+	seq          int
+	pageSize     int
+	lag          time.Duration
 	// stdinCalls counts the calls that carried stdin.
 	stdinCalls int
 	// breakStreams cuts each process's first output stream after its first
@@ -1045,6 +1050,11 @@ func (f *fakeAPI) signedPreviewURL(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	expires := time.Now().Add(time.Duration(req.Expires) * time.Second).Truncate(time.Second)
+	f.urlAsks++
+	if f.pinned > 0 {
+		f.pinned--
+		expires = f.pinnedExpiry
+	}
 	i := slices.IndexFunc(f.tokens, func(t *fakeToken) bool {
 		return t.sandbox == s.id && t.port == uint32(port) && t.expires.Equal(expires)
 	})
