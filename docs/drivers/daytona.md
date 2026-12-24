@@ -62,8 +62,11 @@ the key.
 Daytona pauses a running VM after 24 h, its plan's longest timeout; `start`
 resumes it. `--egress-to` is refused: a VM's URL changes each time it is
 asked for, so Daytona's network policy has no lasting host to allow. A VM's service is reached at a signed preview URL, which `url` gives: the URL
-itself holds the token and is the secret, in its hostname, and lasts 50 to 60
-minutes.
+itself holds the token and is the secret, in its hostname, and lasts an hour.
+A program that holds one driver gets a URL a little shorter, never under 50
+minutes, where two of its calls for a VM would get the same one. Separate
+drivers, as two `disco-vm url` commands are, get the same URL when they ask
+within one second.
 No one URL can be revoked.
 
 A test points the driver at another API with the configuration's `baseUrl`

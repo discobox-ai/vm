@@ -24,12 +24,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math/rand/v2"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/discobox-ai/vm/internal/fsutil"
@@ -67,12 +65,12 @@ type Driver struct {
 	base string
 	// poll is pollEvery, shorter in a test.
 	poll time.Duration
-	// urls counts the service URLs asked for (nextURLLife).
-	urls atomic.Uint64
-	// mu guards given, the expiry seconds of the service URLs given out, and
-	// latest, the latest of them (claim).
+	// mu guards given, the expiry seconds of the service URLs given out;
+	// latest, the latest of them (claim); and aimed, the seconds calls under
+	// way are asking for (aim).
 	mu     sync.Mutex
 	given  map[urlSecond]struct{}
+	aimed  map[urlSecond]struct{}
 	latest int64
 }
 
@@ -95,9 +93,7 @@ func New(cfg machine.Config) (*Driver, error) {
 	if pool == "" {
 		pool = machine.DefaultPool
 	}
-	d := &Driver{api: newAPI(conf, cfg.Keys, cfg.HTTPTransport()), pool: pool, region: conf.Region, base: cfg.Base, poll: pollEvery}
-	d.urls.Store(rand.Uint64N(uint64(urlSpread / time.Second))) //nolint:gosec // spreads expiry seconds apart; Daytona, not this, makes the token
-	return d, nil
+	return &Driver{api: newAPI(conf, cfg.Keys, cfg.HTTPTransport()), pool: pool, region: conf.Region, base: cfg.Base, poll: pollEvery}, nil
 }
 
 func (*Driver) Name() string { return "daytona" }

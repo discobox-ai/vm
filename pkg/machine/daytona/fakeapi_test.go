@@ -53,8 +53,10 @@ type fakeAPI struct {
 	tokens    []*fakeToken
 	// urlAsks counts the signed URLs asked for. The next pinned of them
 	// expire at pinnedExpiry, whatever they ask.
-	urlAsks      int
-	pinned       int
+	urlAsks int
+	pinned  int
+	// urlDelay is how long a signed URL's answer takes.
+	urlDelay     time.Duration
 	pinnedExpiry time.Time
 	seq          int
 	pageSize     int
@@ -1039,6 +1041,10 @@ func (f *fakeAPI) signedPreviewURL(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "BAD_REQUEST", "expires_in_seconds out of range")
 		return
 	}
+	f.mu.Lock()
+	delay := f.urlDelay
+	f.mu.Unlock()
+	time.Sleep(delay)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	s := f.sandbox(w, r)
