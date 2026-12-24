@@ -62,7 +62,8 @@ the key.
 Daytona pauses a running VM after 24 h, its plan's longest timeout; `start`
 resumes it. `--egress-to` is refused: a VM's URL changes each time it is
 asked for, so Daytona's network policy has no lasting host to allow. A VM's service is reached at a signed preview URL, which `url` gives: the URL
-itself holds the token and is the secret, in its hostname, and lasts an hour.
+itself holds the token and is the secret, in its hostname, and lasts 50 to 60
+minutes.
 No one URL can be revoked.
 
 A test points the driver at another API with the configuration's `baseUrl`
