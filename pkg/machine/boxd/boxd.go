@@ -424,10 +424,12 @@ func (d *Driver) Create(ctx context.Context, spec machine.InstanceSpec) (machine
 	case restore:
 		err = fresh.step(ctx, func() error { return unfence(ctx, api, vm) })
 	}
-	if isolated {
+	if isolated && !noToken(err) {
 		// A bare driver's every promise rests on boxd having isolated the
 		// machine. One it did not is also why a fence does not read back, so
-		// that refusal answers before the fence's error.
+		// that refusal answers before the fence's error. After a call that had
+		// no token this one would wait for a token too, while the machine runs
+		// unfenced, so the create is undone at once.
 		bare := fresh.step(ctx, func() error { return checkIsolated(ctx, api, vm, name) })
 		if err == nil || errors.Is(bare, machine.ErrUnsupported) {
 			err = bare

@@ -129,3 +129,8 @@
   through `Config.From` made an isolated target twice: first from the wrong
   driver, then from a committed VM that was isolated, which boxd restores
   as isolated under any driver.
+- **Between a machine's create and its fence, wait for a token once at most.**
+  A new machine runs unfenced until `fence` or `unfence` is answered, and any
+  call may wait 90 seconds for a token. When one of the two fails for want of a
+  token (`noToken`), remove the machine before any call that could wait again.
+  The isolation check once ran in between and doubled the time.

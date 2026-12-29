@@ -596,10 +596,12 @@ func TestACreateSentAgainIsCheckedForTheNewKind(t *testing.T) {
 		keys := machine.StaticKey(member)
 		// The target is on its network already, so a fenced create only
 		// reads it.
-		for _, made := range []machine.InstanceSpec{{Name: "target"}, {Name: "other", Egress: &machine.EgressTo{Instance: "target"}}} {
-			if _, err := fakeKeyed(t, fake, machine.DefaultPool, keys).Create(t.Context(), made); err != nil {
-				t.Fatal(err)
-			}
+		d := fakeKeyed(t, fake, machine.DefaultPool, keys)
+		if _, err := holdsAccount(d).Create(t.Context(), machine.InstanceSpec{Name: "target"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := d.Create(t.Context(), machine.InstanceSpec{Name: "other", Egress: &machine.EgressTo{Instance: "target"}}); err != nil {
+			t.Fatal(err)
 		}
 		// An org key takes the member key's place, and boxd refuses the
 		// saved token, once the member key's create has been allowed.
@@ -626,6 +628,66 @@ func TestACreateSentAgainIsCheckedForTheNewKind(t *testing.T) {
 		}
 		if all, _ := sharedMachines(fake); all != 2 {
 			t.Errorf("%s: %d machines, want the first two alone", name, all)
+		}
+	}
+}
+
+// TestACreateWithNoTokenForItsFenceIsUndoneAtOnce: a machine whose fence, or
+// whose restore's networks, could not be set for want of a token runs
+// unfenced, so nothing waits for a token again before it is removed.
+func TestACreateWithNoTokenForItsFenceIsUndoneAtOnce(t *testing.T) {
+	was := tokenWait
+	tokenWait = 3 * time.Second
+	t.Cleanup(func() { tokenWait = was })
+	for _, restored := range []bool{false, true} {
+		var limited atomic.Bool
+		fake, keys, exchanges := keyedFake(t, func() string {
+			if limited.Load() {
+				return "2"
+			}
+			return ""
+		})
+		first := fakeKeyed(t, fake, machine.DefaultPool, keys)
+		spec := machine.InstanceSpec{Name: "dev"}
+		left := 0
+		if restored {
+			base, err := commitFresh(t.Context(), first, "base")
+			if err != nil {
+				t.Fatal(err)
+			}
+			spec.From = &base
+		} else {
+			fencedTarget(t, first)
+			spec.Egress = &machine.EgressTo{Instance: "target"}
+			left = 1
+		}
+		key, err := keys(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Another key takes the key's place once boxd has made the machine,
+		// and every exchange of it is refused for the rate limit.
+		var before atomic.Int64
+		replaced := func(context.Context) (machine.Key, error) {
+			if all, _ := sharedMachines(fake); all == left {
+				return key, nil
+			}
+			if limited.CompareAndSwap(false, true) {
+				before.Store(exchanges.Load())
+			}
+			return machine.Key{ID: "next", Secret: "bxd_next"}, nil
+		}
+		_, err = fakeKeyed(t, fake, machine.DefaultPool, replaced).Create(t.Context(), spec)
+		if !errors.Is(err, errRateLimited) {
+			t.Errorf("restored %v: %v, want the rate limit", restored, err)
+		}
+		// One wait exchanges the key, sleeps for the 429's 2 s, and exchanges
+		// it once more, with no time left for a third.
+		if n := exchanges.Load() - before.Load(); n != 2 {
+			t.Errorf("restored %v: %d exchanges after the machine was made, want the 2 of one wait", restored, n)
+		}
+		if all, _ := sharedMachines(fake); all != left {
+			t.Errorf("restored %v: %d machines left, want %d", restored, all, left)
 		}
 	}
 }

@@ -236,7 +236,7 @@ func (c *client) authOptions() []grpc.DialOption {
 			started := time.Now()
 			cred, pinned, err := c.authorize(ctx, tokenWait)
 			if err != nil {
-				return err
+				return unsentError{err}
 			}
 			// What the first wait left is all the second has.
 			left := tokenWait - time.Since(started)
@@ -245,7 +245,7 @@ func (c *client) authOptions() []grpc.DialOption {
 				return err
 			}
 			if cred, err = c.credential(ctx, left); err != nil {
-				return err
+				return unsentError{err}
 			}
 			return c.refused(cred, invoker(cred.on(ctx), method, req, reply, cc, opts...))
 		}),
@@ -261,6 +261,19 @@ func (c *client) authOptions() []grpc.DialOption {
 			return &refusedStream{ClientStream: stream, c: c, cred: cred}, nil
 		}),
 	}
+}
+
+// unsentError is why the driver had no token to make a unary call with. It
+// may have waited tokenWait for one, and the next call may wait as long.
+type unsentError struct{ error }
+
+func (e unsentError) Unwrap() error { return e.error }
+
+// noToken reports whether err is a call's that had no token boxd takes: none
+// could be had, or boxd refused it.
+func noToken(err error) bool {
+	_, unsent := errors.AsType[unsentError](err)
+	return unsent || errors.Is(err, machine.ErrUnauthorized)
 }
 
 // credential is what a call is made with, and where it came from.

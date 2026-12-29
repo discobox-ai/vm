@@ -181,6 +181,17 @@ names of its machines and snapshots (the root
   its JWT before its minute starts, so a rate limit does not use up the time
   to destroy a machine. A machine destroyed with the JWT that made it waits
   for no other JWT, unless boxd refuses that one.
+- **The caller's `TokenCache` decides where a saved JWT is kept**, and gives
+  one caller at a time the entry's lock. The driver decides what an entry
+  holds, when it is renewed, and how long a call waits. `Load` and `Update`
+  never wait and never fail: a cache that can't use its place keeps entries in
+  memory. The key is never given to the cache, and a `SavedToken` prints,
+  formats, and logs without its token. A nil `Config.Tokens` is
+  `NewMemoryTokens`, so an embedder writes no token to disk unless it asks to.
+  The command line passes `internal/tokenfile`, a directory of files. Each file
+  is checked when it is opened, not by its path: this user must own it, and no
+  other user may be able to open it. A directory or file that fails the check
+  ends the use of files for that command, with one warning.
 - **A saved JWT that boxd refuses is replaced within a unary call**, which is
   made once more: boxd did not authenticate the first, so it did not run it.
   A call pinned to the credential whose kind was read is not made again,
@@ -290,9 +301,11 @@ names of its machines and snapshots (the root
     `CreateVmFromSnapshot` answers. A restore takes no networks, so
     `SetVmNetworks` follows it. All three are read back from `GetVm`, and a
     machine that reports anything else is destroyed. An open restore's first
-    call is `unfence`. The isolation is checked after these calls, so the
-    check does not hold them up. Start puts a target made
-    again under its name on the network.
+    call is `unfence`. The isolation is checked after these calls, so the check
+    does not hold them up. After a call that had no token the isolation is
+    not checked, because the check would wait for a token again while the
+    machine runs unfenced. The machine is destroyed at once instead. Start
+    puts a target made again under its name on the network.
   - **What boxd was seen to hold** (`TestTheFenceOnBoxd`, 2026-12-22, fra and
     nyc, before and after a stop and a start). No resolver gives a fenced
     machine an outside name. boxd's own refuses the query (`REFUSED`) in under
