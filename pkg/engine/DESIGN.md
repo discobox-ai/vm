@@ -20,7 +20,7 @@ and so is one `Stop` resumed, or the error says it may still be running;
 or unknown where the provider could not be asked. `Engine.ListedState` is for
 showing and polling what `Engine.List` returned: it takes the state the list
 read, and asks `State` only where the list read none
-([pkg/machine](../machine/DESIGN.md#a-list-reports-states)). Who holds the VM is the
+([Instance.State](../machine/machine.go)). Who holds the VM is the
 driver's business:
 
 - **boxd and docker:** the service (boxd's API, the Docker daemon) owns the
