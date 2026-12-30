@@ -155,6 +155,10 @@ jobs:
       - uses: ./.github/actions/task
         with:
           target: check:go
+      # vz's cgo files compile only here, so no other job vets them.
+      - uses: ./.github/actions/task
+        with:
+          target: check:vet
       - uses: ./.github/actions/task
         with:
           target: test

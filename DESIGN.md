@@ -199,9 +199,10 @@ for it), and `TestTaskfileDownloadsFirst` fails a target that runs Go
 without it. The tool imports only the standard library, so `go run` builds
 it with no module to fetch. `push:agent` builds each commit it releases
 from a worktree of that commit, whose go.mod can differ, so it runs the
-tool there too, with `-dir`. Two fetches stay unretried: task's own build,
-by `go tool task` in the repostd-managed CI action, before any target
-runs, and what `go mod tidy` fetches beyond go.mod.
+tool there too, with `-dir`. Three fetches stay unretried: task's own
+build, by `go tool task` in the repostd-managed CI action, before any target
+runs; what `go mod tidy` fetches beyond go.mod; and actionlint, which
+`check:actions` runs by version because it cannot share go.mod.
 
 ## CI's prebuilt krun kernel and runtime
 

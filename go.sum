@@ -319,8 +319,8 @@ github.com/davecgh/go-spew v1.1.2-0.20180830191138-d8f796af33cc h1:U9qPSI2PIWSS1
 github.com/davecgh/go-spew v1.1.2-0.20180830191138-d8f796af33cc/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
 github.com/denis-tingaikin/go-header v0.5.0 h1:SRdnP5ZKvcO9KKRP1KJrhFR3RrlGuD+42t4429eC9k8=
 github.com/denis-tingaikin/go-header v0.5.0/go.mod h1:mMenU5bWrok6Wl2UsZjy+1okegmwQ3UgWl4V1D8gjlY=
-github.com/discobox-ai/repostd v0.0.0-20261103045855-03b594feef8f h1:TIwjHZw2cDqcFJ3pQJHTcoYbjPdVxHphDpkLFKiy5PM=
-github.com/discobox-ai/repostd v0.0.0-20261103045855-03b594feef8f/go.mod h1:/h5M3yCKgTBGcB05BG+aJoKX3SvUDyfYZ/6V28E/Vgo=
+github.com/discobox-ai/repostd v0.0.0-20261230185800-e0e7003ea274 h1:nyVsr2HNY1P1kjTM2zLxHjaCUBVoAIdwMZpmjt+kSZo=
+github.com/discobox-ai/repostd v0.0.0-20261230185800-e0e7003ea274/go.mod h1:0gf+pYf0MV5eQIiu0bMLxkZpjgnSzVAzIyKyKQ4LBTE=
 github.com/discobox-ai/vz/v3 v3.7.2-0.20260922054351-c8cee82c6395 h1:V89HfWnhexidYsgHFgS12POHuRVGPqLD6dz/V5OrFtw=
 github.com/discobox-ai/vz/v3 v3.7.2-0.20260922054351-c8cee82c6395/go.mod h1:1LsW0jqW0r0cQ+IeR4hHbjdqOtSidNCVMWhStMHGho8=
 github.com/discobox-ai/watchnbuild v0.1.1-0.20261025003757-d5a5be30398e h1:K5+Hk77oPvOXlQqdeoZZHFQRQOOwN9JdtAWB1QDG8Mk=

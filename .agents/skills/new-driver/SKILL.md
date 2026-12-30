@@ -248,13 +248,13 @@ Check: the fake reproduces every surprise from step 2.
 
 Then register it everywhere in [registration.md](registration.md).
 
-Check: `go build ./...` and `go tool task check` (vet on every OS,
-golangci-lint, repocheck, and two tools outside `go tool` it needs
-installed: `shellcheck` for `check:shell` and `actionlint` for
-`check:actions`). `check` and `ci` stop at the first tool that's missing,
-before the tests: without those two, run the rest by name
-(`go tool task verify check:vet check:go check:repo check:ubuntu test`),
-and say in the PR which checks didn't run.
+Check: `go build ./...` and `go tool task check` (vet and repovet on
+every OS, golangci-lint, repocheck, actionlint, and `shellcheck` for
+`check:shell`, the one tool it needs installed). `check` and `ci` stop at
+the first tool that's missing, before the tests: without `shellcheck`, run
+the rest by name (`go tool task verify check:vet check:go check:repo
+check:actions check:ubuntu test`), and say in the PR that `check:shell`
+didn't run.
 
 ## 5. Run the harness offline
 

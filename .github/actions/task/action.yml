@@ -1,9 +1,10 @@
 # Managed by repostd (go tool repocheck sync).
 #
-# The whole GitHub Actions layer: install Nix, choose Go's build cache, run
-# one Taskfile target in the flake's devShell. What a target does lives in
-# Taskfile.yml and runs the same way in a terminal. Jobs run actions/checkout
-# first, because a local action resolves only once the repo is on disk.
+# The whole GitHub Actions layer: install Nix, turn Depot's Go cache on or
+# off, run one Taskfile target in the flake's devShell. What a target does
+# lives in Taskfile.yml and runs the same way in a terminal. Jobs run
+# actions/checkout first, because a local action resolves only once the repo
+# is on disk.
 #
 # Nothing is cached with actions/cache (repostd ci.no-actions-cache). Go's
 # build and test cache is Depot Cache, fetched per object through the
@@ -40,7 +41,7 @@ runs:
     # trigger added later) turns it off for the rest of the job and builds
     # from cold local caches. GITHUB_ENV reaches only later steps, so a job
     # runs nothing before this action (repostd ci.shared-cache).
-    - name: Choose the Go build cache
+    - name: "Depot Go cache: on or off"
       shell: bash
       env:
         SHARED: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/')) }}
