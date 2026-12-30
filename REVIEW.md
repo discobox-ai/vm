@@ -83,6 +83,10 @@
   only on a Mac, so neither Linux nor `GOOS=windows` vet sees a caller or a
   literal left behind there. (Commit 335ed4b; ADR 26-11-03-606, where
   `vz_test.go` kept a field's old type.)
+- **A new or updated analyzer needs a pass over `pkg/machine/vz`'s cgo files
+  too.** `check:vet` on Linux passes without reading them. Only a Mac, or
+  CI's `macos` job, reports what is in them. (Issue #449, where repovet's
+  finding in `leaseFor` was missed on Linux.)
 - **A field removed from a struct that is read from a file and written back
   stays, as `json.RawMessage`.** vz's `vz.json` and hcs's `state.json` are
   read into a struct and rewritten whole, so a field that is no longer

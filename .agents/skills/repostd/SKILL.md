@@ -133,8 +133,10 @@ inside a git repository, `$RC` says so; stop and tell the user.
 - *(Go)* Use one Go module. `go.work` needs a waiver, and every task then
   covers every module. `layout.go-work`
 - `pkg/` holds only packages other programs import. Default to `internal/`.
-- Generic helpers useful beyond one repo belong in
-  `github.com/discobox-ai/x`.
+- *(Go)* Look in `github.com/discobox-ai/x` before writing a generic
+  helper. Code moves there only once a second repo needs it now, whole
+  with its tests; until then it stays in `internal/`. The `AGENTS.md`
+  Shared Libraries section says so in a block repostd owns. `managed.files`
 - Generated code is committed as `*_gen.go` or under `gen/`, and is produced
   by `//go:generate` directives that `task generate` runs.
 - No Makefile. *(Go)* No `tools.go`, no goreleaser. `layout.no-makefile`,
@@ -146,7 +148,10 @@ inside a git repository, `$RC` says so; stop and tell the user.
   wherever either exists. `docs.agents-symlink`
 - The root `AGENTS.md` has these `##` sections: Project Structure, Shared
   Libraries, Commands, Implementation Quality, Package Design Docs,
-  Architecture Decision Records. `docs.agents-sections`
+  Architecture Decision Records. `docs.agents-sections` *(Go)* Shared
+  Libraries starts with the `repostd:shared-libraries` block, which
+  `repocheck sync` writes and keeps current; the repo's own notes go after
+  it. `managed.files`
 - Required files: `README.md` (user-facing), `DESIGN.md`, `LICENSE`
   (Apache-2.0), `NOTICE` and `SECURITY.md`. A design doc is always named
   `DESIGN.md`: move a `docs/design.md` to the root rather than keeping two.
@@ -228,8 +233,12 @@ inside a git repository, `$RC` says so; stop and tell the user.
 - The sections are `## Context`, `## Decision`, `## Alternatives rejected`
   and `## Consequences`, plus `## Deferred` when something was deferred.
   `adr.format` checks the filename, header and sections.
-- `docs/adr/README.md` holds the index between
-  `<!-- repostd:adr-index -->` markers. `repocheck sync` generates it.
+- The ADR index is never a file: `repocheck adr` prints it (ID, title,
+  status) from the ADRs, and `repocheck adr -status proposed` only those
+  whose status starts so. `docs/adr/README.md` holds no index table and no
+  list of ADRs, so an ADR's pull request adds only its own file and never
+  conflicts with another's. `repocheck sync` replaces an index a README
+  still holds between `repostd:adr-index` markers with a note saying so.
   `adr.files`, `adr.index`
 - Write an ADR only when a plausible alternative was rejected for a
   non-obvious reason, or something was deferred with a condition for
@@ -268,12 +277,17 @@ inside a git repository, `$RC` says so; stop and tell the user.
 
 - `flake.nix`, `flake.lock` and `.envrc` (`use flake`) are required. The
   flake's default devShell provides Go and every non-Go tool CI uses:
-  shellcheck, actionlint, node, and so on. CI gets its environment only from
+  shellcheck, node, and so on. CI gets its environment only from
   the flake. `env.flake`, `env.envrc`
-- Go-program tools are pinned by `tool` directives in `go.mod` and never also
-  in the flake, because two pins drift. The minimum set is task,
-  golangci-lint, repocheck and watchnbuild. `env.go-tools`,
-  `env.flake-go-tools`
+- Go-program tools are pinned by `tool` directives in `go.mod` and never in
+  the flake, because two pins drift and a hook or service runs outside the
+  devShell. The minimum set is task, golangci-lint, repocheck, repovet
+  and watchnbuild. `env.go-tools`, `env.flake-go-tools`
+- actionlint is a Go program that cannot share `go.mod` with golangci-lint
+  (they need incompatible `go.yaml.in/yaml/v4` versions), so `check:actions`
+  runs it as `go run github.com/rhysd/actionlint/cmd/actionlint@v<version>`,
+  a version Renovate updates. It becomes a `tool` directive once actionlint
+  builds against the yaml golangci-lint uses.
 - Always run task as `go tool task`. `Taskfile.yml` defines these targets
   (`env.taskfile-targets`):
 
@@ -283,7 +297,7 @@ inside a git repository, `$RC` says so; stop and tell the user.
   | `run` | Runs the program, where there is one. |
   | `dev` | Rebuilds on every change through watchnbuild, and restarts the program where there is one to run. `env.dev-watch` |
   | `test` | `go test -race`. `env.test-race` |
-  | `check` | golangci-lint, `repocheck`, shellcheck, actionlint. |
+  | `check` | golangci-lint, repovet, `repocheck`, shellcheck, actionlint. |
   | `fmt`, `tidy`, `generate` | Format, tidy go.mod, regenerate code. |
   | `verify` | fmt, tidy, generate and `repocheck sync` leave the tree unchanged. |
   | `ci` | `verify` + `check` + `test`. |
@@ -372,6 +386,16 @@ library or CLI repo has no server and skips it.
   remaining block. `managed.files`
 - It bans testify with depguard, and `nolintlint` requires every `nolint` to
   be specific and explained.
+- repovet runs the analyzers an editor's gopls reports by default and
+  golangci-lint cannot run (`fmtappendf`, `scannererr`, `sqlrowserr`), so
+  CI fails where the editor warns. `check` builds it with `go build -o
+  build/tools/{{.VET_BIN}} github.com/discobox-ai/repostd/cmd/repovet` in a
+  task it depends on, and runs `go vet -vettool=build/tools/{{.VET_BIN}}
+  ./...`. Never `go tool -n repovet`: under a `GOCACHEPROG` (CI's shared
+  cache) it prints a temporary path that is gone before go vet runs. It
+  skips generated files as `generated: lax` does,
+  and reads no `nolint` or `exclusion-paths`: fix what it reports.
+  `env.taskfile-targets`
 - *(node)* `oxlint.repostd.json` and `oxfmt.config.ts` are managed the
   same way, and both follow Remix 3's own configs. oxlint runs only the
   rules the standard names (type-only imports and exports, `.ts` import
@@ -436,8 +460,14 @@ library or CLI repo has no server and skips it.
   `ci.checkout-credentials`
 - Keep Windows CI where the repo ships for Windows.
 - `renovate.json` extends `github>discobox-ai/repostd`, which covers gomod
-  (including `tool` directives), npm, action digests and `flake.lock`.
+  (including `tool` directives), npm, action digests, `flake.lock`,
+  `go run <module>@v<version>` in `Taskfile.yml`, and a node repo's
+  pinned `./.github/actions/repocheck` version in `.github/workflows/*.yml`.
   `ci.renovate`
+- In CI (`CI` set, or `repocheck -check-latest`), `repocheck` checks the
+  repo's pinned `repostd` version against `github.com/discobox-ai/repostd@main`
+  and fails when it is behind, so repos cannot silently drift from the
+  standard. `managed.repostd-latest`
 
 ## 9. Release
 

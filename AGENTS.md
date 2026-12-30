@@ -72,9 +72,19 @@ share, their configuration, keys, and runs against the real provider, is in
 
 ## Shared Libraries
 
-Reuse `github.com/discobox-ai/x` packages when applicable instead of writing
-local equivalents (`go get github.com/discobox-ai/x@main`). If a generic
-helper would be useful beyond disco-vm, it belongs in `x`, not here.
+<!-- repostd:shared-libraries -->
+Look in [`github.com/discobox-ai/x`](https://github.com/discobox-ai/x)
+before writing a generic helper: file locks, durable writes, front matter,
+git, server configuration, server-sent events, IDs and more are there
+already. Its README lists every package in a line; `go doc
+github.com/discobox-ai/x/<pkg>` shows one. Take it with `go get
+github.com/discobox-ai/x@main`.
+
+Code moves into `x` only once it is shared in fact: a second repository
+needs it now, not someday. Until then it stays in this repository's
+`internal/`. When it moves, it moves whole, with its tests, and every
+repository that had a copy switches to it.
+<!-- /repostd:shared-libraries -->
 
 ## Git Workflow
 
@@ -93,7 +103,7 @@ go tool task build      # compile into build/, static off macOS, signed on macOS
 go tool task install    # go install, static off macOS
 go tool task dev        # rebuild build/disco-vm on every change (watchnbuild)
 go tool task test       # run tests (-race)
-go tool task check      # vet (every OS), golangci-lint, repocheck, shellcheck, actionlint
+go tool task check      # vet and repovet (every OS), golangci-lint, repocheck, shellcheck, actionlint
 go tool task generate   # regenerate generated files
 go tool task verify     # fmt, go.mod, generated and managed files are current
 go tool task ci         # everything CI runs: verify, check, test

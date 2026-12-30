@@ -11,6 +11,7 @@ vars:
   ENTITLEMENTS: cmd/disco-vm/disco-vm.entitlements
   PACKAGES: ./...
   LINT_BIN: golangci-lint{{.EXE}}
+  VET_BIN: repovet{{.EXE}}
   # The race detector needs cgo, which the Windows runner does not provide.
   RACE: '{{if ne OS "windows"}}-race{{end}}'
   # vz is cgo, so darwin lints only on a Mac: cross-linting it elsewhere sees
@@ -749,7 +750,7 @@ tasks:
       - caffeinate -d go test -timeout 4h -v ./internal/e2e
 
   # Every module go.mod requires, the tools' too, fetched before anything
-  # builds, so a CI job, which starts with no modules, fetches none
+  # builds, so a CI job, which starts with no modules, fetches none of them
   # unretried: the module proxy resetting a stream mid-download (vm#361) is
   # retried with a backoff, and a checksum mismatch or a missing version
   # fails at once. Every target whose own commands run Go (but `go tool
@@ -772,6 +773,18 @@ tasks:
       - mkdir -p build/tools
       - go build -o build/tools/{{.LINT_BIN}} github.com/golangci/golangci-lint/v2/cmd/golangci-lint
 
+  build:vet-tool:
+    desc: Build the repovet binary check:vet runs
+    # Not `go tool -n repovet`: with GOCACHEPROG set (Depot's CI runners),
+    # go does not cache the executable and prints a path in its temporary
+    # work directory, which is gone before go vet runs.
+    run: once
+    deps:
+      - mod:download
+    cmds:
+      - mkdir -p build/tools
+      - go build -o build/tools/{{.VET_BIN}} github.com/discobox-ai/repostd/cmd/repovet
+
   check:
     desc: Run static checks
     cmds:
@@ -783,12 +796,17 @@ tasks:
       - task: check:ubuntu
 
   check:vet:
-    desc: Run go vet for every OS disco-vm ships on
+    desc: Run go vet and repovet for every OS disco-vm ships on
+    # Both: repovet runs only the analyzers gopls reports and golangci-lint
+    # cannot run, none of go vet's own.
     deps:
       - mod:download
+      - build:vet-tool
     cmds:
       - for: [linux, darwin, windows]
         cmd: GOOS={{.ITEM}} go vet {{.PACKAGES}}
+      - for: [linux, darwin, windows]
+        cmd: GOOS={{.ITEM}} go vet -vettool=build/tools/{{.VET_BIN}} {{.PACKAGES}}
 
   check:go:
     desc: Run golangci-lint for linux, windows, and darwin on a Mac
@@ -813,8 +831,13 @@ tasks:
 
   check:actions:
     desc: Run actionlint on the workflows
+    # Run by version, not as a go.mod tool: it needs a yaml module version
+    # golangci-lint cannot build with. So mod:download does not fetch it, and
+    # its own download is not retried.
+    deps:
+      - mod:download
     cmds:
-      - actionlint
+      - go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
 
   # The one Ubuntu pin (the root DESIGN.md, Ubuntu): UBUNTU_IMAGE named once,
   # every Dockerfile building on it, an earlier stage, or scratch, every stage
@@ -859,7 +882,7 @@ tasks:
       - go generate {{.PACKAGES}}
 
   sync:
-    desc: Rewrite repostd-managed files and the ADR index
+    desc: Rewrite repostd-managed files and symlinks
     deps:
       - mod:download
     cmds:

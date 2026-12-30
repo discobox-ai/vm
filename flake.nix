@@ -28,7 +28,6 @@
               pkgs.go
               pkgs.git
               pkgs.shellcheck
-              pkgs.actionlint
             ];
             # go.mod's go directive picks the toolchain; nixpkgs' go only
             # bootstraps it.
