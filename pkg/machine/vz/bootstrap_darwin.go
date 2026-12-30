@@ -163,7 +163,8 @@ func waitLease(ctx context.Context, mac string, stopped <-chan struct{}) (string
 const dhcpLeases = "/var/db/dhcpd_leases"
 
 // leaseFor reads the most recent lease for a MAC. bootpd writes MAC octets
-// without leading zeros ("b2:7:43:..."), so they are compared as numbers.
+// without leading zeros ("b2:7:43:..."), so they are compared as numbers. A
+// file it cannot read whole has no lease: a later one may be in the rest.
 func leaseFor(file string, mac net.HardwareAddr) string {
 	f, err := os.Open(file)
 	if err != nil {
@@ -191,6 +192,9 @@ func leaseFor(file string, mac net.HardwareAddr) string {
 		case strings.HasPrefix(line, "lease="):
 			lease, _ = strconv.ParseUint(strings.TrimPrefix(line, "lease="), 0, 64)
 		}
+	}
+	if scanner.Err() != nil {
+		return ""
 	}
 	return best
 }

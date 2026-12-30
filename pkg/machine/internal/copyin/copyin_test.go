@@ -7,7 +7,9 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/discobox-ai/vm/pkg/machine/internal/execcopy"
 )
@@ -79,5 +81,25 @@ func TestUnpackPlaysScript(t *testing.T) {
 		if got := fi.Mode().Perm(); got != want {
 			t.Errorf("%q is %v, want %v", p, got, want)
 		}
+	}
+}
+
+// TestOutReportsFailedRead checks that a stdin that fails is not taken for
+// one that ended: Out exits 2 with the error on stderr.
+func TestOutReportsFailedRead(t *testing.T) {
+	src := filepath.Join(t.TempDir(), "f")
+	if err := os.WriteFile(src, []byte("f"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	in := io.MultiReader(strings.NewReader("1\n"), iotest.ErrReader(io.ErrUnexpectedEOF))
+	if code := Out(src, in, &stdout, &stderr); code != 2 {
+		t.Errorf("a failed read exits %d, want 2", code)
+	}
+	if !strings.Contains(stderr.String(), io.ErrUnexpectedEOF.Error()) {
+		t.Errorf("stderr is %q, want the read's error", stderr.String())
+	}
+	if code := Out(src, strings.NewReader("1\n"), io.Discard, io.Discard); code != 0 {
+		t.Errorf("a stdin that ends exits %d, want 0", code)
 	}
 }

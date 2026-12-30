@@ -254,7 +254,7 @@ func fakeArchilServer(t *testing.T, start func(http.Handler) *httptest.Server) *
 			case "entered-dropped":
 				// The marker dropped: the output starts past it.
 				_ = c.Write(ctx, websocket.MessageBinary, frame(1, uint64(len(enteredMarker)), "out"))
-				_ = c.Write(ctx, websocket.MessageText, []byte(fmt.Sprintf(`{"type":"exit","status":"exited","exit_code":0,"cursor":%d}`, len(enteredMarker)+3)))
+				_ = c.Write(ctx, websocket.MessageText, fmt.Appendf(nil, `{"type":"exit","status":"exited","exit_code":0,"cursor":%d}`, len(enteredMarker)+3))
 				return
 			}
 			var in bytes.Buffer
@@ -560,13 +560,13 @@ func fakeCopy(t *testing.T, blob []byte, drop, tarring bool, killed *atomic.Bool
 					chunk := blob[pos:min(pos+count, len(blob))]
 					pos += len(chunk)
 					chunks++
-					send([]byte(fmt.Sprintf("%d\n", len(chunk))))
+					send(fmt.Appendf(nil, "%d\n", len(chunk)))
 					if drop && chunks == 2 {
 						cursor += 100
 					}
 					send(chunk)
 					if len(chunk) < count {
-						_ = c.Write(ctx, websocket.MessageText, []byte(fmt.Sprintf(`{"type":"exit","status":"exited","exit_code":0,"cursor":%d}`, cursor)))
+						_ = c.Write(ctx, websocket.MessageText, fmt.Appendf(nil, `{"type":"exit","status":"exited","exit_code":0,"cursor":%d}`, cursor))
 						return
 					}
 				}
