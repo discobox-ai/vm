@@ -101,9 +101,10 @@ func fileMode(m uint32) fs.FileMode {
 // Out does in Go what execcopy.CopyOutScript does for path: R once the path
 // is tarred, then a chunk for each count stdin asks for, after its size on a
 // line, a short one last. It returns the script's exit code, with its
-// error on stderr: 1 for a path that does not exist. The files are the host
-// user's, and the tar says they are root's, as a guest's tar run as root
-// does.
+// error on stderr: 1 for a path that does not exist. A stdin that fails is 2
+// here, so a test sees it, where the script takes it for the end and exits
+// 0. The files are the host user's, and the tar says they are root's, as a
+// guest's tar run as root does.
 func Out(path string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if _, err := os.Lstat(path); err != nil {
 		_, _ = io.WriteString(stderr, err.Error())
@@ -128,6 +129,10 @@ func Out(path string, stdin io.Reader, stdout, stderr io.Writer) int {
 		if len(chunk) < count {
 			return 0
 		}
+	}
+	if err := asks.Err(); err != nil {
+		_, _ = fmt.Fprintf(stderr, "reading a count: %v", err)
+		return 2
 	}
 	return 0
 }
