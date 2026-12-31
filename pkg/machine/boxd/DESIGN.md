@@ -31,6 +31,17 @@ machines and snapshots (the root
   tells one by its kind, the ready snapshot of its name whose ID is the
   VM's, and refuses to boot, start, serve, or commit it (`ErrCommitted`),
   or to restore from a machine. There is no install.
+- **Destroy returns once boxd no longer finds what it removed.** After
+  `DeleteSnapshot` or `DestroyVm` answers, Destroy reads `GetSnapshot` and
+  `ListSnapshots`, or `GetVm` and `ListVms`, every 250 ms. These are the
+  reads that `Instance` makes. Destroy compares IDs, so a new snapshot or
+  machine with the same name does not count as the removed one. If boxd
+  answers NotFound to the removal and a read still finds the ID, Destroy
+  asks for the removal again. After a minute, Destroy fails and names what
+  boxd still finds. Before it removes anything, Destroy looks in
+  `ListSnapshots` when `GetSnapshot` answers NotFound. A committed VM was
+  once found just after its Destroy (nyc, 2026-12-22, vm#409), and the cause
+  is not known.
 - **A fresh VM** is made with `CreateVm` from the driver's base
   (`machine.Config.Base`), or boxd's default image (`GetConfig`) when it has
   none; **a VM from a committed one** restores its snapshot by name
