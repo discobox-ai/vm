@@ -1,5 +1,12 @@
 # pkg/machine review notes
 
+- **A driver method never acts on the `State` of the `Instance` it is
+  given.** It was read when the list was, or not at all. Power operations ask
+  the provider.
+- **A list sets `State` only to what `State` would answer from that status.**
+  A sandbox still pending or starting, a stop under way, and a status the
+  driver does not know stay empty. A caller shows a listed state without
+  asking again, so a wrong one is never corrected.
 - **A driver method never acts on the `Egress` of the `Instance` it is
   given** (ADR 26-12-22-165): a caller may pass one from `Instances`, whose
   nil on a fenced VM would skip the fence's checks. boxd's boot reads the

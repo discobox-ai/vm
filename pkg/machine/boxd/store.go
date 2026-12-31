@@ -133,7 +133,31 @@ func (d *Driver) Instances(ctx context.Context) ([]machine.Instance, error) {
 	return out, err
 }
 
-// list is what Instances lists, with each machine's fence, for Instance.
+// listedSnapshot is a snapshot as a list has it: stopped, since no machine
+// runs it.
+func (d *Driver) listedSnapshot(snap *boxdapi.SnapshotInfo) machine.Instance {
+	inst := d.committed(snap)
+	inst.State = machine.StateStopped
+	return inst
+}
+
+// listedMachineState is the state a listing reports for a machine of a status: what
+// State answers for it, or none where the machine is stopping, or its status
+// is one the driver does not know.
+func listedMachineState(status string) machine.State {
+	switch {
+	case status == "running" || status == "starting":
+		return machine.StateRunning
+	case heldPaused(status):
+		return machine.StatePaused
+	case status == "stopped" || status == "failed":
+		return machine.StateStopped
+	}
+	return ""
+}
+
+// list is what Instances lists, with each machine's fence and state, for
+// Instance.
 func (d *Driver) list(ctx context.Context) ([]machine.Instance, error) {
 	api, err := d.api.API(ctx)
 	if err != nil {
@@ -163,17 +187,19 @@ func (d *Driver) list(ctx context.Context) ([]machine.Instance, error) {
 		}
 		switch snap.GetStatus() {
 		case "ready":
-			out = append(out, d.committed(snap))
+			out = append(out, d.listedSnapshot(snap))
 			committed[snap.GetName()] = true
 		case "failed":
 			if !machines[snap.GetName()] {
-				out = append(out, d.committed(snap))
+				out = append(out, d.listedSnapshot(snap))
 			}
 		}
 	}
 	for _, vm := range vms {
 		if !committed[vm.GetName()] {
-			out = append(out, d.instance(vm))
+			inst := d.instance(vm)
+			inst.State = listedMachineState(vm.GetStatus())
+			out = append(out, inst)
 		}
 	}
 	slices.SortFunc(out, func(a, b machine.Instance) int { return a.Created.Compare(b.Created) })
@@ -219,6 +245,8 @@ func (d *Driver) Instance(ctx context.Context, name string) (machine.Instance, e
 	}
 	for _, inst := range all {
 		if inst.Name == name {
+			// Only a list reports a state.
+			inst.State = ""
 			return inst, nil
 		}
 	}

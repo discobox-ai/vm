@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 
 	"github.com/discobox-ai/vm/pkg/machine"
@@ -98,5 +99,34 @@ func TestBootRefusesAPausedVMAndAStateItCannotRead(t *testing.T) {
 				t.Fatal("boot asked the server to start the VM")
 			}
 		})
+	}
+}
+
+// A listed state crosses, and one this client does not know is left out, so
+// the caller asks State.
+func TestListedStatesCross(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[{"name":"a","state":"running"},{"name":"b","state":"paused"},` +
+			`{"name":"c","state":"stopped"},{"name":"d","state":"frozen"},{"name":"e"}]`))
+	}))
+	defer srv.Close()
+	d := &Driver{http: &http.Client{Transport: &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			var dialer net.Dialer
+			return dialer.DialContext(ctx, "tcp", srv.Listener.Addr().String())
+		},
+	}}}
+	all, err := d.Instances(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []machine.State
+	for _, inst := range all {
+		got = append(got, inst.State)
+	}
+	want := []machine.State{machine.StateRunning, machine.StatePaused, machine.StateStopped, "", ""}
+	if !slices.Equal(got, want) {
+		t.Errorf("listed states %q, want %q", got, want)
 	}
 }

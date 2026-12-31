@@ -114,7 +114,9 @@ why (vz and hcs: nothing outside the framework reads it back yet).
 (Archil at a sandbox's session limit; discobox ADR 26-11-16-619 §5). It is
 required of every driver, and one whose provider pauses nothing reads only
 running and stopped. Reading it wakes nothing, so a listing of every VM
-(`Engine.State`, `ps`) leaves a paused one paused. `Start` resumes a paused
+(`Engine.ListedState`, `ps`) leaves a paused one paused. A list carries states
+where the provider's list has them (`Instance.State` in [machine.go](machine.go)
+says when a caller may use one). `Start` resumes a paused
 machine, booting nothing, and nothing else does: no guest operation, no
 attach, no listing (discobox-ai/vm ADR 26-11-21-438 §5). `Attach` and `Boot`
 of a paused VM return `ErrPaused`, which does not wrap `ErrNotRunning`,

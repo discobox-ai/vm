@@ -123,7 +123,10 @@ func (d *Driver) Instances(ctx context.Context) ([]machine.Instance, error) {
 				continue
 			}
 			taken[name] = true
-			out = append(out, committedOf(img.ID, name, img.Labels, time.Unix(img.Created, 0)))
+			inst := committedOf(img.ID, name, img.Labels, time.Unix(img.Created, 0))
+			// A committed VM is an image, which runs nothing.
+			inst.State = machine.StateStopped
+			out = append(out, inst)
 		}
 	}
 	listed, err := d.api.containers(ctx)
@@ -142,6 +145,7 @@ func (d *Driver) Instances(ctx context.Context) ([]machine.Instance, error) {
 		info.Config.Labels = c.Labels
 		info.Created = time.Unix(c.Created, 0).UTC().Format(time.RFC3339Nano)
 		inst := d.instance(info)
+		inst.State = listedState(c.State)
 		if taken[inst.Name] {
 			continue
 		}
@@ -161,6 +165,21 @@ func (d *Driver) Instances(ctx context.Context) ([]machine.Instance, error) {
 	}
 	slices.SortFunc(out, func(a, b machine.Instance) int { return a.Created.Compare(b.Created) })
 	return out, nil
+}
+
+// listedState is the state a listing reports for a container the daemon lists
+// in a state: what State answers for it, or none where the container is
+// restarting or being removed, or in a state the driver does not know.
+func listedState(state string) machine.State {
+	switch state {
+	case "running":
+		return machine.StateRunning
+	case "paused":
+		return machine.StatePaused
+	case "created", "exited", "dead":
+		return machine.StateStopped
+	}
+	return ""
 }
 
 // instance is a container as a VM: its name is the container's, less the
