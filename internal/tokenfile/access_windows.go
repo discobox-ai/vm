@@ -4,19 +4,13 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"time"
 	"unsafe"
 
+	"github.com/discobox-ai/x/sharedfile"
 	"golang.org/x/sys/windows"
 )
 
-const (
-	shareAll = windows.FILE_SHARE_READ | windows.FILE_SHARE_WRITE | windows.FILE_SHARE_DELETE
-	// busyLimit bounds how long a file that another process has open, or is
-	// replacing, is tried again.
-	busyLimit = 2 * time.Second
-	busyEvery = 10 * time.Millisecond
-)
+const shareAll = windows.FILE_SHARE_READ | windows.FILE_SHARE_WRITE | windows.FILE_SHARE_DELETE
 
 // ownerOnly is the access of a directory or file that only this user can
 // open: they own it, and its list names them alone and inherits nothing.
@@ -82,11 +76,11 @@ func secureDir(dir string) error {
 // link, and refuses one that another user owns or can open.
 func openOwned(path string) (*os.File, error) {
 	var f *os.File
-	err := whileBusy(func() error {
+	err := sharedfile.Retry(func() error {
 		var err error
 		f, err = openFile(path, nil, windows.OPEN_EXISTING)
 		return err
-	})
+	}, 0)
 	return f, err
 }
 
@@ -197,17 +191,5 @@ func checkAccess(h windows.Handle, path string, sid *windows.SID) error {
 // replace renames from to to, over the file there. Windows refuses it while
 // another process has that file open.
 func replace(from, to string) error {
-	return whileBusy(func() error { return os.Rename(from, to) })
-}
-
-// whileBusy runs f again while Windows answers it as it does for a file that
-// another process has open or is replacing.
-func whileBusy(f func() error) error {
-	for deadline := time.Now().Add(busyLimit); ; time.Sleep(busyEvery) {
-		err := f()
-		busy := errors.Is(err, windows.ERROR_ACCESS_DENIED) || errors.Is(err, windows.ERROR_SHARING_VIOLATION)
-		if !busy || time.Now().After(deadline) {
-			return err
-		}
-	}
+	return sharedfile.Retry(func() error { return os.Rename(from, to) }, 0)
 }
