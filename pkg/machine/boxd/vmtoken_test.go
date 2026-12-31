@@ -204,7 +204,7 @@ func TestInMachineIsTheConfigurations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.api.credential(t.Context()); !errors.Is(err, errNoCredentials) {
+	if _, err := d.api.credential(t.Context(), tokenWait); !errors.Is(err, errNoCredentials) {
 		t.Fatalf("no key and no inMachine: %v, want errNoCredentials", err)
 	}
 }

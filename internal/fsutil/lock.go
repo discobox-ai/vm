@@ -23,7 +23,7 @@ func TryLock(path string) (func(), error) {
 	if err != nil {
 		return nil, err
 	}
-	held, err := tryLock(f)
+	held, err := TryLockFile(f)
 	if err != nil {
 		_ = f.Close()
 		return nil, fmt.Errorf("lock %s: %w", path, err)
@@ -48,7 +48,7 @@ func Held(path string) (bool, error) {
 		return false, err
 	}
 	defer f.Close()
-	got, err := tryLock(f)
+	got, err := TryLockFile(f)
 	if err != nil {
 		return false, fmt.Errorf("lock %s: %w", path, err)
 	}

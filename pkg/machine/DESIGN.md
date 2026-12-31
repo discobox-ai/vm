@@ -307,19 +307,21 @@ The definition does not say whether that works on a machine this driver makes.
 machine reads it after `Check`. When it is false, the embedder gives that driver
 another credential.
 
-`Config.Dial` dials every connection a driver makes to its service (boxd's
-gRPC and token exchange, archil's API and process API, a Docker daemon, the
-registry vz and libkrun pull a base or runtime from, the host vz downloads
-macOS media from), at the service's own
-address: set, a driver reads no proxy variable, so an embedder checks where
-it connects as it connects, and proxies within its dialer if at all. Nil is
-the process's own way, proxy variables and all. A driver takes it as
-`Config.Dialer()` and `Config.HTTPTransport()`, and hands the transport to
-`linuximage.Pull`. A shim is never given it, so libkrun's boot re-pulling a
-runtime removed from the cache dials the process's own way. Which macOS
-media is the latest (install's `latest`) is Virtualization.framework's own
-lookup, out of any dialer's reach; vz downloads what it names itself, through
-the transport.
+`Config.Tokens` keeps the token a driver exchanges its key for (ADR
+26-12-21-618). Only boxd uses it, so `boxd/DESIGN.md` describes it.
+
+`Config.Dial` dials every connection a driver makes to its service (boxd's gRPC
+and token exchange, archil's API and process API, a Docker daemon, the registry
+vz and libkrun pull a base or runtime from, the host vz downloads macOS media
+from), at the service's own address: set, a driver reads no proxy variable, so
+an embedder checks where it connects as it connects, and proxies within its
+dialer if at all. Nil is the process's own way, proxy variables and all. A
+driver takes it as `Config.Dialer()` and `Config.HTTPTransport()`, and hands
+the transport to `linuximage.Pull`. A shim is never given it, so libkrun's boot
+re-pulling a runtime removed from the cache dials the process's own way. Which
+macOS media is the latest (install's `latest`) is Virtualization.framework's
+own lookup, out of any dialer's reach; vz downloads what it names itself,
+through the transport.
 
 `Config.RootCAs` is what a driver trusts, in place of the system's roots, for
 the TLS of those same connections, so an embedder whose proxy terminates TLS
