@@ -157,12 +157,120 @@ func (*Driver) Listen(context.Context, machine.Instance) (string, error) {
 // A holder renews before it ends, by asking Service again.
 const urlLife = time.Hour
 
+const (
+	// urlFloor is the least a URL lasts: one that would share its token
+	// with another is asked for a little shorter, never under this.
+	urlFloor = 50 * time.Minute
+	// urlTries is how many times signURL asks before it gives up.
+	urlTries = 20
+	// urlLag is how far behind its own time an answer still on its way may
+	// be.
+	urlLag = 10 * time.Minute
+)
+
+// urlSecond is the second a signed URL of a sandbox's guest.ServicePort
+// expires, which with the sandbox and the port makes its token.
+type urlSecond struct {
+	sandbox string
+	expires int64
+}
+
+// signURL signs a URL of guest.ServicePort that ends on a second no URL this
+// driver has given for the sandbox ends on, so no two of them share a token:
+// Daytona makes the token from the sandbox, the port, and the second the URL
+// expires (Dec 24, 2026, vm#416). It asks for urlLife. Where the expiry
+// Daytona answers, on its clock, is one already given, it asks again at once
+// for as much less as reaches the nearest free second below, down to
+// urlFloor. Daytona's clock goes on between asks, so an answer can end past
+// the second asked for, by as long as a request takes; the next ask takes
+// that off too, or a slow one would land on a taken second every time.
+// Two drivers, in one process or two, don't know each other's
+// seconds: asks of theirs that end on one second get one token.
+func (d *Driver) signURL(ctx context.Context, sandbox string) (signedPreview, error) {
+	life := urlLife
+	var aimed urlSecond
+	defer func() { d.unaim(aimed) }()
+	for range urlTries {
+		pv, err := d.api.signedPreviewURL(ctx, sandbox, guest.ServicePort, life)
+		if err != nil || pv.Expires.IsZero() || d.claim(sandbox, pv.Expires) {
+			return pv, err
+		}
+		var over int64
+		if aimed.expires != 0 {
+			over = max(0, pv.Expires.Unix()-aimed.expires)
+		}
+		d.unaim(aimed)
+		aimed = d.aim(sandbox, pv.Expires)
+		life -= time.Duration(pv.Expires.Unix()-aimed.expires+over) * time.Second
+		if life < urlFloor {
+			break
+		}
+	}
+	return signedPreview{}, fmt.Errorf("daytona: too many preview URLs are being asked for this VM to give one with a token of its own: %w", machine.ErrUnavailable)
+}
+
+// aim is the nearest second below taken that no URL of the sandbox ends on
+// and no other call is asking for, kept as this call's until unaim, so calls
+// made at once ask for different ones.
+func (d *Driver) aim(sandbox string, taken time.Time) urlSecond {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	key := urlSecond{sandbox, taken.Unix() - 1}
+	for {
+		_, given := d.given[key]
+		_, aimed := d.aimed[key]
+		if !given && !aimed {
+			break
+		}
+		key.expires--
+	}
+	if d.aimed == nil {
+		d.aimed = map[urlSecond]struct{}{}
+	}
+	d.aimed[key] = struct{}{}
+	return key
+}
+
+// unaim lets go of a second aim gave.
+func (d *Driver) unaim(key urlSecond) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	delete(d.aimed, key)
+}
+
+// claim records that a URL of the sandbox ends at expires, and reports false
+// where one already given does. Only the seconds are kept, never a token or a
+// URL, and only those a later answer can still end on: an answer ends at
+// least urlFloor after Daytona's now, which only goes on, so none ends
+// urlLife-urlFloor before the latest expiry seen, but for one signed before
+// it and still on its way (urlLag).
+func (d *Driver) claim(sandbox string, expires time.Time) bool {
+	key := urlSecond{sandbox, expires.Unix()}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if _, ok := d.given[key]; ok {
+		return false
+	}
+	if d.given == nil {
+		d.given = map[urlSecond]struct{}{}
+	}
+	d.given[key] = struct{}{}
+	d.latest = max(d.latest, key.expires)
+	for old := range d.given {
+		if old.expires < d.latest-int64((urlLife-urlFloor+urlLag)/time.Second) {
+			delete(d.given, old)
+		}
+	}
+	return true
+}
+
 // Service gives a signed preview URL of guest.ServicePort, whose token is
 // in its hostname, so its credential has no header, as the ingress URL. A VM
 // whose ingress URL is asked off has none, and no token is made for it.
 // There is no pool URL: Daytona gives sandboxes no path to each other. The
-// URL is for that port alone, lasts urlLife, is new at each call, never kept
-// and never put in the guest.
+// URL is for that port alone, lasts urlLife (a little less where signURL
+// must), is new at each call of this driver, never kept and never put in the
+// guest.
 func (d *Driver) Service(ctx context.Context, inst machine.Instance) (machine.Service, error) {
 	sb, err := d.sandboxOf(ctx, inst)
 	if err != nil {
@@ -171,7 +279,7 @@ func (d *Driver) Service(ctx context.Context, inst machine.Instance) (machine.Se
 	if sb.Labels[labelIngress] == "off" {
 		return machine.Service{}, nil
 	}
-	pv, err := d.api.signedPreviewURL(ctx, sb.ID, guest.ServicePort, urlLife)
+	pv, err := d.signURL(ctx, sb.ID)
 	if err != nil {
 		return machine.Service{}, fmt.Errorf("daytona: %s's service: %w", inst.Name, err)
 	}

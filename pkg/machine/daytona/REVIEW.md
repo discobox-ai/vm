@@ -53,6 +53,15 @@ version's.
   earlier launch left running.
 - **One read of a status just after a start may say starting** (`sb.runs`,
   `settled`). A check for `running` alone skipped a shutdown's flush.
+- **A Daytona URL token is fixed by the sandbox, the port, and the expiry
+  second** (Dec 24, 2026), not by the call or the lifetime asked. A URL is
+  signed only through `signURL`, which gives out no second twice: it asks
+  `urlLife`, and on a repeat for the nearest free second below. Calls at once
+  must aim at different seconds (`aim`), and a retry must allow for
+  Daytona's clock moving between asks, or a slow request lands on the same
+  taken second every time. Two drivers can still
+  be given one token. The fake signs as Daytona does
+  (`TestAServiceURLThatWouldShareATokenIsAskedAgain`).
 - **A commit forks, and deletes the original.** A signed URL names its
   sandbox and the driver revokes none, so a committed VM kept as its own
   stopped sandbox would answer its old URLs if it were started. Forking it

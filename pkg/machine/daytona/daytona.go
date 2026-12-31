@@ -65,6 +65,13 @@ type Driver struct {
 	base string
 	// poll is pollEvery, shorter in a test.
 	poll time.Duration
+	// mu guards given, the expiry seconds of the service URLs given out;
+	// latest, the latest of them (claim); and aimed, the seconds calls under
+	// way are asking for (aim).
+	mu     sync.Mutex
+	given  map[urlSecond]struct{}
+	aimed  map[urlSecond]struct{}
+	latest int64
 }
 
 var _ machine.Driver = (*Driver)(nil)

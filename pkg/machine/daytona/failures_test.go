@@ -385,7 +385,7 @@ func TestAnEmptyPageIsNotTheLast(t *testing.T) {
 // TestRegionsKeepTheirOwnVMs: one pool in two regions is two sets of VMs.
 func TestRegionsKeepTheirOwnVMs(t *testing.T) {
 	f, d, inst := startedVM(t)
-	other := *d
+	other := f.driver(t, d.pool, "")
 	other.region = "elsewhere"
 	ctx := t.Context()
 	if _, err := other.Instance(ctx, "a"); !errors.Is(err, machine.ErrNotFound) {
