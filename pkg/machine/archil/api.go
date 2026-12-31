@@ -177,13 +177,15 @@ func (a *api) do(ctx context.Context, method, path string, query url.Values, in,
 // sandbox is a sandbox as Archil reports it, with the fields the driver
 // reads.
 type sandbox struct {
-	ID         string    `json:"sandbox_id"`
-	Name       string    `json:"name"`
-	Status     string    `json:"status"`
-	VCPUs      int       `json:"vcpu_count"`
-	MemoryMiB  uint64    `json:"mem_size_mib"`
-	BaseImage  string    `json:"base_image"`
-	Created    time.Time `json:"created_at"`
+	ID        string    `json:"sandbox_id"`
+	Name      string    `json:"name"`
+	Status    string    `json:"status"`
+	VCPUs     int       `json:"vcpu_count"`
+	MemoryMiB uint64    `json:"mem_size_mib"`
+	BaseImage string    `json:"base_image"`
+	Created   time.Time `json:"created_at"`
+	// RunningAt is when it last started running.
+	RunningAt  time.Time `json:"running_at"`
 	ExitReason string    `json:"exit_reason"`
 	Checkpoint string    `json:"checkpoint"`
 	Mounts     []mount   `json:"mounts"`

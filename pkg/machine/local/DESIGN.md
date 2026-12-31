@@ -187,7 +187,12 @@ would close the file). `Destroy` waits up to 30 s for that lock before it
 removes a file, and `Start` before it spawns the next shim, which would
 otherwise boot and find the lock taken (vm#166). Between `Start`
 spawning the shim and the shim's admission nothing holds it, and a removal
-in that moment is not refused. Once the machine answers it writes
+in that moment is not refused. `Destroy` of a running instance asks the
+shim's `/kill` first and waits 30 s for it, since vz's and libkrun's `Kill`
+wait on their VM whatever their context says, and a forced remove has no
+deadline. A kill that does not finish leaves the boot lock held, so `Destroy`
+fails, saying the VM was not forced off, and removes nothing. Once the machine
+answers it writes
 `shim.json` (PID, socket, bearer token, service address), private to the
 owner, and serves its control API on `shim.sock`, an owner-only Unix socket
 in the instance's directory, behind the token. A socket path too long for a

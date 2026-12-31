@@ -13,6 +13,25 @@
   one is `machine.ErrPaused`, so no guest operation reaches it), and only
   `Done`/`Err`/`Kill` watch. A poller started by Start, or a resume by
   `ps`, ran for as long as an embedder kept the VM.
+- **A stop's outcome is judged by the call that asked it, on its ctx.** The
+  machine's watcher keeps its first answer and ends only when the sandbox
+  does. Judging a restart there made a second `Kill` repeat the first one's
+  error, and a `Shutdown` that started the watcher left it polling after it
+  gave up (vm#403). Anything a stop reads from Archil, the token listing
+  included, takes the caller's ctx.
+- **One `stopped` read does not mean a sandbox with a port token stays
+  stopped.** The polls a caller of the machine relies on need two, the
+  watcher's as well as `stopEnded`'s. `stopAndWait`, for the driver's own
+  stops, still takes one. In `Destroy` the tokens are revoked first. A stop
+  after a failed `Start` or refence has no such revoke. The watcher closed `Done` on one read, so
+  `Booted.Shutdown` could report success before the restart (a review of
+  vm#403 found it).
+- **A `running_at` read from a `pending` sandbox is no baseline for a
+  restart.** Archil sends null (seen 2026-12-23), so the start under way
+  reads as a restart once it ends. A stop waits for the start first
+  (`startEnded`).
+  Archil was seen to accept a stop of a pending sandbox, so the fake's 409
+  hides this unless the test sets `takePendingStop`.
 - **Output waits for its reader, and a kill ends the wait.** A process's
   unread output is bounded (`pipeLimit`), so the WebSocket reader blocks
   behind a slow writer, and `Kill` aborts the buffers so a reader that has

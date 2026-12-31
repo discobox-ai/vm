@@ -51,7 +51,10 @@ sandbox with forks can't be deleted. A session lasts at most 24 hours, then
 Archil pauses it. A request to an exposed port, or to an unexposed one with
 a port token (`X-Archil-Token`), starts a stopped sandbox, or resumes a
 paused one; a request without the token is answered `401` and wakes
-nothing.
+nothing. While nothing in the guest listens on the port, a request with a
+token keeps waiting after its client has gone, and Archil starts the sandbox
+again after every stop until the token is revoked (seen 2026-12-22). Get
+Sandbox's `running_at` changes at each such start.
 
 ## How the seam maps
 
@@ -71,7 +74,7 @@ nothing.
 | `Attach` | running is a machine; paused or pausing is `ErrPaused`, left paused. A `pending` sandbox is waited for as `State` waits, and the wait comes off the time the machine's `Kill` may take. Anything else is `ErrNotRunning`. |
 | `Report` | while the sandbox runs, a `guest-init` component, `disco-vm-systemd`: its health from `archil-client services get` (`active` ok, `activating` degraded, anything else down, no service down with the reason `init-missing`, unreadable unknown), its details `get`, and `services events` and `services logs` with `--lines 1000`, run at once, each a process in Archil's own namespaces (never systemd's, so they answer once systemd is gone), kept to its last 64 KiB in the guest, and bounded to 30 s, one that exits nonzero or cannot be run its detail's `Error`; a stopped or paused VM's report is empty, a gone one `ErrNotFound`. |
 | `Machine.Done` | polled every 2s once asked: stopped or exited is a power-off, failed or deleted an error. |
-| `Machine.Kill`, `Shutdown` | no shutdown in the guest: `Shutdown` kills systemd and flushes (`sync`, and `archil sync` of the data volume where it is mounted), then asks Archil's stop; a flush that fails is an error and asks no stop. `Kill` kills systemd where the guest answers, flushing no data volume, and the driver's own stops kill it and flush the data volume where mounted; both then stop it either way. A reboot is refused. |
+| `Machine.Kill`, `Shutdown` | no shutdown in the guest: `Shutdown` kills systemd and flushes (`sync`, and `archil sync` of the data volume where it is mounted), then asks Archil's stop; a flush that fails is an error and asks no stop. `Kill` kills systemd where the guest answers, flushing no data volume, and the driver's own stops kill it and flush the data volume where mounted; both then stop it either way. A sandbox that runs again after the stop, as one does while a request with a port token waits on a port nothing serves, is an error from both: it reads `running` with a later `running_at`. A sandbox with a port token must read stopped twice, 2 s apart, before `Done` closes or `Shutdown` takes its stop for ended. A reboot is refused. |
 | guest operations | a process each, entering systemd's namespaces (`nsenter --all` of the process whose PID in its namespace is 1, in the killed process's group, which Archil SIGKILLs whole, and under `setpriv --pdeathsig TERM`, again under `runuser -u` for another account), failing while systemd does not run: exec with the request's directory, variables, and terminal, `runuser -u` for another account; `cp` as tar, GNU's or BusyBox's, a copy out tarring to `/var/tmp` (so it needs that much free space in the guest, and streams nothing until tar is done) and writing `R` once that worked, then the tar in 512 KiB chunks the host asks for, read with `dd`, since Archil drops output that outruns its connection (an exec that loses output fails); `info` as `uname -m; hostname`. |
 | transient process API failures | a handshake refused 401 or 404 for a URL just signed is signed and dialed again, four tries, then `ErrUnavailable`; a connection lost before a process's exit is `ErrUnavailable`, its outcome unknown, and `info`, the flush before a stop, and the report's supervisor probes are run again, three tries (both seen on Archil, 2026-12, vm#345). |
 | `Listen` | `tcp:0.0.0.0:7302`. |

@@ -15,7 +15,7 @@ refused before the driver is asked where it does not report
 shut it down, and `Guest`, `Dial`, and `GUI` refuse it, naming `start`; a
 resume whose service file cannot be written is stopped, as a cold boot's is,
 and so is one `Stop` resumed, or the error says it may still be running;
-`Remove` with force destroys one that does not resume)
+`Remove` with force destroys one its stop could not stop)
 ([pkg/machine](../machine/DESIGN.md#a-paused-machine-reads-as-paused-and-start-resumes-it)),
 or unknown where the provider could not be asked. Who holds the VM is the
 driver's business:
@@ -61,6 +61,12 @@ libkrun's wait for their VM to end), which is left to finish on its own. A
 kill that does not finish in it is an error saying the machine may still be
 running; a paused instance `Stop` resumed has its state read past the
 caller's ctx too, so one forced off after that ctx ended is told so.
+
+`Engine.Remove` with force stops the instance first, and calls `Destroy`
+whether or not the stop worked. `Destroy` stops a running VM itself, and may
+be able to where a stop cannot: archil's revokes the port tokens whose
+requests start the VM again (vm#403). If `Destroy` fails too, the instance is
+kept and the error carries both failures.
 
 ## Every instance has one service, at an ingress URL and a pool URL
 

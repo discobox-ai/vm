@@ -21,8 +21,8 @@ import (
 // Everything else is its Driver's.
 type breaking struct {
 	machine.Driver
-	resume, write, shutdown, kill error
-	hang                          bool
+	resume, write, shutdown, kill, destroy error
+	hang                                   bool
 	// onShutdown, if set, is called as the machine is asked to shut down.
 	onShutdown func()
 	// killAfter is how long a kill takes, as a provider's asynchronous
@@ -56,6 +56,13 @@ func (d *breaking) Start(ctx context.Context, inst machine.Instance, opts machin
 		return nil, err
 	}
 	return &broken{Machine: m, d: d}, nil
+}
+
+func (d *breaking) Destroy(ctx context.Context, inst machine.Instance) error {
+	if d.destroy != nil {
+		return d.destroy
+	}
+	return d.Driver.Destroy(ctx, inst)
 }
 
 // broken is a machine of breaking's.
@@ -192,7 +199,8 @@ func TestStopOfAPausedInstanceFailsClosed(t *testing.T) {
 }
 
 // Remove with force of a paused instance that does not resume destroys it as
-// it is; one resumed that could not be stopped is refused, and kept.
+// it is, as is one resumed that could not be stopped. A Destroy that fails
+// keeps it.
 func TestRemoveForceOfAPausedInstance(t *testing.T) {
 	ctx := context.Background()
 	t.Run("does not resume", func(t *testing.T) {
@@ -208,11 +216,25 @@ func TestRemoveForceOfAPausedInstance(t *testing.T) {
 	t.Run("resumed and not stopped", func(t *testing.T) {
 		e, d, inst := pausedBehind(t, "stubborn")
 		d.shutdown, d.kill = errDown, errKill
-		if err := e.Remove(ctx, inst, true); err == nil || !strings.Contains(err.Error(), "may still be running") {
-			t.Fatalf("remove --force of an instance resumed and not stopped: %v, want it refused", err)
+		if err := e.Remove(ctx, inst, true); err != nil {
+			t.Fatalf("remove --force of an instance resumed and not stopped: %v", err)
+		}
+		if _, err := e.Get(ctx, inst.Name); !errors.Is(err, engine.ErrNotFound) {
+			t.Fatalf("an instance removed with force: %v, want ErrNotFound", err)
+		}
+	})
+	t.Run("neither stopped nor destroyed", func(t *testing.T) {
+		e, d, inst := pausedBehind(t, "immovable")
+		d.shutdown, d.kill, d.destroy = errDown, errKill, errStuck
+		err := e.Remove(ctx, inst, true)
+		if !errors.Is(err, errStuck) || !strings.Contains(err.Error(), "may still be running") {
+			t.Fatalf("remove --force that can neither stop nor destroy: %v, want both errors", err)
 		}
 		if _, err := e.Get(ctx, inst.Name); err != nil {
 			t.Fatalf("an instance remove refused is gone: %v", err)
+		}
+		if got := e.State(ctx, inst); got != engine.Running {
+			t.Fatalf("an instance remove refused is %s, want running", got)
 		}
 	})
 }
