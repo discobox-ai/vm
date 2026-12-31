@@ -152,9 +152,7 @@ const (
 	// hostPortsName is where a running fake guest finds the ports its host
 	// listens on (guest.HostPortsEnv).
 	hostPortsName = "host-ports"
-	// servicePortName holds the loopback port of the instance's service.
-	servicePortName = "service.port"
-	markerName      = ".disco-vm-install"
+	markerName    = ".disco-vm-install"
 	// sizeName holds the size the guest last booted at (Size).
 	sizeName = "size"
 )
@@ -206,7 +204,7 @@ func (d *Hypervisor) Prepare(_ context.Context, inst local.InstanceSpec) error {
 	if err := os.MkdirAll(inst.Dir, 0o755); err != nil {
 		return err
 	}
-	if err := pickServicePort(inst.Dir); err != nil {
+	if err := pickServiceSocket(inst.Dir); err != nil {
 		return err
 	}
 	if len(inst.Chain) == 0 {
@@ -231,6 +229,9 @@ func (d *Hypervisor) Boot(ctx context.Context, inst local.InstanceSpec, opts loc
 	}
 	addrFile := filepath.Join(inst.Dir, addrName)
 	_ = os.Remove(addrFile)
+	if err := makeServiceDir(inst.Dir); err != nil {
+		return nil, err
+	}
 	// A machine stopped while paused boots running.
 	if err := unpause(inst.Dir); err != nil {
 		return nil, err
@@ -316,37 +317,10 @@ func (d *Hypervisor) Commit(_ context.Context, inst local.InstanceSpec) error {
 }
 
 func (d *Hypervisor) Destroy(_ context.Context, inst local.InstanceSpec) error {
+	if err := removeServiceDir(inst.Dir); err != nil {
+		return err
+	}
 	return os.RemoveAll(inst.Dir)
-}
-
-// pickServicePort gives the instance a free port on the host's loopback for
-// its service: a fake guest is a host process, so a port of its own keeps two
-// guests' services apart.
-func pickServicePort(dir string) error {
-	l, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		return err
-	}
-	_, port, err := net.SplitHostPort(l.Addr().String())
-	_ = l.Close()
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(filepath.Join(dir, servicePortName), []byte(port), 0o644) //nolint:gosec // G306: a port number
-}
-
-// Service is the port Prepare picked on the host's loopback, which the
-// instance's shim serves.
-func (*Hypervisor) Service(inst local.InstanceSpec) (string, uint32, error) {
-	data, err := os.ReadFile(filepath.Join(inst.Dir, servicePortName))
-	if err != nil {
-		return "", 0, fmt.Errorf("fake: instance %s is not prepared: %w", inst.ID, err)
-	}
-	port, err := strconv.ParseUint(strings.TrimSpace(string(data)), 10, 16)
-	if err != nil {
-		return "", 0, fmt.Errorf("fake: instance %s service port: %w", inst.ID, err)
-	}
-	return "tcp:127.0.0.1:" + strconv.FormatUint(port, 10), uint32(port), nil
 }
 
 // proc is a running fake guest. Its guest operations are its agent's.
@@ -366,20 +340,37 @@ type proc struct {
 
 var _ local.VM = (*proc)(nil)
 
-// Dial reaches the agent at its own address. A fake guest is a host process,
-// so any other port is the host's loopback.
+// Dial reaches the agent at its own address, and guest.ServicePort at the
+// instance's service socket. A fake guest is a host process, so any other
+// port is the host's loopback, the port of a VM that has one for its service
+// (Service) among them.
 func (m *proc) Dial(ctx context.Context, port uint32) (net.Conn, error) {
 	select {
 	case <-m.done:
 		return nil, errors.New("fake: guest is stopped")
 	default:
 	}
-	addr := m.addr
+	network, addr := "tcp", m.addr
 	if port != guest.AgentPort {
 		addr = net.JoinHostPort("127.0.0.1", strconv.FormatUint(uint64(port), 10))
 	}
+	if port == guest.ServicePort {
+		path, outside, err := serviceSocket(m.dir)
+		if err != nil {
+			return nil, err
+		}
+		// The host may have cleared the directory while the guest ran.
+		if outside {
+			if err := checkSocketDir(filepath.Dir(path)); err != nil {
+				return nil, err
+			}
+		}
+		if path != "" {
+			network, addr = "unix", path
+		}
+	}
 	var d net.Dialer
-	return d.DialContext(ctx, "tcp", addr)
+	return d.DialContext(ctx, network, addr)
 }
 
 var _ local.HostListener = (*proc)(nil)
